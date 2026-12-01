@@ -9,6 +9,7 @@ import json
 import uuid
 import company_convention
 import convention_design
+import alternance_conventions
 import company_signature
 import admin_trainee_wedof_refresh
 import billing_invoice_recovery
@@ -28115,7 +28116,8 @@ def api_create_trainee(session_id: str):
         "personal_amount": t.get("personal_amount", ""),
         "other_amount": t.get("other_amount", ""),
         "automation_enabled": automation_enabled,
-        "company_convention_url": url_for("admin_company_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled and _automation_document_config(s).get("slug") in company_convention.COURSES else "",
+        "alternance_convention": _is_alternance_convention(s),
+        "company_convention_url": url_for("admin_company_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled and not _is_alternance_convention(s) and _automation_document_config(s).get("slug") in company_convention.COURSES else "",
         "convention_preview_url": url_for("admin_preview_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled else "",
         "convention_financing_url": url_for("api_update_convention_financing", session_id=session_id, trainee_id=trainee_id) if automation_enabled else "",
         "convention_signature_url": url_for("api_create_convention_signature", session_id=session_id, trainee_id=trainee_id) if automation_enabled else ""
@@ -36167,6 +36169,10 @@ def _automation_training_text(session_obj: Dict[str, Any]) -> str:
     return f"{_session_get(session_obj, 'training_type', '')} {_session_get(session_obj, 'name', '')}".strip().upper()
 
 
+def _is_alternance_convention(session_obj: Dict[str, Any]) -> bool:
+    return not afc_schedule.enabled(session_obj) and alternance_conventions.enabled(session_obj)
+
+
 def _automation_document_config(session_obj: Dict[str, Any]) -> Dict[str, Any]:
     text = _automation_training_text(session_obj)
     if afc_schedule.enabled(session_obj):
@@ -40935,7 +40941,10 @@ def _aps_convention_replacements(session_obj: Dict[str, Any], trainee: Dict[str,
         training_price = _first_non_empty(trainee.get("training_price"), trainee.get("montant_formation"),
                                           pathway["price"] if pathway else "", session_obj.get("training_price"))
         if training_price == "":
-            raise ValueError("Renseignez le tarif de ce stagiaire avant de générer sa convention.")
+            if _is_alternance_convention(session_obj):
+                training_price = "0"
+            else:
+                raise ValueError("Renseignez le tarif de ce stagiaire avant de générer sa convention.")
     cpf_amount = _first_non_empty(trainee.get("cpf_amount"), trainee.get("montant_cpf"), default="0")
     personal_amount = _first_non_empty(trainee.get("personal_amount"), trainee.get("montant_financement_personnel"), trainee.get("montant_personnel"), default="")
     if personal_amount in (None, ""):
@@ -41016,6 +41025,8 @@ def _aps_convention_replacements(session_obj: Dict[str, Any], trainee: Dict[str,
         if not pathway:
             replacements["detail_parcours"] = "Formation en présentiel " + periode + "."
     replacements.update(afc_schedule.document_context(session_obj, trainee, fr_date, strict=True))
+    if _is_alternance_convention(session_obj):
+        replacements.update(alternance_conventions.zero_contribution())
     return {key: str(replacements.get(key) or "") for key in replacements}
 
 
@@ -41069,6 +41080,8 @@ def _generate_aps_convention_files(session_obj: Dict[str, Any], trainee: Dict[st
     final_docx_path = os.path.join(output_dir, base + ".docx")
     final_pdf_path = os.path.join(output_dir, base + ".pdf")
     shutil.copyfile(template_path, final_docx_path)
+    if _is_alternance_convention(session_obj):
+        alternance_conventions.adapt(final_docx_path)
     replacements = _aps_convention_replacements(session_obj, trainee)
     app.logger.info("Variables convention APS attendues : %s", APS_CONVENTION_VARIABLES)
     app.logger.info("Variables convention APS remplacées : %s", sorted([key for key in APS_CONVENTION_VARIABLES if replacements.get(key)]))
@@ -41716,7 +41729,8 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         PUBLIC_STUDENT_PORTAL_BASE=PUBLIC_STUDENT_PORTAL_BASE,
         fr_date=fr_date,
         brevo_no_credit_notice=brevo_no_credit_notice,
-        company_convention_available=_automation_document_config(s).get("slug") in company_convention.COURSES,
+        alternance_convention=_is_alternance_convention(s),
+        company_convention_available=not _is_alternance_convention(s) and _automation_document_config(s).get("slug") in company_convention.COURSES,
         automation_status=_build_trainee_automation_status(s, t, session_id, trainee_id) if (_automation_document_config(s).get("enabled") or _automation_document_config(s).get("convocation_only")) else None,
         automation_module_locked=(bool(_automation_document_config(s).get("enabled")) or _is_aps_session(s)) and not _automation_partner_module_enabled(),
         automation_disabled_by_cancellation=t["registration_cancelled"],
@@ -53526,7 +53540,7 @@ def _company_convention_form(session_id, trainee_id):
     if not s or not t:
         abort(404)
     slug = _automation_document_config(s).get("slug")
-    if not _automation_is_enabled(s, t) or slug not in company_convention.COURSES:
+    if not _automation_is_enabled(s, t) or _is_alternance_convention(s) or slug not in company_convention.COURSES:
         abort(403)
     back = url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id, _anchor="automationHub")
     state = _yousign_state(t)
@@ -53689,8 +53703,8 @@ CONVENTION_FINANCING_FIELDS = ("training_price", "cpf_amount", "personal_amount"
 
 
 def _apply_convention_financing_payload(trainee: Dict[str, Any], payload: Dict[str, Any], session_obj=None) -> None:
-    if afc_schedule.enabled(session_obj or {}):
-        return  # AFC conventions never require personal/CPF financing inputs.
+    if afc_schedule.enabled(session_obj or {}) or _is_alternance_convention(session_obj or {}):
+        return  # Third-party funded pathways do not take personal/CPF inputs here.
     fixed_vtc_price = (vtc_individual_offers.PRICES[vtc_individual_offers.offer(trainee)]
                        if vtc_individual_offers.is_vtc(session_obj or {}) and vtc_individual_offers.reduced(trainee) else None)
     for key in CONVENTION_FINANCING_FIELDS:

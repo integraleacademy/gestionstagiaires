@@ -1342,6 +1342,7 @@ function updateDocsRelanceState(status, plannedDateIso){
   };
 
   async function saveVaeConventionFinancing(payload){
+    if(sheetContext.alternanceConvention) return;
     const response = await fetch(vaeConventionConfig.financingUrl, {
       method: "POST",
       headers: {"Content-Type":"application/json", "Accept":"application/json"},
@@ -1366,6 +1367,7 @@ function updateDocsRelanceState(status, plannedDateIso){
     return send ? {send_convention:true} : null;
     }
     return await window.openConventionTransmission?.({
+      alternance: sheetContext.alternanceConvention === true,
       companyUrl: sheetContext.companyConventionUrl || "",
       defaults: vaeConventionConfig.defaults,
       trainingType: vaeConventionConfig.trainingType,
