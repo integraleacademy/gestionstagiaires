@@ -1581,7 +1581,7 @@
     if(result.is_vae || result.automation_enabled === false || !result.convention_signature_url){ continueAfterConvention(); return; }
     const financingUrl = result.convention_financing_url || "";
     const saveConventionFinancing = async (payload)=>{
-      if(!financingUrl) return;
+      if(!financingUrl || result.alternance_convention) return;
       const financingResponse = await fetch(financingUrl, {
         method: "POST",
         headers: {"Content-Type":"application/json", "Accept":"application/json"},
@@ -1592,6 +1592,7 @@
     };
     const previewUrl = result.convention_preview_url || "";
     const conventionPayload = await window.openConventionTransmission?.({
+      alternance: result.alternance_convention === true,
       companyUrl: result.company_convention_url || "",
       trainingType: result.training_type || result.session_training_type || "",
       defaults: {

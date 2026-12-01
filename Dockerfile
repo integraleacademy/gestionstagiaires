@@ -57,6 +57,9 @@ RUN libreoffice --version || soffice --version || true
 # Exercise real conversion and its isolation before a deployment can go live.
 RUN python scripts/check_document_converter.py
 
+# Validate free work-study agreements from the real Word models.
+RUN python scripts/check_alternance_conventions.py
+
 EXPOSE 10000
 
 CMD ["gunicorn", "--config", "gunicorn.conf.py", "crm_app:app"]

@@ -2728,12 +2728,13 @@
   "theoryFailed": (trainee.vtc_theory_result == 'non_admissible') and true or false,
   "practiceFailed": (trainee.vtc_practice_result == 'non_admissible') and true or false,
   "retakingTheory": (trainee.vtc_theory_result_label == 'repassage examen théorique') and true or false,
+  "alternanceConvention": alternance_convention|default(false),
   "afcEnabled": session.afc_enabled or false
 }|tojson }}
 </script>
 <script src="{{ url_for('static', filename='js/convocation-jobs.js', v='20261117-1') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261120') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261125-apercus-documents') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261201-conventions-alternance') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 

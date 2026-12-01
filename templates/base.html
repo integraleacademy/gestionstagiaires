@@ -668,7 +668,20 @@
     });
   }
 
-  async function openConventionTransmission({defaults, trainingType, previewUrl, onPreview, companyUrl} = {}){
+  async function openConventionTransmission({defaults, trainingType, previewUrl, onPreview, companyUrl, alternance} = {}){
+    if(alternance){
+      if(previewUrl){
+        await window.openConventionPreview?.(previewUrl, {
+          title: "Convention – Parcours sécurité en alternance",
+          description: "Formation prise en charge : reste à charge stagiaire de 0 €.",
+          frameTitle: "Aperçu de la convention alternance"
+        });
+      }
+      const send = window.AppModal
+        ? await window.AppModal.confirm({type:"info", title:"Convention – Parcours sécurité en alternance", message:"Envoyer cette convention au stagiaire pour signature ? Aucun frais pédagogique à sa charge (0 €).", primaryText:"Envoyer pour signature", secondaryText:"Plus tard"})
+        : window.confirm("Envoyer la convention alternance pour signature ? Reste à charge stagiaire : 0 €.");
+      return send ? {send_convention:true} : null;
+    }
     if(companyUrl){
       const type = await chooseConventionType();
       if(!type) return null;
