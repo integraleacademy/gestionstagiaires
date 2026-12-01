@@ -119,7 +119,7 @@ def test_ssiap_only_option_keeps_980_euros():
     result = _run_ssiap_price_case(combined=False)
 
     assert result["payload"]["training_price"] == "980"
-    assert result["promptOptions"]["secondaryText"] == "SSIAP seul — 980 €"
+    assert result["promptOptions"]["secondaryText"] == "Sans APS — 980 €"
 
 
 def test_existing_ssiap_price_is_preserved_without_prompt():

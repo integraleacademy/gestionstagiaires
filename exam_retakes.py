@@ -35,7 +35,7 @@ class RetakeError(ValueError):
     pass
 
 
-CONVOCATION_VERSION = 7
+CONVOCATION_VERSION = 8
 
 
 def now():

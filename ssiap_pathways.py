@@ -25,7 +25,7 @@ MAINTENANCE = {
         "certificate": "Attestation de remise à niveau SSIAP 1",
     },
 }
-CHOICES = {"ssiap": "SSIAP seul", "ssiap_sst": "SSIAP + SST",
+CHOICES = {"ssiap": "SSIAP 1", "ssiap_sst": "SSIAP 1 + SST",
            **{key: course["label"] for key, course in MAINTENANCE.items()}}
 # Annexe 1 du courrier IA/SSIAP/2027-02 (Puget-sur-Argens).
 PUGET_2027 = ("2027-02-24", "2027-06-02", "2027-09-22", "2027-11-17")
@@ -40,6 +40,11 @@ DEFAULTS = {
 
 def supported(training):
     return str(training.get("training_type") or training.get("type_formation") or training.get("type") or "").upper().startswith("SSIAP")
+
+
+def pathway_labels(training):
+    level = qualifications.level(training)
+    return {**CHOICES, "ssiap": f"SSIAP {level}", "ssiap_sst": f"SSIAP {level} + SST"}
 
 
 def level_one(training):
@@ -204,7 +209,7 @@ def resolve(training, trainee, *, strict=False):
     level = qualifications.level(training)
     course_title = qualifications.title(level) if level in qualifications.COURSES else "Agent de sécurité incendie SSIAP 1"
     return {
-        **config, "choice": choice, "label": CHOICES.get(choice, CHOICES["ssiap"]),
+        **config, "choice": choice, "label": pathway_labels(training)[choice],
         "title": course_title + (" + Sauveteur secouriste du travail (SST)" if with_sst else ""),
         "with_sst": with_sst, "sst_dates": dates,
         "ssiap_start": start, "ssiap_end": end,
@@ -295,7 +300,7 @@ def check_attestation(training, trainee):
 def choice_options(training, trainee=None):
     config = settings(training)
     result = []
-    for key, label in CHOICES.items():
+    for key, label in pathway_labels(training).items():
         if key in MAINTENANCE and not level_one(training):
             continue
         days = config.get(key + "_dates", []) if key in MAINTENANCE else []

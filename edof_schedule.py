@@ -21,3 +21,12 @@ def scheduled_at(action, date):
         return None
     hour = 8 if action == "entry_training" and not paper_entry(action, date) else 18
     return dt.datetime.combine(day, dt.time(hour), PARIS)
+
+
+def preparation_start(now):
+    return now.astimezone(PARIS).replace(hour=17, minute=45, second=0, microsecond=0)
+
+
+def evening_priority(now):
+    start = preparation_start(now)
+    return start <= now < start + dt.timedelta(minutes=45)

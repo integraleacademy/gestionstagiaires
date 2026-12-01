@@ -432,8 +432,12 @@ def render(ref, out, family):
     before, after = [], []
     for i, section in sections:
         (before if i <= after_section else after).extend(interior(section, p))
-    plans = before + after
     agenda_pages = ref.agenda.groups if ref.agenda else []
+    existing_overview = any(len(page) > 1 and page[1].casefold() == "distanciel & présentiel" for page in ref.pages)
+    if agenda_pages and ref.overview and not existing_overview:
+        calendar_number = len(before) + 3
+        before.append(partial(ref.agenda.organisation, overview=ref.overview, calendar_number=calendar_number))
+    plans = before + after
     p.total = len(plans) + int(standard) + len(agenda_pages) + int(ref.puget_parking)
     calendar_number = len(before) + 2 if agenda_pages else None
     if phase_cover:

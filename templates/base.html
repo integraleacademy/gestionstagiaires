@@ -706,9 +706,9 @@
               title: "Inscription SSIAP",
               message: "Cette inscription SSIAP est-elle combinée avec l’APS ? Le montant sera automatiquement renseigné.",
               primaryText: "Avec APS — 1 230 €",
-              secondaryText: "SSIAP seul — 980 €"
+              secondaryText: "Sans APS — 980 €"
             })
-          : window.confirm("Inscription SSIAP + APS ? OK = SSIAP + APS (1 230 €), Annuler = SSIAP seul (980 €)");
+          : window.confirm("Inscription SSIAP + APS ? OK = SSIAP + APS (1 230 €), Annuler = sans APS (980 €)");
         defaultTrainingPrice = withAps ? "1230" : "980";
       }
       fields.training_price.value = defaultTrainingPrice;

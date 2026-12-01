@@ -124,15 +124,17 @@ def entries(training, trainee, context, slug):
     elif context.get("maintien_ssiap"):
         days("centre", context["parcours_label"], context["dates_parcours"].split(", "))
     elif slug == "ssiap":
+        from ssiap_qualifications import level
+        qualification = f"SSIAP {level(training)}"
         if context.get("periode_ssiap"):
             span = grid.numeric_dates(context["periode_ssiap"], 2)
             if span:
-                period("centre", "Formation SSIAP", *span)
+                period("centre", "Formation " + qualification, *span)
         else:
             period("centre", "Au centre de formation", first, last)
         if context.get("avec_sst"):
             days("sst", "Formation SST", context["dates_sst"].split(" et "))
-        days("exam", "Examen SSIAP", [exam])
+        days("exam", "Examen " + qualification, [exam], context.get("heure_examen"))
     else:
         label = "Période du parcours VAE" if slug == "vae" else "Période de formation"
         # For a date range alone the calendar shows the extent of the session;
@@ -234,6 +236,39 @@ class Agenda:
                 p.line(455, y + step - 9, 808, y + step - 9)
         p.link(455, 52, 353, 50 + len(phases) * step, f"#p{page_number}")
         return True
+
+    def organisation(self, p, overview, calendar_number):
+        """Course-specific counterpart to the APS page preceding the monthly calendar."""
+        from .flow import fitted
+
+        p.begin(items=[p.ref.course_label, "Modalités de formation"], outline="Modalités de formation")
+        p.side("calendar")
+        fitted(p, L, 18, BW, 49, overview["title"], "Cond", 27, p.ink)
+        y = 81
+        if overview.get("programme"):
+            p.rect(L, y, BW, 95, p.light)
+            p.icon("paper", L + 15, y + 22, 23, p.accent)
+            p.txt(L + 52, y + 25, "Programme", "BarB", 12, p.accent)
+            fitted(p, L + 52, y + 36, BW - 68, 51, overview["programme"], "Bar", 11.6, p.ink)
+            y += 116
+        p.txt(L, y + 20, "Calendrier prévisionnel", "Cond", 23, p.ink)
+        p.rect(L, y + 34, BW, 26, p.light)
+        p.txt(L + 37, y + 51, "Étape du parcours", "BarB", 11, p.accent)
+        p.txt(L + 292, y + 51, "Dates et horaires", "BarB", 11, p.accent)
+        y += 66
+        events = sorted(self.events, key=lambda event: event.dates[0])
+        step = min(58, (458 - y) / max(1, len(events)))
+        for event in events:
+            p.icon(STYLES[event.kind][1], L + 5, y + 5, 18, p.accent)
+            fitted(p, L + 37, y + 3, 244, step - 8, event.label, "BarB", 12, p.ink)
+            fitted(p, L + 292, y + 3, BW - 299, step - 8, event.value(), "Bar", 12, p.ink)
+            p.line(L, y + step - 3, R, y + step - 3)
+            y += step
+        p.rect(L, 477, BW, 39, p.ink)
+        p.icon("calendar", L + 12, 485, 20, p.bright)
+        p.txt(L + 44, 502, f"Consulter le calendrier mensuel en page {calendar_number}", "BarB", 12, "#FFFFFF")
+        p.link(L, 477, BW, 39, f"#p{calendar_number}")
+        p.finish()
 
     def page(self, p, months, family_name):
         title = grid.span_title(months)

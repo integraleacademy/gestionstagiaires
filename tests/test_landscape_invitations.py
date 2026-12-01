@@ -78,16 +78,22 @@ def test_published_pair_keeps_the_source_text_and_course_color(
     source = Source(Document(original))
 
     with pymupdf.open(pdf) as book:
-        added_page = {"desp": 4, "sst": 3}.get(group)
+        added_page = 4 if group in {"desp", "sst"} else None
         if group == "sst":
             source.pages.append(puget_model().pages[-2])
-        assert len(book) == len(source.pages) + int(added_page is not None)
+        assert len(book) == len(source.pages) + int(added_page is not None) + (2 if group == "sst" else 0)
         links = {link.get("uri") for page in book for link in page.get_links()}
         assert PORTAL in links
         original_pages = iter(source.pages)
         for i, page in enumerate(book, 1):
             assert page.rect.width > page.rect.height
             assert any(im[2:4] == (2048, 2048) for im in page.get_images())
+            if group == "sst" and i == 3:
+                assert page.search_for("Modalités de formation") and page.search_for("Calendrier prévisionnel")
+                continue
+            if group == "sst" and i == 5:
+                assert page.search_for("Documents administratifs") and page.search_for("7 jours")
+                continue
             if i == added_page:
                 assert page.search_for("Sous réserve de modifications.")
                 assert page.search_for("Janvier 2027")
@@ -102,6 +108,9 @@ def test_published_pair_keeps_the_source_text_and_course_color(
                 "convocation officielle à l’examen",
             }:
                 rows[1] = rows[1].capitalize()
+            if group == "desp" and rows[1] == "Convocation officielle à l’examen":
+                rows[5] = "Nous avons le plaisir de vous convoquer à l’examen final de votre formation Dirigeant d’entreprise de sécurité privée (DESP) :"
+                rows[6], rows[8] = "Examen", "Date et heure de convocation"
             expected = [
                 *source.header,
                 *source.footer_contact,

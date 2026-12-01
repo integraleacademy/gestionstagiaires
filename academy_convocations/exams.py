@@ -3,7 +3,12 @@
 import re
 
 import ssiap_qualifications
-from .source import Block, Cell
+from .source import Block, Cell, puget_model
+
+
+def exam_hours(settings):
+    start, end = settings.get("time"), settings.get("end_time")
+    return f"{start} – {end}" if start and end else ""
 
 
 def invitations(training, trainee, context, config, fr_date):
@@ -28,11 +33,11 @@ def invitations(training, trainee, context, config, fr_date):
         saved = state.get("config") or {}
         location = ", ".join(filter(None, (saved.get("location"), saved.get("address"))))
         day = fr_date(day) if day else ""
-        time = saved.get("time") or ""
+        time = saved.get("arrival_time") or saved.get("time") or ""
         # The common exam field in a combined session belongs to the APS examination.
         if not time and kind != "cma" and not (combined and settings == "ssiap_exam"):
             time = training.get("exam_time") or training.get("heure_examen") or ""
-        rows.append(dict(label=label, day=day, kind=kind, instructions=instructions, time=time,
+        rows.append(dict(label=label, day=day, kind=kind, instructions=instructions, time=time, duration=exam_hours(saved),
                          place=location or training.get("lieu_examen") or site))
 
     exam = training.get("exam_date") or training.get("date_examen")
@@ -51,16 +56,45 @@ def invitations(training, trainee, context, config, fr_date):
     elif family == "ssiap":
         number = ssiap_qualifications.level(training)
         course = ssiap_qualifications.COURSES.get(number, {})
-        add(f"SSIAP {number}", ssiap_day or exam, settings="ssiap_exam", site=venue or context["lieu_formation"],
+        add(f"SSIAP {number}", ((training.get("ssiap_exam") or {}).get("config") or {}).get("date") or ssiap_day or exam, settings="ssiap_exam", site=venue or context["lieu_formation"],
             instructions=course.get("exams", ""))
         if rows and course.get("title"):
-            rows[-1]["qualification"] = ssiap_qualifications.title(number)
+            rows[-1]["qualification"] = f"{course['title']} (SSIAP {number})"
     elif family == "vae":
         if exam:
             add(name, exam, kind="jury", site=venue)
     elif exam:
         add(name, exam, site=venue)
     return rows
+
+
+def exam_qualification(label):
+    return {
+        "APS": "Agent de Prévention et de Sécurité (APS)",
+        "A3P": "Agent de Protection Physique des Personnes (A3P)",
+        "DESP": "Dirigeant d’entreprise de sécurité privée (DESP)",
+        **{f"SSIAP {level}": f"{course['title']} (SSIAP {level})"
+           for level, course in ssiap_qualifications.COURSES.items()},
+        "SSIAP 1": "Agent de sécurité incendie et d’assistance à personnes (SSIAP 1)",
+    }.get(label, label)
+
+
+def exam_opening(qualification):
+    reference = puget_model().pages[4]
+    return reference[5].replace(exam_qualification("APS"), qualification)
+
+
+def align_template_letters(source):
+    """Use the APS wording in the dedicated A3P, DESP and SSIAP 1 letters as well."""
+    reference = puget_model().pages[4]
+    for index, page in enumerate(source.pages):
+        if len(page) < 14 or page[1].casefold() != "convocation officielle à l’examen":
+            continue
+        qualification = (exam_qualification("SSIAP 1") if "SSIAP 1" in page[0] else
+                         re.sub(r"^(?:Titre |TFP )", "", page[2]))
+        source.replace_page_text(index, {page[5]: exam_opening(qualification),
+                                         "Formation / épreuve": reference[6], "Examen final": reference[6],
+                                         "Date / heure": reference[8]})
 
 
 def add_pages(source, exams, person):
@@ -82,6 +116,9 @@ def add_pages(source, exams, person):
     training_letter = source.blocks[1]
     signature = training_letter[-1]
     dated = next((b for b in reversed(training_letter) if b.text and b.text[0].startswith(("Fait à ", "Le "))), None)
+    reference = puget_model().pages[4]
+    address = next((line for block in training_letter for line in block.text
+                    if line.split("\n")[0] == person), person)
     for exam in exams:
         label, date, kind = exam["label"], exam["day"], exam["kind"]
         if kind == "cma":
@@ -92,15 +129,20 @@ def add_pages(source, exams, person):
             invite = "Nous vous adresserons votre convocation dès que la date de passage aura été confirmée."
         elif kind == "jury":
             title = "Convocation officielle au jury"
-            invite = "Nous vous convoquons devant le jury de validation des acquis de l’expérience."
+            invite = "Nous avons le plaisir de vous convoquer devant le jury de validation des acquis de l’expérience pour votre certification."
         else:
             title = "Convocation officielle à l’examen"
-            invite = f"Nous vous convoquons à l’examen {label}."
-        qualification = exam.get("qualification") or label
-        section = [block(label, title), block(qualification), block(person), block(person + ","), block(invite)]
-        section.append(fields(("Épreuve", label), ("Date de convocation", date or "Date à confirmer")))
+            invite = exam_opening(exam.get("qualification") or exam_qualification(label))
+        qualification = exam.get("qualification") or exam_qualification(label)
+        section = [block("EXAMEN " + label if kind == "exam" else label, title), block(qualification), block(address), block(person + ","), block(invite)]
         fallback = "Voir la convocation de la CMA" if kind == "cma" else "À confirmer par le centre"
-        section.append(fields(("Heure de passage", exam["time"] or fallback), ("Lieu", exam["place"] or fallback)))
+        when = date or "Date à confirmer"
+        if exam["time"]:
+            when += " à " + exam["time"]
+        elif date:
+            when += " · horaire " + ("communiqué par la CMA" if kind == "cma" else "à confirmer")
+        section.append(fields((reference[6], label), (reference[8], when)))
+        section.append(fields((reference[10], exam.get("duration") or fallback), (reference[12], exam["place"] or fallback)))
         instructions = exam["instructions"]
         if kind != "cma" and date:
             instructions = (instructions + " " if instructions else "") + "Présentez-vous avec cette convocation et une pièce d’identité en cours de validité."
@@ -108,7 +150,7 @@ def add_pages(source, exams, person):
             instructions = ("Suivez les consignes figurant sur votre convocation de la CMA." if kind == "cma"
                             else "Conservez ce document jusqu’à la confirmation de votre passage.")
         section.extend([block("Consignes pour l’épreuve"), block(instructions),
-                        block("L’équipe pédagogique reste à votre disposition pour tout renseignement complémentaire.")])
+                        block(reference[17])])
         if dated:
             section.append(dated)
         section.append(signature)

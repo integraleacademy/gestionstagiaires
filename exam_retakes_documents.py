@@ -169,6 +169,8 @@ def build_convocation(row):
     from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     register_fonts()
+    from academy_convocations.exams import exam_opening, exam_qualification
+    from academy_convocations.source import puget_model
     group = family(row["kind"])
     accent, tint, ink, _ = PALETTES[group]
     font = "Bar"
@@ -204,8 +206,16 @@ def build_convocation(row):
                      Image(str(artwork), width=92, height=48)]], colWidths=[380, 102], hAlign="LEFT")
     banner.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                                 ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
+    if group == "vtc":
+        invitation = ("Nous avons le plaisir de vous confirmer votre inscription au rattrapage VTC. "
+                      "La Chambre de métiers et de l’artisanat vous adresse la convocation officielle à votre épreuve.")
+    elif group == "vae":
+        invitation = "Nous avons le plaisir de vous convoquer devant le jury de validation des acquis de l’expérience pour votre certification."
+    else:
+        invitation = exam_opening(exam_qualification(row["kind"]))
     story = [banner, Spacer(1, 15),
-             line("Bonjour " + person["first_name"] + ","),
+             line(full_name + ","),
+             line(invitation),
              line("Conformément à votre convention de rattrapage, vous êtes attendu(e) à la nouvelle session ci-dessous."),
              Spacer(1, 8), panel]
     if not row.get("exam_time"):
@@ -238,10 +248,9 @@ def build_convocation(row):
     if row.get("notes"):
         story.append(line(row["notes"]))
     story.extend([Spacer(1, 7), line("En cas de question ou d’empêchement, contactez l’équipe au "
-                  "04 22 47 07 68 ou à ecole@integraleacademy.com."), Spacer(1, 6), line("L’équipe Intégrale Academy", strong)])
+                  "04 22 47 07 68 ou à ecole@integraleacademy.com."), Spacer(1, 6), line(puget_model().pages[4][17])])
     from academy_convocations.agenda import Agenda, iso
     from academy_convocations.drawing import Book
-    from academy_convocations.source import puget_model
     from reportlab.platypus import Flowable, KeepTogether
     pen = puget_model().blocks[1][-1].pictures[0]
     autograph = Image(BytesIO(pen.data), width=77, height=77 * pen.height / pen.width, hAlign="LEFT")

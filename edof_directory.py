@@ -237,6 +237,14 @@ def with_accepted(snapshot, accepted):
     return {**combined, "rows":rows, "accepted_checked":accepted["checked"]}
 
 
+def operational_snapshot(vault, owner):
+    """Combine the authenticated directory and the more recent official tabs."""
+    full = vault.get(record_key(owner), keep=True)
+    snapshot = with_pending(full, vault.get(pending_key(owner)))
+    snapshot = with_validated(snapshot, vault.get(validated_key(owner)))
+    return with_accepted(snapshot, vault.get(accepted_key(owner)))
+
+
 def stamp(snapshot):
     return datetime.fromtimestamp(snapshot["checked"], ZoneInfo("Europe/Paris")).strftime("%d/%m/%Y à %H h %M")
 

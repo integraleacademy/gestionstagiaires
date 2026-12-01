@@ -19,7 +19,7 @@ from ssiap_exam_pdf import (
     signature_assets,
 )
 
-STYLE_VERSION = "ssiap-2027-convocations-paysage-b"
+STYLE_VERSION = "convocations-aps-textes-2027"
 CONTACT = {"contact_email": "ecole@integraleacademy.com", "contact_phone": "04 22 47 07 68"}
 ADDRESS = "54 chemin du Carreou · 83480 Puget-sur-Argens (Var, 83)"
 PROFILES = {
@@ -187,6 +187,8 @@ def _footer(c, training, number, total):
 
 
 def _convocation(c, training, profile, context, root, assets, exam=False):
+    from academy_convocations.exams import exam_opening
+    from academy_convocations.source import puget_model
     from academy_convocations.drawing import PALETTES, standalone_panel
     from reportlab.lib.pagesizes import A4, landscape
     from xml.sax.saxutils import escape
@@ -213,10 +215,13 @@ def _convocation(c, training, profile, context, root, assets, exam=False):
 
     y = write(context["nom_complet"], 26, "Cond", 23)
     y = write(" ".join(filter(None, [context["code_postal"], context["ville"]])), y+4, size=10)
-    y = write("Nous avons le plaisir de vous convoquer à l’examen final :" if exam else
-              "Nous avons le plaisir de vous confirmer votre inscription en formation :", y+20)
-    y = write(f"Titre à Finalité Professionnelle (TFP)\n{profile['title']} ({training})", y+8, "BarB", 14)
-    y = write("Session du " + context["periode_formation"], y+8)
+    reference = puget_model()
+    y = write(context["nom_complet"] + ",", y+10, "BarB")
+    qualification = f"{profile['title']} ({training})"
+    y = write(exam_opening(qualification) if exam else reference.pages[1][4], y+8)
+    if not exam:
+        y = write(f"Titre à Finalité Professionnelle (TFP) {qualification}", y+5, "BarB", 14)
+    y = write("Session du " + context["periode_formation"], y+5)
     rows = [("Date et heure", context["date_examen"] + " à 08h00"), ("Horaires de l’examen", "De 08h00 à 18h00")] if exam else [
         ("Début de formation", context["date_debut_formation"] + " à 08h30"),
         ("Durée de formation", f"{profile['hours']} heures")]
@@ -233,7 +238,7 @@ def _convocation(c, training, profile, context, root, assets, exam=False):
         note = ("En cas d’indisponibilité ou de renoncement, merci de nous prévenir au "
                 + CONTACT["contact_phone"] + " ou par e-mail à " + CONTACT["contact_email"] + ".")
     y=write(note,y+18)
-    y=write("Nous vous prions d’agréer l’expression de nos salutations distinguées.",y+10)
+    y=write(reference.pages[4][17],y+10)
     date=context["date_15_jours_avant_examen"] if exam else context["date_un_mois_avant_debut_formation"]
     y=write("Fait à Puget-sur-Argens, le " + date,y+15,size=10)
     write("Clément VAILLANT",y+8,"BarB",12)
@@ -244,7 +249,6 @@ def _convocation(c, training, profile, context, root, assets, exam=False):
     from academy_convocations.agenda import Agenda, iso
     from academy_convocations.aps_calendar import grid
     from academy_convocations.drawing import Book
-    from academy_convocations.source import puget_model
     from datetime import date as calendar_date
     appointment = iso(context["date_examen"] if exam else context["date_debut_formation"])
     if appointment:
