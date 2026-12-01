@@ -60,6 +60,45 @@ def maintenance(training):
     return ""
 
 
+ADMISSION_LEVEL4 = "ssiap3_niveau4"
+ADMISSION_EXPERIENCE = ("ssiap3_qualification", "ssiap3_experience")
+ADMISSION_NOTICE = ("Fournissez un diplôme de niveau 4 minimum (bac ou équivalent), ou les deux justificatifs "
+                    "de la voie expérience : le SSIAP 2 (ou ERP 2 / IGH 2 délivré avant le 31/12/2005) "
+                    "et une attestation employeur ou un contrat de travail justifiant au moins 3 ans dans cette fonction.")
+
+
+def initial_manager(training):
+    return level(training) == 3 and not maintenance(training)
+
+
+def admission_documents(trainee, *, for_deposit=False):
+    """Keep both upload routes open; a complete route always takes precedence over a partial one."""
+    docs = {d.get("key"): d for d in (trainee or {}).get("documents", []) if isinstance(d, dict)}
+
+    def route_progress(keys):
+        rows = [docs.get(key, {}) for key in keys]
+        submitted = [bool(d.get("file") or any(d.get("files") or [])) for d in rows]
+        approved = [(d.get("status") or "").strip().upper() == "CONFORME" for d in rows]
+        viable = [present and (d.get("status") or "").strip().upper() != "NON CONFORME"
+                  for present, d in zip(submitted, rows)]
+        if for_deposit:
+            return all(submitted), any(submitted)
+        return all(approved), all(viable), any(viable), all(submitted), any(submitted)
+
+    diploma = route_progress((ADMISSION_LEVEL4,))
+    experience = route_progress(ADMISSION_EXPERIENCE)
+    required = ADMISSION_EXPERIENCE if experience > diploma else (ADMISSION_LEVEL4,)
+    labels = {
+        ADMISSION_LEVEL4: "Voie diplôme — Diplôme de niveau 4 minimum (bac ou équivalent)",
+        ADMISSION_EXPERIENCE[0]: "Voie expérience (1/2) — Diplôme SSIAP 2 ou ERP 2 / IGH 2 délivré avant le 31/12/2005",
+        ADMISSION_EXPERIENCE[1]: "Voie expérience (2/2) — Attestation employeur ou contrat de travail justifiant au moins 3 ans dans la fonction de chef d’équipe de sécurité incendie",
+    }
+    return [{"key": key, "label": label, "accept": "application/pdf,image/jpeg,image/png",
+             "optional": key not in required,
+             "reminder_label": ADMISSION_NOTICE if key == ADMISSION_LEVEL4 and not diploma[-1] and not experience[-1] else label}
+            for key, label in labels.items()]
+
+
 def title(number):
     return f"SSIAP {number} – {COURSES[number]['title']}"
 

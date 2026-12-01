@@ -1570,6 +1570,7 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
   </div>
 
   <p class="tdc-notice"><strong>Vos documents sont vérifiés dès leur sélection.</strong> Format, lisibilité, photo et faces de la pièce d’identité : une alerte vous aide à corriger votre fichier. Les documents sont transmis au service d’analyse OpenAI pour ce contrôle indicatif. Notre équipe confirme ensuite leur conformité.</p>
+  {% include "_ssiap3_admission.html" %}
   <div class="docs-stack">
 
   {% for d in (trainee.documents or []) if not (is_dirigeant_vae and d.key == "livret_2") and d.key != "prerequis_interview_sheet" %}
@@ -1643,7 +1644,7 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
 <details class="docrow {{ 'valid' if permit_waived else row_cls }}" id="doc_{{ d.key }}"
   {% if d.key == "permis" %}data-permit-class="{{ row_cls }}" data-permit-submitted="{{ 'true' if has_submission else 'false' }}"{% endif %} data-doc-required="{{ 'false' if is_optional_doc else 'true' }}" data-doc-submitted="{{ 'true' if has_submission or permit_waived else 'false' }}">
       <summary class="docrow-summary">
-        <span class="docrow-summary-title">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</span>
+        <span class="docrow-summary-title">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc and not d.key.startswith("ssiap3_") %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</span>
         <span class="docrow-summary-status">
           {% if d.key == "permis" %}
             <span data-permit-waived {% if not permit_waived %}hidden{% endif %}>Permis non requis</span>
@@ -1655,7 +1656,7 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
         </span>
       </summary>
       <div class="docmeta">
-        <div class="label">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</div>
+        <div class="label">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc and not d.key.startswith("ssiap3_") %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</div>
         {% if d.key == "candidate_info_sheet" %}
           {% set candidate_sheet_pending_review = up not in ["NON DÉPOSÉ", "NON DEPOSE", "", "NON CONFORME", "CONFORME"] %}
           <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">

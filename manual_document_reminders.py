@@ -33,7 +33,7 @@ def document_actions(trainee, required_docs, *, training_type, experience_requir
         if status == "NON CONFORME":
             actions.append({"label": required["label"], "action": "À corriger", "comment": str(doc.get("comment") or "").strip()})
         elif not submitted:
-            actions.append({"label": required["label"], "action": "À déposer", "comment": ""})
+            actions.append({"label": required.get("reminder_label", required["label"]), "action": "À déposer", "comment": ""})
     if experience_required:
         sheet = trainee.get("professional_experience_sheet")
         if not isinstance(sheet, dict) or not sheet:
