@@ -49,6 +49,7 @@ MESSAGES = {
     **declarations.REASONS,
     **invoicing.MESSAGES,
     "day_login_used": "Le quota de codes EFP autorisé est atteint. La reconnexion automatique est en pause. Un administrateur peut autoriser une tentative supplémentaire.",
+    "day_login_reserved": "La dernière connexion EFP est réservée aux déclarations de 18 h. Reconnexion automatique à partir de 17 h 45 (heure de Paris).",
     "day_login_wait": "Une authentification EFP a été tentée récemment. La reconnexion reprendra automatiquement après le délai de 15 minutes.",
     "portal_throttled": "EDOF ou EFP limite temporairement les requêtes. Le délai du portail est respecté ; sans délai indiqué, une pause progressive est appliquée.",
     "day_closed": "La veille est ouverte tous les jours de 7 h à 19 h, heure de Paris.",
@@ -268,13 +269,13 @@ class ServerTestStore:
             state, label = "day_wait", throttle.message(Vault(self.directory,self.connector_key))
         elif row and row["screen"] == "session_expired":
             state, label = "expired", "Session expirée au dernier contrôle"
-        elif row and row["code"] in {"day_login_used","day_login_wait"}:
+        elif row and row["code"] in {"day_login_used","day_login_wait","day_login_reserved"}:
             budget = login_policy(Vault(self.directory,self.connector_key), owner=owner, manual_until=self.manual_until(owner)) if self.connector_key else None
             if budget and budget["allowed"]:
                 state, label = "reconnect", "Reconnexion automatique programmée"
             elif budget and budget["code"] == "day_login_wait":
                 state, label = "day_wait", "Reconnexion automatique après le délai de 15 minutes"
-            elif budget and budget["code"] in {"portal_throttled","day_closed"}:
+            elif budget and budget["code"] in {"portal_throttled","day_closed","day_login_reserved"}:
                 state, label = "day_wait", MESSAGES[budget["code"]]
             else:
                 state, label = "day_paused", "Veille en pause · quota de codes EFP atteint"
@@ -561,9 +562,9 @@ class ServerTestStore:
                   "otp_submitted":"Retour d’EFP vers EDOF", "selecting_organisation":"Ouverture de l’établissement",
                   "reading_directory":"Lecture de la liste", "reading_pending_tab":"Lecture des dossiers À traiter",
                   "reading_all_folders":"Synchronisation de tous les dossiers", "pending_verified":"Demandes vérifiées"}
-        blocked = open_now and not verified and stamp >= earliest and last and last["code"] in {"day_login_used","day_login_wait"} and (not budget or budget["code"] == "day_login_used")
+        blocked = open_now and not verified and stamp >= earliest and last and last["code"] in {"day_login_used","day_login_wait","day_login_reserved"} and (not budget or budget["code"] == "day_login_used")
         error = MESSAGES.get(last["code"], "") if open_now and not verified and stamp >= earliest and last and last["code"] not in {"directory_ready","directory_progress","requests_ready"} else ""
-        if error and last["code"] in {"day_login_used","day_login_wait"} and budget:
+        if error and last["code"] in {"day_login_used","day_login_wait","day_login_reserved"} and budget:
             error = MESSAGES.get(budget["code"], "Reconnexion automatique programmée dans la limite des quatre codes quotidiens.")
         throttled = self.connector_key and throttle.status(Vault(self.directory,self.connector_key))
         if throttled:
@@ -620,7 +621,7 @@ class ServerTestStore:
             rows = db.execute("""
                 SELECT a.owner,m.started AS manual_start,j.created,j.finished,j.result,json_extract(j.result,'$.code') AS code,
                        (EXISTS(SELECT 1 FROM directory_requested r WHERE r.owner=a.owner)
-                        OR (json_extract(j.result,'$.code') IN ('day_login_used','day_login_wait') AND EXISTS
+                        OR (json_extract(j.result,'$.code') IN ('day_login_used','day_login_wait','day_login_reserved') AND EXISTS
                             (SELECT 1 FROM jobs newer WHERE newer.owner=a.owner AND newer.finished>j.finished
                              AND json_extract(newer.result,'$.session_saved')=1))) AS requested
                 FROM (SELECT owner,max(seen) AS seen FROM (SELECT owner,seen FROM directory_activity WHERE ?
@@ -635,12 +636,12 @@ class ServerTestStore:
             for row in rows:
                 if row["created"] is None:
                     due.append(row["owner"])
-                elif row["finished"] and row["requested"] and row["code"] in {"day_login_used", "directory_ready","directory_progress","requests_ready","browser_error","timeout","directory_unavailable","directory_incomplete","pending_unavailable","authentication_unconfirmed"}:
+                elif row["finished"] and row["requested"] and row["code"] in {"day_login_used", "day_login_reserved", "directory_ready","directory_progress","requests_ready","browser_error","timeout","directory_unavailable","directory_incomplete","pending_unavailable","authentication_unconfirmed"}:
                     due.append(row["owner"])
                 elif row["finished"] and row["code"] == "portal_throttled":
                     if self.connector_key and not Vault(self.directory,self.connector_key).get("edof-throttled"):
                         due.append(row["owner"])
-                elif row["finished"] and row["code"] in {"day_login_used","day_login_wait"} and self.connector_key:
+                elif row["finished"] and row["code"] in {"day_login_used","day_login_wait","day_login_reserved"} and self.connector_key:
                     budget = login_policy(Vault(self.directory,self.connector_key), owner=row["owner"], now=now,
                                           manual_until=self.manual_until(row["owner"]))
                     if budget["allowed"] and row["finished"] + 20 <= now.timestamp():
@@ -895,6 +896,18 @@ def register_edof_server_test(legacy):
         admin_required=legacy.admin_login_required,
         can_access=lambda: legacy._is_super_admin_session() and not session.get("assist_partner_id"))
 
+    def start_next_proposal(active, worker, now):
+        proposal = proposals.next_job(store.directory, active)
+        if proposal:
+            open_now = working_hours(now) or store.manual_until(proposal["owner"])
+            try:
+                start_job(store, proposal["owner"], {**proposal, "provider":active["provider"]},
+                          day_worker=worker if open_now else None)
+                return True
+            except JobCooldown:
+                pass
+        return False
+
     def refresh_active_directories():
         worker = DayWorker()
         inspected = None
@@ -932,18 +945,12 @@ def register_edof_server_test(legacy):
                                 except Exception:
                                     legacy.app.logger.exception("EDOF: échec du rapprochement automatique")
                             recovery.prepare(store, active, now)
-                            # Explicit dossier actions take the next free slot before background reads.
-                            proposal = proposals.next_job(store.directory, active)
-                            if proposal:
-                                open_now = working_hours(now) or store.manual_until(proposal["owner"])
-                                try:
-                                    start_job(store, proposal["owner"], {**proposal,"provider":active["provider"]},
-                                              day_worker=worker if open_now else None)
-                                    continue
-                                except JobCooldown:
-                                    pass
+                            from edof_schedule import evening_priority
+                            deadline_window = daily and evening_priority(now)
+                            if not deadline_window and start_next_proposal(active, worker, now):
+                                continue
                             manual_sync = store.next_manual_sync()
-                            if not manual_sync:
+                            if not manual_sync or deadline_window:
                                 restart = recovery.next_job(store, active, now)
                                 if restart:
                                     start_job(store, restart["owner"], restart, day_worker=worker)
@@ -959,8 +966,11 @@ def register_edof_server_test(legacy):
                                     for owner in owners:
                                         if recovery.pending(store, owner):
                                             continue
-                                        snap = directory.dated_snapshot(vault.get(directory.record_key(owner), keep=True))
+                                        snap = directory.operational_snapshot(vault, owner)
                                         if snap:
+                                            from edof_day_session import remember_evening_deadline
+                                            if vault.get("edof-evening-deadline") != now.date().isoformat():
+                                                remember_evening_deadline(vault, snap, now)
                                             from integrale_edof_dashboard import apply_confirmed_entries
                                             declarations.discover(store, owner, apply_confirmed_entries(snap, store.directory, owner))
                                     pending = declarations.next_job(store, active["revision"])
@@ -975,6 +985,8 @@ def register_edof_server_test(legacy):
                                             continue
                                         except JobCooldown:
                                             pass  # Keep the watch running between dossier jobs.
+                            if deadline_window and start_next_proposal(active, worker, now):
+                                continue
                             if daily and on_production_service() and not manual_sync and store.connector_key:
                                 private = Vault(store.directory, store.connector_key)
                                 with closing(store.connect()) as db:

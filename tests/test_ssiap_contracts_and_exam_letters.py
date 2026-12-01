@@ -53,8 +53,11 @@ def test_each_exam_has_its_own_personal_letter(tmp_path, monkeypatch, course, de
     with pymupdf.open(pdf) as book:
         pages = [" ".join(p.get_text().split()) for p in book]
     letters = [page for page in pages if "convocation officielle à l’examen" in page.lower()]
+    assert sum("documents administratifs" in page.casefold() and "7 jours" in page for page in pages) == 1
     assert len(letters) == len(expected)
     for letter, (exam, date) in zip(letters, expected):
+        assert "Nous avons le plaisir de vous convoquer à l’examen final de votre formation" in letter
+        assert "Nous restons à votre disposition pour tout renseignement complémentaire" in letter
         assert exam in letter and date in letter and "Camille EXEMPLE" in letter
         assert all(other not in letter for _, other in expected if other != date)
     assert len(Document(editable).element.xpath(".//w:framePr")) > 0
@@ -79,6 +82,11 @@ def test_ssiap3_cover_and_letters_match_the_aps_layout(tmp_path, monkeypatch):
             with pymupdf.open(pdf) as book:
                 if course == "SSIAP 3":
                     assert "Chef de service de sécurité incendie" in " ".join(book[0].get_text().split())
+                    assert book[2].search_for("Modalités de formation") and book[2].search_for("Phénomènes du feu")
+                    assert book[3].search_for("Calendrier mensuel")
+                    assert "formation Chef de service de sécurité incendie et d’assistance à personnes (SSIAP 3)" in " ".join(book[4].get_text().split())
+                    assert book[5].search_for("Diplôme de niveau 4") and book[5].search_for("contrat de travail")
+                    assert any(link.get("uri") == "https://integraleconnect.com/espacestagiaire" for link in book[5].get_links())
                 cards = []
                 for page in book:
                     text = " ".join(page.get_text().lower().split())
@@ -93,3 +101,24 @@ def test_ssiap3_cover_and_letters_match_the_aps_layout(tmp_path, monkeypatch):
                 assert len(cards) == 2
                 layouts.append(cards)
     assert layouts[0] == layouts[1]
+
+
+@pytest.mark.parametrize("start,end,exam", [
+    ("2027-02-15", "2027-02-26", "2027-03-01"), ("2027-05-24", "2027-06-04", "2027-06-07"),
+    ("2027-09-13", "2027-09-24", "2027-09-27"), ("2027-11-08", "2027-11-22", "2027-11-23"),
+])
+def test_one_initial_ssiap1_model_uses_the_selected_session(tmp_path, monkeypatch, start, end, exam):
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    training = dict(SESSION, name="SSIAP", training_type="SSIAP", date_start=start, date_end=end,
+                    ssiap_exam_date=exam, ssiap_exam={"config":{"time":"09h15"}})
+    with app.app.test_request_context("/"):
+        configured = dict(training, ssiap_pathways={"sst_dates":["2027-02-11","2027-02-12"]})
+        for session in (training, configured):
+            assert app._ssiap_document_template(session, CANDIDATE, "convocation", app._aps_template_path).endswith("convocationssiap_parcours.docx")
+            _, pdf = app._generate_aps_convocation_files(session, copy.deepcopy(CANDIDATE))
+            with pymupdf.open(pdf) as book:
+                text = " ".join(" ".join(page.get_text().split()) for page in book)
+                assert "SSIAP seul" not in text and "11/02/2027" not in text
+                for day in (start, end, exam):
+                    assert app.fr_date(day) in book[0].get_text()
+                assert app.fr_date(exam) + " à 09h15" in " ".join(book[4].get_text().split())

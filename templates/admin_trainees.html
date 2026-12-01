@@ -69,7 +69,7 @@
     <div class="stat">
       <div class="stat-title">Inscrits en formation initiale</div>
       <div class="stat-value">{{ counts.ssiap + counts.ssiap_sst }}</div>
-      <div class="stat-sub">SSIAP seul ({{ counts.ssiap }}) · SSIAP + SST ({{ counts.ssiap_sst }})</div>
+      <div class="stat-sub">{{ ssiap_options[0].label }} ({{ counts.ssiap }}) · {{ ssiap_options[1].label }} ({{ counts.ssiap_sst }})</div>
     </div>
     <div class="stat">
       <div class="stat-title">Inscrits en formation continue</div>
@@ -619,7 +619,7 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
           <input class="inline-edit" data-field="phone" type="tel" value="{{ t.phone or '' }}" placeholder="+33600000000" style="width:100%;min-width:150px;" {{ read_only_attr }}>
         </td>
 
-        {% if ssiap_supported %}<td class="ssiap-row-choice"><span class="ssiap-path-pill">{{ (ssiap_options|selectattr('key','equalto',t.ssiap_pathway or 'ssiap')|map(attribute='label')|first) or 'SSIAP seul' }}</span><br><a href="{{ url_for('admin_ssiap_trainee_pathway',session_id=session.id,trainee_id=t.id) }}">Choisir le parcours</a></td>{% endif %}
+        {% if ssiap_supported %}<td class="ssiap-row-choice"><span class="ssiap-path-pill">{{ (ssiap_options|selectattr('key','equalto',t.ssiap_pathway or 'ssiap')|map(attribute='label')|first) or ssiap_options[0].label }}</span><br><a href="{{ url_for('admin_ssiap_trainee_pathway',session_id=session.id,trainee_id=t.id) }}">Choisir le parcours</a></td>{% endif %}
         <td class="col-convention">
           <select class="status sel status-dot" data-field="convention_status" {{ read_only_attr }}>
             {% for v in enums.convention %}

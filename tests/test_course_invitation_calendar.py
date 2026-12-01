@@ -97,15 +97,16 @@ def test_vae_calendar_and_signature_below_name_are_present_in_word_and_pdf(
     with app.app.test_request_context("/"):
         doc, pdf = app._generate_aps_convocation_files(training, student)
     word = Document(doc)
-    assert word.element.xpath('.//w:hyperlink[@w:anchor="Page3"]')
+    assert word.element.xpath('.//w:hyperlink[@w:anchor="Page4"]')
     with pymupdf.open(pdf) as book:
         assert (
-            len(book) == 4
-            and book[2].search_for("Mai 2027")
-            and book[2].search_for("Juin 2027")
+            len(book) == 6
+            and book[3].search_for("Mai 2027")
+            and book[3].search_for("Juin 2027")
         )
-        assert book[3].search_for("LORS DE VOTRE VENUE AU CENTRE")
-        assert book[3].search_for("ATTITUDE & RESPECT")
+        assert book[5].search_for("LORS DE VOTRE VENUE AU CENTRE")
+        assert book[5].search_for("ATTITUDE & RESPECT")
+        assert book[2].search_for("Modalités de formation") and book[4].search_for("7 jours")
         assert all(page.search_for("(VAE)") for page in book)
         role = book[1].search_for("Directeur général Intégrale Academy")[0]
         pen = next(
@@ -117,7 +118,7 @@ def test_vae_calendar_and_signature_below_name_are_present_in_word_and_pdf(
         assert (
             75 <= bbox.width <= 82 and bbox.y0 > role.y1 and abs(bbox.x0 - role.x0) < 2
         )
-        assert not book[2].search_for("Jury VAE")
+        assert not book[3].search_for("Jury VAE")
 
 
 def test_complete_vtc_cover_shows_theory_and_practice_exams_in_date_order(tmp_path, monkeypatch):

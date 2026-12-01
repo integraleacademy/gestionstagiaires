@@ -143,3 +143,39 @@ def test_restored_cookies_clear_credit_and_expiry_counts_as_normal(tmp_path):
     assert allow_login(vault, owner="A", now=now + dt.timedelta(hours=1))
     policy = login_policy(vault, owner="A", now=now + dt.timedelta(hours=2))
     assert policy["used"] == 1 and policy["restarts"] == 0
+
+
+@pytest.mark.parametrize("state,start,end", [
+    ("accepted", "30/11/2026", "04/12/2026"),
+    ("En formation", "23/11/2026", "30/11/2026"),
+])
+def test_evening_declaration_keeps_last_login_until_preparation(tmp_path, monkeypatch, state, start, end):
+    import edof_directory as directory
+    from edof_schedule import evening_priority
+
+    now = dt.datetime(2026, 11, 30, 16, 5, tzinfo=PARIS)
+    store = ServerTestStore(tmp_path)
+    store.connector_key = connector_key("evening-fixture" * 4)
+    vault = Vault(tmp_path, store.connector_key)
+    store.use_directory("A", enable=True)
+    for hour, minute in [(7, 1), (11, 3), (13, 24)]:
+        assert allow_login(vault, owner="A", now=now.replace(hour=hour, minute=minute))
+    row = dict(folder_id="123456789", state=state, session_start_date=start, session_end_date=end)
+    # A dossier may only have appeared on the accepted tab since the last full export.
+    key = directory.accepted_key("A") if state == "accepted" else directory.record_key("A")
+    vault.put(key, {"checked":now.timestamp(), "rows":{row["folder_id"]:row}})
+    window = now.replace(hour=17, minute=45)
+    for when in (now, now.replace(minute=50), window-dt.timedelta(seconds=1)):
+        assert not allow_login(vault, owner="A", now=when)
+        policy = login_policy(vault, owner="A", now=when)
+        assert policy["code"] == "day_login_reserved" and policy["remaining"] == 1
+        assert policy["retry_at"] == window.timestamp()
+        assert not allow_login(vault, owner="B", now=when)
+    with store.connect() as db:
+        db.execute("INSERT INTO jobs VALUES ('reserved','A',?,?,'directory',?)",
+                   (now.timestamp(),now.timestamp()+10,'{"code":"day_login_reserved","day_session":true}'))
+    assert store.day_owners(window - dt.timedelta(seconds=1)) == []
+    assert store.day_owners(window) == ["A"] and evening_priority(window)
+    assert allow_login(Vault(tmp_path, store.connector_key), owner="A", now=window)
+    assert login_policy(vault, owner="A", now=window)["used"] == 4
+    assert not allow_login(vault, owner="A", now=window + dt.timedelta(minutes=15))

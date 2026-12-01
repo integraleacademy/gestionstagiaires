@@ -70,7 +70,7 @@ def register(app, services):
     def admin_ssiap_pathways(session_id):
         _, training = training_data(session_id)
         return render_template('admin_ssiap_pathways.html', session=training,
-                               config=paths.settings(training), enabled=paths.enabled(training),
+                               config=paths.settings(training), enabled=paths.enabled(training), labels=paths.pathway_labels(training),
                                maintenance=paths.MAINTENANCE if paths.level_one(training) else {})
 
     @app.get('/admin/sessions/<session_id>/stagiaires/<trainee_id>/parcours-ssiap')

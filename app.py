@@ -35230,6 +35230,7 @@ def public_trainee_space(token):
         desp_project=desp_jury_projects.view(sys.modules[__name__], s, t, token=token),
         exam_retakes=exam_retakes.views(sys.modules[__name__], s['id'], t['id'], public=True, token=token),
         session=_trainee_training_session(display_session, t),
+        ssiap_initial_label=ssiap_pathways.pathway_labels(s)["ssiap"],
         ssiap_pathway=ssiap_pathways.resolve(s, t),
         trainee=t,
         token=token,
@@ -36189,7 +36190,7 @@ def _automation_document_config(session_obj: Dict[str, Any]) -> Dict[str, Any]:
         level = ssiap_qualifications.level(session_obj)
         advanced = level in ssiap_qualifications.COURSES
         combined = ssiap_qualifications.combined_aps_ssiap(text)
-        invitation = "convocationformation.docx" if advanced or combined or ssiap_qualifications.maintenance(session_obj) else "convocationssiap.docx"
+        invitation = "convocationformation.docx" if advanced or combined or ssiap_qualifications.maintenance(session_obj) else "convocationssiap_parcours.docx"
         label = ssiap_qualifications.title(level) if advanced else ("APS + SSIAP 1" if combined else "agent de sécurité incendie SSIAP 1")
         return {"enabled": True, "slug": "ssiap", "label": label,
                 "convention_template": "conventionssiap_encadrement.docx" if advanced else "conventionssiap.docx", "entry_template": "attestationentreessiap.docx", "end_template": "attestationfinssiap.docx", "convocation_template": invitation}
@@ -40405,6 +40406,9 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
     ]
     if config.get("slug") == "ssiap" and not ssiap_qualifications.combined_aps_ssiap(_automation_training_text(session_obj)):
         ssiap_exam_day = session_obj.get("ssiap_exam_date") or ((session_obj.get("ssiap_exam") or {}).get("config") or {}).get("date")
+        exam_settings = (session_obj.get("ssiap_exam") or {}).get("config") or {}
+        if exam_settings.get("time"):
+            session_obj["exam_time"] = exam_settings["time"]
         if ssiap_exam_day and not ssiap_pathways.short_course(trainee):
             session_obj["exam_date"] = ssiap_exam_day
     if (not is_dirigeant and config.get("convocation_template") != "convocationformation.docx"
@@ -40518,7 +40522,11 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
                        heure_formation_pratique=slot["start"], heure_fin_formation_pratique=slot["end"],
                        duree_formation_pratique=slot["duration"],
                        mention_groupe_pratique=f" · Groupe {slot['group']}" if slot["group"] else "")
-    context.update(ssiap_pathways.document_context(session_obj, trainee, fr_date))
+    path_session = session_obj
+    if config.get("convocation_template") == "convocationssiap_parcours.docx" and not ssiap_pathways.enabled(session_obj):
+        # Older SSIAP 1 sessions use the same initial course with their own group dates.
+        path_session = {**session_obj, "ssiap_pathways": {}}
+    context.update(ssiap_pathways.document_context(path_session, trainee, fr_date))
     context.update(afc_schedule.document_context(session_obj, trainee, fr_date, strict=True))
     if config.get("convocation_template") == "convocationformation.docx":
         title = str(_session_get(session_obj, "training_type", "") or training_name).strip()
@@ -40534,6 +40542,7 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         number = ssiap_qualifications.level(session_obj)
         advanced_ssiap = config.get("slug") == "ssiap" and number in ssiap_qualifications.COURSES and not ssiap_qualifications.maintenance(session_obj)
         if advanced_ssiap:
+            context["convocation_ssiap_niveau"] = number
             subtitle = ssiap_qualifications.COURSES[number]["title"]
             context["formation_nom"] = ssiap_qualifications.title(number)
         context.update(convocation_intitule=title, convocation_session_complement=subtitle,
@@ -40544,10 +40553,21 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         if re.fullmatch(r"Puget(?:[ -]sur[ -]Argens)?|Côte d[’']Azur", site, re.I):
             site = place
         opening = str(session_obj.get("convocation_time") or session_obj.get("heure_convocation") or "").strip()
-        context.update(convocation_lieu_detail=site or "Lieu à confirmer par le centre",
+        signature_place = ""
+        if site == place or "puget" in site.casefold():
+            signature_place = "PUGET SUR ARGENS"
+        elif "paris" in site.casefold():
+            signature_place = "PARIS"
+        context.update(date_signature_convocation=(f"Fait à {signature_place}, le " if signature_place else "Le ") + context["date_jour"] + ",",
+                       convocation_lieu_detail=site or "Lieu à confirmer par le centre",
                        convocation_premier_jour=fr_date(date_start) + (f" à {opening}" if opening else ""),
                        convocation_duree=(ssiap_qualifications.initial_hours(session_obj, session_obj.get("h_total")) + " heures") if advanced_ssiap else "")
     context["convocation_famille"] = academy_convocations.family(_automation_training_text(session_obj))
+    course = ssiap_qualifications.COURSES.get(context.get("convocation_ssiap_niveau"), {})
+    context["convocation_organisation"] = {"title": context.get("nom_pedagogique") or context["formation_nom"],
+                                          "programme": context.get("programme_parcours") or course.get("programme", "")}
+    if course:
+        context["convocation_organisation"]["title"] = context["formation_nom"]
     from academy_convocations.exams import invitations
     context["convocations_examens"] = invitations(session_obj, trainee, context, config, fr_date)
     if context["convocations_examens"] == []:
@@ -40682,7 +40702,8 @@ def _render_aps_convocation_pair(template_path: str, context: Dict[str, Any], ba
             academy_convocations.publish(Document(staged_docx), template_name, context["convocation_famille"],
                                          staged_docx, staged_pdf, calendar_rows=json.loads(context["calendrier_session"]),
                                          site=context.get("convocation_site", ""), exams=context.get("convocations_examens"),
-                                         recipient=context.get("nom_complet", ""))
+                                         recipient=context.get("nom_complet", ""), ssiap_level=context.get("convocation_ssiap_niveau"),
+                                         overview=context.get("convocation_organisation"))
         else:
             command = [_find_libreoffice_binary(), "-env:UserInstallation=" + Path(staging, "profile").as_uri(),
                        "--headless", "--convert-to", "pdf", "--outdir", staging, staged_docx]
@@ -41669,6 +41690,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         desp_project=desp_jury_projects.view(sys.modules[__name__], s, t),
         session={**session_view, "ssiap_pathways": s.get("ssiap_pathways")},
         ssiap_supported=ssiap_pathways.supported(s),
+        ssiap_initial_label=ssiap_pathways.pathway_labels(s)["ssiap"],
         ssiap_pathway=ssiap_pathways.resolve(s, t),
         training_dates=afc_schedule.participation_period(s, t) if afc_schedule.enabled(s) else _trainee_training_session(s, t),
         trainee=t,

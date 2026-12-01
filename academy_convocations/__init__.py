@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-VERSION = "convocations-modele-aps-2027-3"
+VERSION = "convocations-livret-aps-2027-4"
 
 
 def family(value):
@@ -28,15 +28,16 @@ def family(value):
 
 
 def publish(
-    document, template_name, group, docx_path, pdf_path, *, calendar_rows=None, site="", exams=None, recipient=""
+    document, template_name, group, docx_path, pdf_path, *, calendar_rows=None, site="", exams=None, recipient="", ssiap_level=None, overview=None
 ):
     from . import editable, flow, paris
-    from .exams import add_pages
+    from .exams import add_pages, align_template_letters
     from .drawing import LayoutDoesNotFit
-    from .source import Source, use_puget_plan, include_training_rules
+    from .source import Source, use_puget_plan, include_training_rules, include_administrative_page
     from .agenda import Agenda
 
     source = Source(document)
+    source.overview = overview
     source.agenda = Agenda(calendar_rows) if calendar_rows is not None else None
     source.course_label = dict(
         desp="FORMATION DESP",
@@ -52,7 +53,11 @@ def publish(
         use_puget_plan(source, template_name, site)
     if template_name == "convocationformation.docx":
         include_training_rules(source, group)
+    if template_name not in ("convocationaps.docx", "vtc-vehicule"):
+        align_template_letters(source)
     add_pages(source, exams, recipient)
+    if template_name != "vtc-vehicule":
+        include_administrative_page(source, ssiap_level)
     if template_name == "convocationaps.docx":
         from . import aps
 

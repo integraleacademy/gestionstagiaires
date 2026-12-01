@@ -156,7 +156,7 @@ def test_mixed_roster_only_lists_expected_trainees_and_initial_exam(group):
         "Inscrits en formation initiale": "2", "Inscrits en formation continue": "3", "Total général": "5",
     }
     assert [row.text for row in header.find_class("stat-sub")] == [
-        "SSIAP seul (1) · SSIAP + SST (1)", "Recyclage (1) · Remise à niveau (2)",
+        "SSIAP 1 (1) · SSIAP 1 + SST (1)", "Recyclage (1) · Remise à niveau (2)",
     ]
     assert roster.status_code == 200 and "250 € TTC" in roster.text and "350 € TTC" in roster.text
 

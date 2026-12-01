@@ -57,6 +57,7 @@ class Source:
     def __init__(self, document):
         self.document = document
         self.agenda = None
+        self.overview = None
         self.puget_parking = False
         self.venue_stamp = None
         self.course_label = "FORMATION PROFESSIONNELLE"
@@ -100,6 +101,16 @@ class Source:
         self.portal = PORTAL
         self.maps = next((v for v in self.links.values() if "google.com/maps" in v), "")
         self.logo = ROOT / "static/logo-integrale.png"
+
+    def replace_page_text(self, index, replacements):
+        """Keep both renderers in sync while preserving Word rows, pictures and links."""
+        blocks = []
+        for block in self.blocks[index]:
+            rows = [[Cell([replacements.get(line, line) for line in cell.paragraphs], cell.pictures)
+                     for cell in row] for row in block.rows]
+            blocks.append(Block(rows))
+        self.blocks[index] = blocks
+        self.pages[index] = [line for block in blocks for line in block.text]
 
     def cell(self, element, part):
         paragraphs = [element] if element.tag == qn("w:p") else element.xpath(".//w:p")
@@ -185,6 +196,32 @@ def use_puget_plan(source, template_name, site):
     )
     source.maps = reference.maps
     source.puget_parking = True
+
+
+def include_administrative_page(source, ssiap_level):
+    if any(len(page) > 1 and page[1].casefold() == "documents administratifs" for page in source.pages):
+        return
+    original = next(page for page in puget_model().pages if page[1] == "Documents administratifs")
+    items = list(original)
+    # The portal is the authoritative list for this trainee. The examples on the
+    # APS page (notably CNAPS) are specific to private security.
+    items[5] = "La liste complète des documents à fournir est indiquée directement dans votre espace stagiaire. Déposez votre pièce d’identité et les justificatifs demandés pour votre parcours."
+    if ssiap_level == 3:
+        items[5] = ("Déposez un diplôme de niveau 4 minimum (bac ou équivalent), ou votre SSIAP 2 "
+                    "(ou ERP 2 / IGH 2 délivré avant le 31/12/2005) accompagné d’une attestation employeur "
+                    "ou d’un contrat de travail justifiant au moins 3 ans dans cette fonction. "
+                    "La liste complète des pièces figure dans votre espace stagiaire.")
+    elif ssiap_level == 2:
+        items[5] = ("Déposez votre justificatif de qualification d’agent et le justificatif d’activité demandé "
+                    "pour l’entrée en SSIAP 2. La liste complète des pièces figure dans votre espace stagiaire.")
+    if not ssiap_level:
+        items[9] = "Pour toute question sur une pièce demandée ou son dépôt, contactez le secrétariat au 04 22 47 07 68 ou à ecole@integraleacademy.com."
+        items[10] = "Important : votre dossier administratif doit être complet avant le début de votre parcours."
+    blocks = [Block([[Cell(items[:2], [])]])] + [Block([[Cell([line], [])]]) for line in items[2:]]
+    index = next((i for i, page in enumerate(source.pages)
+                  if len(page) > 1 and page[1].casefold() == "règles de vie en formation"), len(source.pages))
+    source.blocks.insert(index, blocks)
+    source.pages.insert(index, items)
 
 
 def include_training_rules(source, family):

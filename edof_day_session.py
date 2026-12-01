@@ -39,6 +39,21 @@ def awaiting_edof_return(result):
             and diag.get("location") == "edof_initialisation" and not diag.get("workspace_denied"))
 
 
+def remember_evening_deadline(vault, snapshot, now):
+    """The EFP budget is shared. Keep only the date, regardless of which owner saw the dossier."""
+    from integrale_edof_dashboard import ACTIONS, category, scheduled_time
+
+    for row in (snapshot or {}).get("rows", {}).values():
+        kind = category(row)
+        if kind in ACTIONS:
+            date = row.get("session_start_date" if kind == "accepted" else "session_end_date")
+            due = scheduled_time(kind, date)
+            if due and due.date() == now.date() and due.hour == 18:
+                vault.put("edof-evening-deadline", now.date().isoformat(), ttl=86400)
+                return True
+    return False
+
+
 def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=True):
     now = (now or datetime.now(PARIS)).astimezone(PARIS)
     today = now.date().isoformat()
@@ -56,7 +71,7 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
     override = bool(owner) and vault.get("day-login-override:" + owner) == today
     # Outside the daily watch, retain the existing explicit one-hour activation.
     limit = MAX_DAILY_LOGINS if working_hours(now) else 1
-    code = None
+    code = retry_at = None
     if session_deadline(now, manual_until) <= now.timestamp():
         code = "day_closed"
     elif vault.get("edof-throttled"):
@@ -65,8 +80,16 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
         code = "day_login_used"
     elif last and now.timestamp() < last + LOGIN_RETRY_SECONDS and not override:
         code = "day_login_wait"
+        retry_at = last + LOGIN_RETRY_SECONDS
+    if not code and owner and count == MAX_DAILY_LOGINS - 1 and not (override or restart):
+        from edof_directory import operational_snapshot
+        from edof_schedule import preparation_start
+        window = preparation_start(now)
+        if now < window and (vault.get("edof-evening-deadline") == today or
+                             remember_evening_deadline(vault, operational_snapshot(vault, owner), now)):
+            code, retry_at = "day_login_reserved", window.timestamp()
     return {"allowed":code is None, "code":code, "used":count, "limit":MAX_DAILY_LOGINS,
-            "remaining":max(0,MAX_DAILY_LOGINS-count), "retry_at":last+LOGIN_RETRY_SECONDS if code == "day_login_wait" else None,
+            "remaining":max(0,MAX_DAILY_LOGINS-count), "retry_at":retry_at,
             "override":override, "restart_witness":witness if restart else None, "restarts":day_record.get("restarts", 0)}
 
 
