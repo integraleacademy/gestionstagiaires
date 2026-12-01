@@ -370,6 +370,15 @@
       </span>
     </button>
 
+    <button type="button" class="vae-dashboard-card card-unresponsive" data-vae-dashboard-filter="unresponsive" aria-pressed="false">
+      <span class="vae-card-icon" aria-hidden="true">☎</span>
+      <span class="vae-card-content">
+        <span class="vae-card-label">Ne répond plus</span>
+        <strong class="vae-card-count" data-vae-dashboard-count="unresponsive">{{ vae_dashboard_counts.get('unresponsive', 0) }}</strong>
+        <span class="vae-card-hint">Stagiaires signalés</span>
+      </span>
+    </button>
+
     <button type="button" class="vae-dashboard-card card-l1-pending" data-vae-dashboard-filter="l1_pending_transmission" aria-pressed="false">
       <span class="vae-card-icon">📨</span>
       <span class="vae-card-content">
@@ -540,6 +549,7 @@
     data-last-name="{{ t.last_name or '' }}"
     data-first-name="{{ t.first_name or '' }}"
     data-vae-status="{{ t.vae_status or 'livret_1_todo' }}"
+    data-vae-unresponsive="{{ '1' if t.vae_unresponsive and (t.vae_status or 'livret_1_todo') in vae_unresponsive_statuses else '0' }}"
     data-public-has-logged-in="{{ '1' if t.public_has_logged_in else '0' }}"
     data-vae-new-request-72h="{{ '1' if t.is_vae_new_request_72h else '0' }}"
     data-livret-1-transmitted-scotia="{{ '1' if livret_1_transmitted_scotia else '0' }}"
@@ -646,6 +656,9 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
     <option value="jury" {% if t.vae_status=="jury" %}selected{% endif %}>Passage devant le jury</option>
     <option value="certified" {% if t.vae_status=="certified" %}selected{% endif %}>Certification obtenue</option>
   </select>
+  <label class="vae-contact-flag" {% if (t.vae_status or 'livret_1_todo') not in vae_unresponsive_statuses or t.registration_cancelled %}hidden{% endif %}>
+    <input type="checkbox" data-vae-unresponsive-toggle {% if t.vae_unresponsive %}checked{% endif %} {{ read_only_attr }}> Ne répond plus
+  </label>
 </td>
 <td class="col-scotia-status">
   {% if t.scotia_admin_status and t.scotia_admin_status.label %}
@@ -1982,6 +1995,8 @@ tr.row-todo td{
 
 .card-l1-todo{ background:linear-gradient(135deg, #fb7185, #f97316); }
 .card-l1-analysis{ background:linear-gradient(135deg, #8b5cf6, #2563eb); }
+.card-unresponsive{ background:linear-gradient(135deg, #475569, #334155); }
+.vae-contact-flag:not([hidden]){ display:flex; align-items:center; gap:6px; margin-top:5px; font-size:13px; }
 .card-l1-pending{ background:linear-gradient(135deg, #f97316, #b45309); }
 .card-l1-validated{ background:linear-gradient(135deg, #16a34a, #15803d); }
 .card-non-recevable{ background:linear-gradient(135deg, #dc2626, #7f1d1d); }
@@ -3515,6 +3530,7 @@ function refreshAllVtcStatusLabels(){
 }
 
 let activeVaeDashboardFilter = "";
+const vaeUnresponsiveStatuses = {{ vae_unresponsive_statuses|default([])|tojson }};
 
 function getVaeDashboardRows(){
   return [...document.querySelectorAll('tr[data-trainee-id][data-vae-status]')];
@@ -3557,6 +3573,7 @@ function updateVaeDashboardCounts(){
     if(status === "livret_1_analysis" && !livret1TransmittedScotia){
       counts.l1_pending_transmission += 1;
     }
+    if(tr.dataset.vaeUnresponsive === "1") counts.unresponsive = (counts.unresponsive || 0) + 1;
     if(status === "non_recevable" || scotiaStatus === "non_recevable"){
       counts.non_recevable += 1;
     }
@@ -3656,6 +3673,7 @@ function applyRowFilters(){
     const matchDashboard = !activeVaeDashboardFilter
       || (dashboardStatus && rowVaeStatus === dashboardStatus && (dashboardStatus !== "livret_1_analysis" || livret1TransmittedScotia))
       || (dashboardStatus === "livret_2_validated" && isLivret2ValidatedDashboardStatus(rowVaeStatus))
+      || (activeVaeDashboardFilter === "unresponsive" && tr.dataset.vaeUnresponsive === "1" && tr.dataset.registrationInactive !== "1")
       || (activeVaeDashboardFilter === "no_login" && !hasLoggedIn)
       || (activeVaeDashboardFilter === "new_vae_request_72h" && isNewVaeRequest72h)
       || (activeVaeDashboardFilter === "non_recevable" && (rowVaeStatus === "non_recevable" || scotiaStatus === "non_recevable"))
@@ -4109,6 +4127,21 @@ document.querySelectorAll("select.sel").forEach(sel=>{
   
 
     const dossierSelect = tr.querySelector('select[data-field="dossier_status"]');
+    const flag = tr.querySelector("[data-vae-unresponsive-toggle]");
+    flag?.addEventListener("change", async () => {
+      flag.disabled = true;
+      try {
+        const saved = await saveField(traineeId, "vae_unresponsive", flag.checked, traineeSessionId);
+        tr.dataset.vaeUnresponsive = saved.vae_unresponsive ? "1" : "0";
+        updateVaeDashboardCounts();
+        applyRowFilters();
+      } catch (error) {
+        flag.checked = tr.dataset.vaeUnresponsive === "1";
+        alert(error.message);
+      } finally {
+        flag.disabled = false;
+      }
+    });
     const forceDossier = tr.querySelector('input.force-dossier');
     if (dossierSelect && forceDossier) {
       dossierSelect.disabled = forceDossier.checked;
@@ -4148,11 +4181,7 @@ document.querySelectorAll("select.sel").forEach(sel=>{
 
         applyStatusPill(sel); // ✅ recolor instant
 
-        if(field === "vae_status"){
-          tr.setAttribute("data-vae-status", value || "livret_1_todo");
-          updateVaeDashboardCounts();
-          applyRowFilters();
-        }
+        if(field === "vae_status") sel.disabled = true;
 
         const previousVtcCmarManualOk = tr.getAttribute("data-vtc-cmar-manual-ok") || "0";
         const previousVtcCmarOk = tr.getAttribute("data-vtc-cmar-ok") || "0";
@@ -4168,6 +4197,18 @@ document.querySelectorAll("select.sel").forEach(sel=>{
         try{
           const data = await saveField(traineeId, field, value, traineeSessionId);
           sel.setAttribute("data-current-value", value);
+          if(field === "vae_status"){
+            sel.value = data.vae_status;
+            tr.dataset.vaeStatus = data.vae_status;
+            tr.dataset.vaeUnresponsive = data.vae_unresponsive ? "1" : "0";
+            if(flag){
+              flag.checked = !!data.vae_unresponsive;
+              flag.parentElement.hidden = !vaeUnresponsiveStatuses.includes(data.vae_status) || tr.dataset.registrationInactive === "1";
+            }
+            updateVaeDashboardCounts();
+            applyRowFilters();
+            applyStatusPill(sel);
+          }
           if(field === "vtc_practice_convocation_sent_at"){
             sel.value = value ? "validated" : "pending";
           }
@@ -4181,6 +4222,7 @@ document.querySelectorAll("select.sel").forEach(sel=>{
           }
           recomputeRowHighlight();
         }catch(e){
+          if(field === "vae_status") sel.value = tr.dataset.vaeStatus;
           if(field === "vtc_practice_convocation_sent_at"){
             sel.value = previousSelectValue ? "validated" : "pending";
           }
@@ -4192,6 +4234,8 @@ document.querySelectorAll("select.sel").forEach(sel=>{
           }
           applyStatusPill(sel);
           alert("Erreur sauvegarde");
+        } finally {
+          if(field === "vae_status") sel.disabled = false;
         }
       });
     });

@@ -67,3 +67,29 @@ def test_unknown_exam_details_and_cma_are_never_guessed():
     session.update(training_type="VTC", name="VTC", exam_theory_date="2027-05-19")
     rows = app._build_aps_convocation_context(session, {**CANDIDATE, "vtc_offer": "practice"})["convocations_examens"]
     assert len(rows) == 1 and rows[0]["kind"] == "cma" and not rows[0]["day"]
+
+
+def test_ssiap3_cover_and_letters_match_the_aps_layout(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    layouts = []
+    with app.app.test_request_context("/"):
+        for course in ("APS", "SSIAP 3"):
+            session = dict(SESSION, training_type=course, name=course)
+            _, pdf = app._generate_aps_convocation_files(session, copy.deepcopy(CANDIDATE))
+            with pymupdf.open(pdf) as book:
+                if course == "SSIAP 3":
+                    assert "Chef de service de sécurité incendie" in " ".join(book[0].get_text().split())
+                cards = []
+                for page in book:
+                    text = " ".join(page.get_text().lower().split())
+                    if "convocation officielle" not in text:
+                        continue
+                    boxes = [tuple(round(x) for x in drawing["rect"])
+                             for drawing in page.get_drawings()
+                             if drawing["fill"] and 285 < drawing["rect"].width < 300
+                             and 50 < drawing["rect"].height < 75]
+                    assert len(boxes) == 4
+                    cards.append(boxes)
+                assert len(cards) == 2
+                layouts.append(cards)
+    assert layouts[0] == layouts[1]

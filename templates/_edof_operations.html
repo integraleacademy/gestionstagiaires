@@ -9,7 +9,12 @@
         <td data-label="{{ 'Réception vérifiée' if tab=='history' else 'Échéance' }}">{% set instant = r.operation_changed if tab=='history' else r.scheduled %}{% if instant %}<time class="edof-operation-time" datetime="{{ instant.isoformat() }}">{{ instant.strftime('%d/%m/%Y') }}<small>{{ instant.strftime('%H h %M') }} · Paris</small></time>{% else %}<span class="wedof-badge is-warning">Date à vérifier</span>{% endif %}</td>
         <td data-label="Suivi de l’action"><div class="wedof-badges">
           <span class="wedof-badge {{ 'is-success' if r.operation_bucket=='history' else 'is-danger' if r.operation_bucket=='blocked' else 'is-warning' if r.operation_bucket in ['overdue','attention'] else 'is-info' }}">{{ 'Réception vérifiée' if r.operation_bucket=='history' else operation_tabs[r.operation_bucket] }}</span>
-          <small>{{ r.operation_note }}</small>
+          {% if r.operation_bucket == 'overdue' and active and live.connection_state == 'inactive' %}
+            <small>Échéance dépassée. La transmission attend une connexion EDOF active.</small>
+            {% if live.recovery %}<small>{{ live.recovery.message }}</small>{% endif %}
+          {% else %}
+            <small>{{ r.operation_note }}</small>
+          {% endif %}
           {% if r.block %}<small>{{ block_reasons.get(r.block.reason_code, 'Vérification administrative') }}</small>{% endif %}
           {% if r.operation_detail %}<small>{{ dispatch_reasons.get(r.operation_detail, 'Consultez le dossier pour vérifier le résultat de la transmission.') }}</small>{% endif %}
         </div></td>

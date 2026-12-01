@@ -1,6 +1,7 @@
 """Approved DESP Paris layout. Every printed paragraph comes from its personalized source."""
 
-from .aps import cover, documents, fitted, rules
+from .aps import cover, documents, rules
+from .letters import aps_letter
 from .drawing import (
     Book,
     BW,
@@ -11,67 +12,16 @@ from .drawing import (
     ORANGE,
     R,
     LayoutDoesNotFit,
-    split_lines,
 )
 
 
-def recipient(p, i, top=32):
-    if i != p.next:
-        raise LayoutDoesNotFit("Coordonnées du destinataire personnalisées")
-    parts = p.items[i].splitlines()
-    if len(parts) > 2:
-        raise LayoutDoesNotFit("Adresse longue")
-    parts = (parts + ["", ""])[:2]
-    if any(
-        len(split_lines(value, font, size, BW)) > 1
-        for value, font, size in [(parts[0], "Cond", 22), (parts[1], "Bar", 10.6)]
-    ):
-        raise LayoutDoesNotFit("Coordonnées sur plusieurs lignes")
-    p.next += 1
-    p.paragraph(L, top, BW, parts[0], "Cond", 22, INK)
-    p.paragraph(L, top + 32, BW, parts[1], "Bar", 10.6, MUTED)
-
-
-def authority(p, first, y):
-    p.emit(first, L, y, BW, "Bar", 10.2, MUTED)
-    p.emit(first + 1, L, y + 15, BW, "BarB", 12.5)
-    p.emit(first + 2, L, y + 31, BW, "Bar", 10, INK)
-    p.signature(L, y + 46, 135)
-
-
-def letter_fields(p, first, top, *, exam=False):
-    """The four APS information cards, in the reading order of the Paris model."""
-    width = (BW - 10) / 2
-    positions = [
-        (L, top),
-        (L + width + 10, top),
-        (L, top + 57),
-        (L + width + 10, top + 57),
-    ]
-    icons = ["badge" if exam else "paper", "calendar", "clock", "pin"]
-    for i, ((x, y), icon) in enumerate(zip(positions, icons)):
-        p.rect(x, y, width, 51, p.light)
-        p.icon(icon, x + 10, y + 7, 16, p.accent)
-        p.emit(first + i, x + 34, y + 7, width - 43, "BarB", 10.2, p.accent)
-    for i, (x, y) in enumerate(positions):
-        fitted(p, first + 4 + i, x + 11, y + 25, width - 21, 24, "Cond", 14.2, p.ink)
-
-
-def letter(p):
-    p.begin()
-    p.side("paper")
-    recipient(p, 2, 25)
-    p.line(L, 85, R, 85)
-    p.emit(3, L, 96, BW, "BarB", 12.3)
-    p.emit(4, L, 120, BW, "Bar", 12)
-    p.emit(5, L, 150, BW, "Cond", 23)
-    p.emit(6, L, 187, BW, "BarB", 12.4)
-    p.emit(7, L, 212, BW, "Bar", 11.4, INK, 14.6)
-    letter_fields(p, 8, 246)
-    p.emit(16, L, 367, BW, "Bar", 11.4, INK, 14.7)
-    p.emit(17, L, 411, BW, "Bar", 11.4, INK, 14.7)
-    authority(p, 18, 440)
-    p.finish()
+def letter(p, *, exam=False):
+    section = p.ref.blocks[p.source_page]
+    draw = aps_letter(section[0].text + section[1].text, section[2:], exam)
+    if not draw:
+        raise LayoutDoesNotFit("Lettre personnalisée DESP Paris")
+    p.source_page += 1
+    draw(p)
 
 
 def calendar(p):
@@ -102,22 +52,6 @@ def calendar(p):
         if j != 3:
             p.line(L, bottom + 2, R, bottom + 2)
     p.emit(29, L, 508, BW, "BarB", 10.1, ORANGE, 11.8)
-    p.finish()
-
-
-def exam(p):
-    p.begin()
-    p.side("badge")
-    p.emit(2, L, 22, BW, "Cond", 21.2)
-    recipient(p, 3, 65)
-    p.line(L, 124, R, 124)
-    p.emit(4, L, 138, BW, "BarB", 12.3)
-    p.emit(5, L, 163, BW, "Bar", 12, INK, 15)
-    letter_fields(p, 6, 207, exam=True)
-    p.emit(14, L, 323, BW, "BarB", 14.7, ORANGE)
-    p.emit(15, L, 349, BW, "Bar", 11.6, INK, 14.7)
-    p.emit(16, L, 401, BW, "Bar", 11.6, INK, 14.7)
-    authority(p, 17, 438)
     p.finish()
 
 
@@ -154,6 +88,7 @@ def make(ref, out):
     if ref.agenda:
         for months in ref.agenda.groups:
             ref.agenda.page(p, months, ref.course_label)
-    for page in [exam, documents, rules, access]:
+    letter(p, exam=True)
+    for page in [documents, rules, access]:
         page(p)
     p.save()

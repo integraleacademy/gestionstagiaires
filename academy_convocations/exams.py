@@ -53,8 +53,11 @@ def invitations(training, trainee, context, config, fr_date):
         course = ssiap_qualifications.COURSES.get(number, {})
         add(f"SSIAP {number}", ssiap_day or exam, settings="ssiap_exam", site=venue or context["lieu_formation"],
             instructions=course.get("exams", ""))
+        if rows and course.get("title"):
+            rows[-1]["qualification"] = ssiap_qualifications.title(number)
     elif family == "vae":
-        add(name, exam, kind="jury", site=venue)
+        if exam:
+            add(name, exam, kind="jury", site=venue)
     elif exam:
         add(name, exam, site=venue)
     return rows
@@ -78,7 +81,7 @@ def add_pages(source, exams, person):
 
     training_letter = source.blocks[1]
     signature = training_letter[-1]
-    dated = next((b for b in reversed(training_letter) if b.text and b.text[0].startswith("Fait à ")), None)
+    dated = next((b for b in reversed(training_letter) if b.text and b.text[0].startswith(("Fait à ", "Le "))), None)
     for exam in exams:
         label, date, kind = exam["label"], exam["day"], exam["kind"]
         if kind == "cma":
@@ -93,14 +96,19 @@ def add_pages(source, exams, person):
         else:
             title = "Convocation officielle à l’examen"
             invite = f"Nous vous convoquons à l’examen {label}."
-        section = [block(label, title), block(label), block(person), block(invite)]
-        section.append(fields(("Date de l’épreuve", date or "Date à confirmer"),
-                              ("Heure de passage", exam["time"] or ("Voir la convocation de la CMA" if kind == "cma" else "Horaire à confirmer par le centre"))))
-        section.append(fields(("Lieu de l’épreuve", exam["place"] or ("Voir la convocation de la CMA" if kind == "cma" else "Lieu à confirmer par le centre"))))
-        if exam["instructions"]:
-            section.append(block(exam["instructions"]))
+        qualification = exam.get("qualification") or label
+        section = [block(label, title), block(qualification), block(person), block(person + ","), block(invite)]
+        section.append(fields(("Épreuve", label), ("Date de convocation", date or "Date à confirmer")))
+        fallback = "Voir la convocation de la CMA" if kind == "cma" else "À confirmer par le centre"
+        section.append(fields(("Heure de passage", exam["time"] or fallback), ("Lieu", exam["place"] or fallback)))
+        instructions = exam["instructions"]
         if kind != "cma" and date:
-            section.append(block("Merci de vous présenter avec cette convocation et une pièce d’identité en cours de validité."))
+            instructions = (instructions + " " if instructions else "") + "Présentez-vous avec cette convocation et une pièce d’identité en cours de validité."
+        if not instructions:
+            instructions = ("Suivez les consignes figurant sur votre convocation de la CMA." if kind == "cma"
+                            else "Conservez ce document jusqu’à la confirmation de votre passage.")
+        section.extend([block("Consignes pour l’épreuve"), block(instructions),
+                        block("L’équipe pédagogique reste à votre disposition pour tout renseignement complémentaire.")])
         if dated:
             section.append(dated)
         section.append(signature)

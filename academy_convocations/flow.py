@@ -302,7 +302,9 @@ def interior(section, book):
     remainder = titleblock.text[len([x for x in titles if x]) :]
     if remainder:
         blocks = [Block([[Cell(remainder, [])]]), *blocks]
-    if "convocation officielle" in titles[1].casefold():
+    if "convocation officielle" in titles[1].casefold() or titles[1].casefold() in {
+        "informations sur l’examen vtc", "examen à programmer", "jury à programmer"
+    }:
         signed = letters.plan(book, titles, blocks)
         if signed:
             return [signed]
@@ -344,12 +346,12 @@ def cover(p, blocks, calendar_number=None):
     if len(hero) < 3:
         return False
     values = [
-        (34, 104, 358, 26, hero[0], "BarB", 10, p.bright),
-        (30, 133, 363, 54, hero[1], "Cond", 52, WHITE),
-        (30, 190, 363, 77, hero[2], "Cond", 59, p.bright),
+        (34, 101, 355, 24, hero[0], "BarB", 10, p.bright),
+        (29, 122, 370, 61, hero[1], "Cond", 59, WHITE),
+        (29, 188, 370, 72, hero[2], "Cond", 71, p.bright),
     ]
     if len(hero) > 3:
-        values.append((34, 268, 359, 44, "\n".join(hero[3:]), "Bar", 15.5, WHITE))
+        values.append((34, 261, 368, 45, "\n".join(hero[3:]), "Bar", 16, WHITE))
     for args in values:
         fitted(p, *args)
     text = [b.text for b in blocks[1:] if b.text]
@@ -374,7 +376,11 @@ def cover(p, blocks, calendar_number=None):
         groups[linked - 1 : linked + 1] = [groups[linked - 1] + groups[linked]]
     practical = groups[-2:] if len(groups) > 2 else groups[-1:]
     top = groups[: -len(practical)] if practical else groups
-    step = 310 / max(1, len(top))
+    # Give the dates of a short or single-site course the same prominent column as APS.
+    phases = []
+    if len(top) == 1 and calendar_number and p.ref.agenda:
+        phases = [event for event in p.ref.agenda.events if event.kind != "opening"][:3]
+    step = (82 if phases else 310) / max(1, len(top))
     for i, group in enumerate(top):
         y = 30 + i * step
         icon = icon_for(group[0])
@@ -390,6 +396,17 @@ def cover(p, blocks, calendar_number=None):
             )
         if i < len(top) - 1:
             p.line(456, y + step - 12, 808, y + step - 12)
+    if phases:
+        from .agenda import STYLES
+        p.line(455, 97, 808, 97)
+        for i, event in enumerate(phases):
+            y = 110 + i * 77
+            p.icon(STYLES[event.kind][1], 456, y + 10, 25, p.accent)
+            fitted(p, 499, y, 309, 23, event.label, "BarB", 12, p.accent)
+            fitted(p, 499, y + 23, 309, 45, event.value(), "Cond", 24, p.ink)
+            if i + 1 < len(phases):
+                p.line(455, y + 65, 808, y + 65)
+        p.link(455, 97, 353, len(phases) * 77, f"#p{calendar_number}")
     p.line(34, 359, 808, 359)
     for i, group in enumerate(practical):
         x, w = (34, 445) if i == 0 else (536, 270)
@@ -409,7 +426,11 @@ def cover(p, blocks, calendar_number=None):
                 10.6 if url_group else 14,
                 p.ink,
             )
-    if calendar_number:
+    if phases:
+        p.icon("calendar", 34, 492, 17, p.accent)
+        p.txt(59, 505, f"Calendrier mensuel · Voir page {calendar_number}", "BarB", 11.5, p.accent)
+        p.link(33, 485, 330, 30, f"#p{calendar_number}")
+    elif calendar_number:
         p.ref.agenda.cover(p, calendar_number)
     p.c.showPage()
     return True

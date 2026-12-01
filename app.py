@@ -13384,7 +13384,7 @@ def _subtract_months(iso_date: str, months: int) -> str:
     day = min(source.day, calendar.monthrange(year, month)[1])
     return datetime.date(year, month, day).isoformat()
 
-def required_docs_for_training(training_type: str, trainee: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+def required_docs_for_training(training_type: str, trainee: Optional[Dict[str, Any]] = None, *, for_deposit: bool = False) -> List[Dict[str, Any]]:
     tt = (training_type or "").strip().upper()
     docs = list(REQUIRED_DOCS["COMMON"])
 
@@ -13405,6 +13405,9 @@ def required_docs_for_training(training_type: str, trainee: Optional[Dict[str, A
                      "label": "Certificat médical obligatoire de moins de trois mois à l’entrée en stage, selon le modèle officiel"})
     elif tt.startswith("SSIAP"):
         docs += list(REQUIRED_DOCS["SSIAP_ONLY"])
+        training = {"training_type": tt, "name": (trainee or {}).get("ssiap_document_session_name") or (trainee or {}).get("session_name")}
+        if ssiap_qualifications.initial_manager(training):
+            docs.extend(ssiap_qualifications.admission_documents(trainee, for_deposit=for_deposit))
     if _is_dirigeant_candidate_sheet_training(tt):
         docs += list(REQUIRED_DOCS["DIRIGEANT_CANDIDATE_SHEET"])
     if tt.startswith("DIRIGEANT"):
@@ -13429,14 +13432,22 @@ def _is_adef_training(training_type: str) -> bool:
     tt = (training_type or "").strip().upper()
     return "A3P" in tt or "APS" in tt
 
-def ensure_documents_schema_for_trainee(t: Dict[str, Any], training_type: str) -> bool:
+def ensure_documents_schema_for_trainee(t: Dict[str, Any], training_type: str, session_obj=None) -> bool:
     """
     S'assure que t["documents"] contient tous les docs requis pour la formation,
     sans écraser fichiers/statuts existants. Supprime l'ancien doc 'dom' (domicile).
     """
+    changed = False
+    if session_obj is not None:
+        previous = t.get("ssiap_document_session_name")
+        name = _session_get(session_obj, "name", "") if str(training_type).upper().startswith("SSIAP") else ""
+        if name:
+            t["ssiap_document_session_name"] = name
+        else:
+            t.pop("ssiap_document_session_name", None)
+        changed = previous != t.get("ssiap_document_session_name")
     required = required_docs_for_training(training_type, t)
     existing = t.get("documents") or []
-    changed = False
 
     # index existant
     by_key = {d.get("key"): d for d in existing if isinstance(d, dict) and d.get("key")}
@@ -13459,7 +13470,7 @@ def ensure_documents_schema_for_trainee(t: Dict[str, Any], training_type: str) -
             if "files" not in d or not isinstance(d.get("files"), list):
                 d["files"] = []
                 changed = True
-            if k == "certificat_medical_ssiap" and d.get("optional") and not rd.get("optional"):
+            if (k == "certificat_medical_ssiap" or k.startswith("ssiap3_")) and d.get("optional") and not rd.get("optional"):
                 d.pop("optional")
                 changed = True
             if rd.get("optional") and not d.get("optional"):
@@ -13716,7 +13727,7 @@ def required_docs_are_deposited(trainee: Dict[str, Any], training_type: str, tra
     tt = (training_type or "").strip().upper()
     no_permis = bool(trainee.get("no_permis"))
 
-    for rd in required_docs_for_training(training_type, trainee):
+    for rd in required_docs_for_training(training_type, trainee, for_deposit=True):
         k = rd["key"]
 
         if tt == "A3P" and k == "permis" and no_permis:
@@ -26052,7 +26063,7 @@ def admin_trainees(session_id: str):
             t["first_name"] = fn
 
         _sync_trainee_afc_medical_requirement(t, session_view["name"], afc_schedule.enabled(s))
-        ensure_documents_schema_for_trainee(t, training_type)
+        ensure_documents_schema_for_trainee(t, training_type, s)
         _sync_convention_status_from_yousign(t)
         t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
         _sync_financement_status_from_manual_validation(t)
@@ -26096,6 +26107,8 @@ def admin_trainees(session_id: str):
                 or t.get("livret_1_transmitted_scotia")
                 or t.get("livret_1_transmitted_scotia_at")
             )
+            if status_key in VAE_UNRESPONSIVE_STATUSES and t.get("vae_unresponsive"):
+                vae_dashboard_counts["unresponsive"] = vae_dashboard_counts.get("unresponsive", 0) + 1
             count_status_key = "livret_2_validated" if status_key == "financement_l2_validated" else status_key
             if status_key != "livret_1_analysis" or livret_1_transmitted:
                 count_key = f"status:{count_status_key}"
@@ -26226,6 +26239,7 @@ def admin_trainees(session_id: str):
         finance_summary=_admin_trainees_finance_summary(session_view, trainees),
         registered_trainees=registered,
         vae_dashboard_counts=vae_dashboard_counts,
+        vae_unresponsive_statuses=VAE_UNRESPONSIVE_STATUSES,
         enums=ENUMS,
         is_adef=_is_adef_training(session_view["training_type"]),
     )
@@ -26255,7 +26269,7 @@ def admin_vtc_trainees_all():
             if fn:
                 t["first_name"] = fn
 
-            ensure_documents_schema_for_trainee(t, training_type)
+            ensure_documents_schema_for_trainee(t, training_type, s)
             t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
 
             trainee_view = dict(t)
@@ -27908,7 +27922,7 @@ def _new_session_trainee(s, payload):
             t["ssiap_original_diploma"] = diploma
 
     _sync_trainee_afc_medical_requirement(t, _session_get(s, "name", ""), afc_schedule.enabled(s))
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
     t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
 
     from elearning_native.vtc_enrolments import mark_new_vtc_enrolment
@@ -28235,6 +28249,25 @@ def api_update_trainee(session_id: str, trainee_id: str):
         return jsonify({"ok": False, "error": "trainee_not_found"}), 404
 
     payload = request.get_json(silent=True) or {}
+    if "vae_unresponsive" in payload:
+        flag = payload["vae_unresponsive"]
+        if set(payload) != {"vae_unresponsive"} or not isinstance(flag, bool):
+            return jsonify(ok=False, error="Valeur de suivi VAE invalide."), 400
+
+        def update_contact(current):
+            group = find_session(current, session_id)
+            if not group or _session_get(group, "training_type", "").upper() != "DIRIGEANT VAE":
+                abort(409, "Cette session ne relève pas de la VAE.")
+            member = next((row for row in _session_trainees_list(group) if row.get("id") == trainee_id), None)
+            if not member:
+                abort(404)
+            _sync_vae_status_with_actions(member)
+            if member["vae_status"] not in VAE_UNRESPONSIVE_STATUSES or _trainee_registration_is_cancelled(member):
+                abort(409, "Le statut VAE a changé. Actualisez la liste.")
+            member["vae_unresponsive"] = flag
+            return {"ok": True, "vae_unresponsive": flag}
+
+        return jsonify(_atomic_update_data(update_contact))
     if vtc_individual_offers.is_vtc(s) and vtc_individual_offers.reduced(t):
         if "training_price" in payload:
             try:
@@ -28808,6 +28841,8 @@ def api_update_trainee(session_id: str, trainee_id: str):
         "ok": True,
         "dossier_status": t.get("dossier_status"),
         "force_dossier_complete": bool(t.get("force_dossier_complete")),
+        "vae_status": t.get("vae_status"),
+        "vae_unresponsive": bool(t.get("vae_unresponsive")),
         "docs_relance_auto_planned_date": t.get("docs_relance_auto_planned_date") or "",
         "elearning_link_sent_at": t.get("elearning_link_sent_at") or "",
         "elearning_link_email_ok": bool(t.get("elearning_link_email_ok")),
@@ -32037,7 +32072,7 @@ def admin_upload_doc_file(session_id: str, trainee_id: str, doc_key: str):
     training_type = _session_get(s, "training_type", "")
 
     # ✅ s'assure que la liste de documents correspond à la formation (et supprime dom)
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
     if (training_type or "").strip().upper() == "DIRIGEANT VAE":
         _ensure_livret2_document_entry(t)
         _ensure_complementary_documents_entry(t)
@@ -32209,7 +32244,7 @@ def admin_delete_doc_file(session_id: str, trainee_id: str, doc_key: str):
         abort(404)
 
     training_type = _session_get(s, "training_type", "")
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
 
     # sécurité: n'accepte que les doc_key requis
     if doc_key not in allowed_doc_keys_for_training(training_type, t):
@@ -32466,7 +32501,7 @@ def admin_transfer_trainee(session_id: str, trainee_id: str):
     )
 
     target_training_type = _session_get(target_session, "training_type", "")
-    ensure_documents_schema_for_trainee(trainee, target_training_type)
+    ensure_documents_schema_for_trainee(trainee, target_training_type, target_session)
     trainee["dossier_status"] = "complete" if dossier_is_complete_total(trainee, target_training_type, _session_get(target_session, "date_start", "")) else "incomplete"
     trainee["updated_at"] = _now_iso()
 
@@ -33664,7 +33699,7 @@ def admin_docs_nonconform_notify(session_id: str, trainee_id: str):
 
     link = f"{PUBLIC_STUDENT_PORTAL_BASE.rstrip('/')}/espace/{t.get('public_token','')}"
     training_type = _session_get(s, "training_type", "")
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
 
     details = docs_summary_text(
         t,
@@ -33913,6 +33948,8 @@ def _manual_docs_preview(session_obj, trainee, *, today=None, automatic_stage=No
     training_type = str(_session_get(session_obj, "training_type", "") or "").strip().upper()
     t = copy.deepcopy(trainee)
     _sync_trainee_afc_medical_requirement(t, _session_get(session_obj, "name", ""), afc_schedule.enabled(session_obj))
+    if training_type.startswith("SSIAP"):
+        t["ssiap_document_session_name"] = _session_get(session_obj, "name", "")
     actions = document_actions(t, required_docs_for_training(training_type, t), training_type=training_type,
                                experience_required=_professional_experience_sheet_is_required(training_type, start_date.isoformat()))
     missing = [] if infos_is_complete_for_training(t, training_type) else [line.removeprefix("- ") for line in infos_missing_text(t, training_type).splitlines() if line]
@@ -34144,6 +34181,9 @@ def _infer_vae_status_from_action_dates(action_dates: Any) -> Optional[str]:
     return inferred
 
 
+VAE_UNRESPONSIVE_STATUSES = ("livret_1_todo", "livret_2_todo", "livret_2_validated")
+
+
 def _sync_vae_status_with_actions(trainee: Dict[str, Any]) -> None:
     """Maintient un statut VAE cohérent avec la dernière action validée."""
     current_key = vae_status_view(trainee.get("vae_status") or trainee.get("vae_status_label"))["key"]
@@ -34154,6 +34194,8 @@ def _sync_vae_status_with_actions(trainee: Dict[str, Any]) -> None:
     view = vae_status_view(chosen_key)
     trainee["vae_status"] = view["key"]
     trainee["vae_status_label"] = view["label"]
+    if view["key"] not in VAE_UNRESPONSIVE_STATUSES:
+        trainee.pop("vae_unresponsive", None)
 
 
 def _normalize_vae_status_text(value: Any) -> str:
@@ -35031,7 +35073,7 @@ def _prepare_public_space_record(s, t, first_login_at):
     is_vae = (training_type or "").strip().upper() == "DIRIGEANT VAE"
     livret = next((doc for doc in (t.get("documents") or [])
                    if isinstance(doc, dict) and doc.get("key") == "livret_2"), None) if is_vae else None
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
     if is_vae:
         if livret is not None:
             t["documents"].append(livret)
@@ -35827,7 +35869,7 @@ def public_doc_check(token: str, doc_key: str):
         abort(404)
     training_type = _session_get(s, "training_type", "")
     _sync_trainee_afc_medical_requirement(t, _session_get(s, "name", ""), afc_schedule.enabled(s))
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
     if (training_type or "").strip().upper() == "DIRIGEANT VAE":
         _ensure_livret2_document_entry(t)
         _ensure_complementary_documents_entry(t)
@@ -35861,7 +35903,7 @@ def public_doc_upload(token: str, doc_key: str):
 
     training_type = _session_get(s, "training_type", "")
     _sync_trainee_afc_medical_requirement(t, _session_get(s, "name", ""), afc_schedule.enabled(s))
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
     if (training_type or "").strip().upper() == "DIRIGEANT VAE":
         _ensure_livret2_document_entry(t)
         _ensure_complementary_documents_entry(t)
@@ -36047,7 +36089,7 @@ def public_candidate_sheet_validate(token: str):
     if not _is_dirigeant_candidate_sheet_training(training_type):
         return redirect(url_for("public_trainee_space", token=token))
 
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
 
     docs = t.get("documents") or []
     target = next((d for d in docs if d.get("key") == "candidate_info_sheet"), None)
@@ -40488,10 +40530,23 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
                 title = "APS + SSIAP 1"
             elif ssiap_qualifications.level(session_obj) in (2, 3):
                 title = f"SSIAP {ssiap_qualifications.level(session_obj)}"
-        context.update(convocation_intitule=title, convocation_session_complement=training_name if title.casefold() != training_name.casefold() else "",
+        subtitle = training_name if title.casefold() != training_name.casefold() else ""
+        number = ssiap_qualifications.level(session_obj)
+        advanced_ssiap = config.get("slug") == "ssiap" and number in ssiap_qualifications.COURSES and not ssiap_qualifications.maintenance(session_obj)
+        if advanced_ssiap:
+            subtitle = ssiap_qualifications.COURSES[number]["title"]
+            context["formation_nom"] = ssiap_qualifications.title(number)
+        context.update(convocation_intitule=title, convocation_session_complement=subtitle,
                        convocation_site=str(session_obj.get("training_location") or session_obj.get("crm_center")
                                            or session_obj.get("centre") or session_obj.get("center") or "").strip(),
                        convocation_examen=context["date_examen"])
+        site = context["convocation_site"]
+        if re.fullmatch(r"Puget(?:[ -]sur[ -]Argens)?|Côte d[’']Azur", site, re.I):
+            site = place
+        opening = str(session_obj.get("convocation_time") or session_obj.get("heure_convocation") or "").strip()
+        context.update(convocation_lieu_detail=site or "Lieu à confirmer par le centre",
+                       convocation_premier_jour=fr_date(date_start) + (f" à {opening}" if opening else ""),
+                       convocation_duree=(ssiap_qualifications.initial_hours(session_obj, session_obj.get("h_total")) + " heures") if advanced_ssiap else "")
     context["convocation_famille"] = academy_convocations.family(_automation_training_text(session_obj))
     from academy_convocations.exams import invitations
     context["convocations_examens"] = invitations(session_obj, trainee, context, config, fr_date)
@@ -41500,7 +41555,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
     default_price = default_training_price(training_type)
 
     # ✅ IMPORTANT : on impose la liste de documents selon la formation (et supprime dom)
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
     if (training_type or "").strip().upper() == "DIRIGEANT VAE":
         _ensure_livret2_document_entry(t)
         _ensure_complementary_documents_entry(t)
@@ -55749,7 +55804,7 @@ def public_trainee_candidate_sheet_save(token: str):
     t["candidate_sheet"] = saved_sheet
     t["candidate_sheet_saved_at"] = _now_iso()
 
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
 
     t["updated_at"] = _now_iso()
     t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
@@ -55884,7 +55939,7 @@ def admin_trainee_candidate_sheet_save(session_id: str, trainee_id: str):
     t["candidate_sheet"] = saved_sheet
     t["candidate_sheet_saved_at"] = _now_iso()
 
-    ensure_documents_schema_for_trainee(t, training_type)
+    ensure_documents_schema_for_trainee(t, training_type, s)
 
     t["updated_at"] = _now_iso()
     t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
@@ -56950,7 +57005,7 @@ def phone_missing_details_text(t: Dict[str, Any], training_type: str) -> str:
         st = (d.get("status") or "").strip().upper()
 
         # permis optionnel si no_permis
-        if tt == "A3P" and key == "permis" and no_permis:
+        if (tt == "A3P" and key == "permis" and no_permis) or (key.startswith("ssiap3_") and d.get("optional")):
             continue
 
         if st != "CONFORME":

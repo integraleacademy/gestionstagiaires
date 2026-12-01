@@ -1,0 +1,8 @@
+{% if trainee.documents|selectattr('key', 'equalto', 'ssiap3_niveau4')|list %}
+  <div class="hint" style="margin:12px 0;padding:12px;border-left:3px solid #b91c1c;">
+    <strong>Admission au SSIAP 3 — une seule des deux voies est obligatoire.</strong><br>
+    <b>Voie diplôme.</b> Déposez un diplôme de niveau 4 minimum (bac ou équivalent).<br>
+    <b>Voie expérience.</b> Déposez le SSIAP 2 (ou l’ERP 2 / IGH 2 délivré avant le 31/12/2005)
+    et une attestation employeur ou un contrat de travail justifiant au moins 3 ans dans cette fonction.
+  </div>
+{% endif %}

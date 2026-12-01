@@ -105,11 +105,12 @@ def name_and_city(p, idx, top):
 
 
 def field(p, label, x, y, width, height, count, icon, size=16):
-    p.rect(x, y, width, height, WASH)
-    p.icon(icon, x + 11, y + 10, 17, BLUE)
-    p.emit(label, x + 36, y + 11, width - 43, "BarB", 10, BLUE)
+    p.rect(x, y, width, height, WASH if p.accent == BLUE else p.light)
+    p.icon(icon, x + 11, y + 10, 17, p.accent)
+    p.emit(label, x + 36, y + 11, width - 43, "BarB", 10, p.accent)
     for n in range(count):
-        top = y + 31 + n * 12
+        multiline = count == 1 and "\n" in p.items[label + 1 + n]
+        top = y + (26 if multiline else 31) + n * 12
         fitted(
             p,
             label + 1 + n,
@@ -122,33 +123,35 @@ def field(p, label, x, y, width, height, count, icon, size=16):
         )
 
 
-def sign(p, idx, y):
+def sign(p, idx, y, pictures=None):
     p.line(L, y - 8, R, y - 8, RULE)
     p.emit(idx, L, y, BW, "Bar", 10.2, MUTED)
     p.emit(idx + 1, L, y + 19, BW, "BarB", 13, TEXT)
     p.emit(idx + 2, L, y + 37, BW, "Bar", 10.8, MUTED)
-    signature, seal = p.ref.blocks[p.n - 1][-1].pictures
-    p.bitmap(signature, L, y + 57, 78)
-    p.bitmap(seal, L + 92, y + 56, 137)
+    marks = list(p.ref.blocks[p.n - 1][-1].pictures if pictures is None else pictures)
+    if len(marks) == 1 and p.ref.venue_stamp:
+        marks.append(p.ref.venue_stamp)
+    for pic, x, top, width in zip(marks, (L, L + 92), (y + 57, y + 56), (78, 137)):
+        p.bitmap(pic, x, top, width)
 
 
-def letters(p, exam=False):
-    p.begin()
+def letters(p, exam=False, *, items=None, pictures=None, instruction_icon="shirt"):
+    p.begin(items=items)
     p.side("badge" if exam else "building")
     half = (BW - 10) / 2
     if exam:
-        p.emit(2, L, 18, BW, "BarB", 11.5, BLUE)
+        fitted(p, 2, L, 18, BW, 19, "BarB", 11.5, p.accent)
         name_and_city(p, 3, 39)
         fitted(p, 4, L, 88, BW, 18, "BarB", 11.5)
-        p.emit(5, L, 109, BW, "Bar", 11.5, TEXT, 14)
+        fitted(p, 5, L, 109, BW, 38, "Bar", 11.5, TEXT)
         first, y, rows = 6, 151, 2
     else:
         name_and_city(p, 2, 17)
         fitted(p, 3, L, 64, BW, 17, "BarB", 11.5)
         p.emit(4, L, 83, BW, "Bar", 11.4)
         fitted(p, 5, L, 101, BW, 34, "Cond", 21)
-        p.emit(6, L, 138, BW, "Bar", 11.6)
-        p.emit(7, L, 159, BW, "Bar", 11.3)
+        fitted(p, 6, L, 138, BW, 32 if not p.items[7] else 20, "Bar", 11.6)
+        fitted(p, 7, L, 159, BW, 25, "Bar", 11.3)
         first, y, rows = 8, 186, 3
 
     field(p, first, L, y, half, 57, 1, "badge" if exam else "paper", 17.5)
@@ -157,16 +160,16 @@ def letters(p, exam=False):
     field(p, first + 6, L + half + 10, y + 63, half, 71, rows, "pin")
 
     if exam:
-        p.icon("shirt", L, 301, 21, BLUE)
+        p.icon(instruction_icon, L, 301, 21, p.accent)
         p.emit(15, L + 33, 302, BW - 33, "BarB", 13, TEXT)
-        p.emit(16, L, 326, BW, "Bar", 11.3, TEXT, 14)
-        p.emit(17, L, 374, BW, "Bar", 11, MUTED, 13.5)
-        sign(p, 18, 420)
+        fitted(p, 16, L, 326, BW, 44, "Bar", 11.3, TEXT)
+        fitted(p, 17, L, 374, BW, 34, "Bar", 11, MUTED)
+        sign(p, 18, 420, pictures)
     else:
         p.emit(18, L, 320, BW, "Bar", 1, WHITE)
         p.emit(19, L, 331, BW, "Bar", 11.1, TEXT, 14.0)
         p.emit(20, L, 375, BW, "Bar", 11.0, MUTED, 13.5)
-        sign(p, 21, 420)
+        sign(p, 21, 420, pictures)
     p.finish()
 
 

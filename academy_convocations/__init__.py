@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-VERSION = "convocations-examens-2027-1"
+VERSION = "convocations-modele-aps-2027-2"
 
 
 def family(value):

@@ -110,6 +110,45 @@ def body(book, blocks, scale, exam):
     return story
 
 
+def aps_letter(titles, blocks, exam):
+    """Map the personalized letter's four Word fields to the same stationery used by APS."""
+    from . import aps
+
+    if not blocks or not blocks[-1].pictures or len(blocks[-1].text) != 2:
+        return None
+    intro, cards, closing = [], [], []
+    for block in blocks[:-1]:
+        cells = [cell.paragraphs for row in block.rows for cell in row if cell.paragraphs]
+        if len(block.rows) >= 2 and all(len(row) == 4 for row in block.rows):
+            headers, *data = block.rows
+            for index, header in enumerate(headers):
+                # Paris has one data row. The SSIAP + SST model has a row per module.
+                values = dict.fromkeys(" ".join(" ".join(row[index].paragraphs).split()) for row in data)
+                cards.append([" ".join(header.paragraphs), "\n".join(values)])
+        elif len(block.rows) == 1 and len(cells) == 2 and all(len(cell) >= 2 for cell in cells):
+            cards.extend(cells)
+        else:
+            (closing if cards else intro).extend(block.text)
+    if len(cards) != 4 or any(len(cell) != 2 for cell in cards[:3]):
+        return None
+    if "[:AFs]" in closing:
+        closing.remove("[:AFs]")
+    if len(closing) != (4 if exam else 3) or not closing[-1].startswith(("Fait à ", "Le ")):
+        return None
+    if (exam and len(intro) != 4) or (not exam and not 4 <= len(intro) <= 6):
+        return None
+    intro += [""] * ((4 if exam else 6) - len(intro))
+    place = cards[3][1:]
+    rows = 2 if exam else 3
+    # Some sources store the whole address in a single paragraph, others use several lines.
+    lines = [line for part in place for line in part.splitlines()]
+    place = [*lines[:rows-1], " ".join(lines[rows-1:])] if len(lines) >= rows else lines + [""] * (rows-len(lines))
+    fields = [line for cell in cards[:3] for line in cell] + [cards[3][0], *place]
+    items = [*titles, *intro, *fields, *([] if exam else [""]), *closing, *blocks[-1].text]
+    icon = "shirt" if closing[0].lower().startswith("tenue") else "list"
+    return partial(aps.letters, exam=exam, items=items, pictures=blocks[-1].pictures, instruction_icon=icon)
+
+
 def plan(book, titles, blocks):
     """Preflight the signed letter so unusual personal fields can still paginate."""
     from .flow import height
@@ -123,10 +162,13 @@ def plan(book, titles, blocks):
     signature = blocks[-1]
     body_blocks = blocks[:-1]
     date = ""
-    if body_blocks and body_blocks[-1].text[0].startswith("Fait à "):
+    if body_blocks and body_blocks[-1].text[0].startswith(("Fait à ", "Le ")):
         date = body_blocks[-1].text[0]
         body_blocks = body_blocks[:-1]
-    exam = "examen" in titles[1].casefold()
+    exam = any(word in titles[1].casefold() for word in ("examen", "jury"))
+    standard = aps_letter(titles, blocks, exam)
+    if standard:
+        return standard
     for scale in (1, 0.96, 0.92, 0.88, 0.84):
         story = body(book, body_blocks, scale, exam)
         if height(story) <= 398:
