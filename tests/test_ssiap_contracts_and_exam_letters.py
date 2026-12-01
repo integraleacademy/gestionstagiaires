@@ -122,3 +122,19 @@ def test_one_initial_ssiap1_model_uses_the_selected_session(tmp_path, monkeypatc
                 for day in (start, end, exam):
                     assert app.fr_date(day) in book[0].get_text()
                 assert app.fr_date(exam) + " à 09h15" in " ".join(book[4].get_text().split())
+
+
+@pytest.mark.parametrize("level", [1, 3])
+def test_exam_letter_uses_the_confirmed_venue_arrival_and_test_hours(tmp_path, monkeypatch, level):
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    training = dict(SESSION, name=f"SSIAP {level}", training_type=f"SSIAP {level}", ssiap_exam_date="2027-06-02",
+                    ssiap_exam={"config":{"date":"2027-06-04", "time":"09:00", "end_time":"16:45",
+                                          "arrival_time":"08:45", "location":"Centre d’examen", "address":"12 rue de Paris"}})
+    with app.app.test_request_context("/"):
+        _, path = app._generate_aps_convocation_files(training, copy.deepcopy(CANDIDATE))
+    with pymupdf.open(path) as book:
+        exam = " ".join(book[4].get_text().split())
+        for field in ("04/06/2027", "08:45", "09:00", "16:45", "12 rue de Paris"):
+            assert field in exam
+        assert "03/06/2027" not in exam and "02/06/2027" not in exam
+        assert book[0].search_for("04/06/2027")

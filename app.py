@@ -40405,10 +40405,10 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         (_session_get(session_obj, "date_end", ""), "date de fin de formation manquante"),
     ]
     if config.get("slug") == "ssiap" and not ssiap_qualifications.combined_aps_ssiap(_automation_training_text(session_obj)):
-        ssiap_exam_day = session_obj.get("ssiap_exam_date") or ((session_obj.get("ssiap_exam") or {}).get("config") or {}).get("date")
         exam_settings = (session_obj.get("ssiap_exam") or {}).get("config") or {}
-        if exam_settings.get("time"):
-            session_obj["exam_time"] = exam_settings["time"]
+        ssiap_exam_day = exam_settings.get("date") or session_obj.get("ssiap_exam_date")
+        if exam_settings.get("arrival_time") or exam_settings.get("time"):
+            session_obj["exam_time"] = exam_settings.get("arrival_time") or exam_settings["time"]
         if ssiap_exam_day and not ssiap_pathways.short_course(trainee):
             session_obj["exam_date"] = ssiap_exam_day
     if (not is_dirigeant and config.get("convocation_template") != "convocationformation.docx"
@@ -40522,6 +40522,13 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
                        heure_formation_pratique=slot["start"], heure_fin_formation_pratique=slot["end"],
                        duree_formation_pratique=slot["duration"],
                        mention_groupe_pratique=f" · Groupe {slot['group']}" if slot["group"] else "")
+    if config.get("convocation_template") == "convocationssiap_parcours.docx":
+        from academy_convocations.exams import exam_hours
+        saved_exam = (session_obj.get("ssiap_exam") or {}).get("config") or {}
+        context["horaires_epreuve_ssiap"] = (exam_hours(saved_exam) or
+            ("Fin à confirmer" if saved_exam.get("time") or exam_time != "08h00" else "08h00-16h00"))
+        context["centre_examen_ssiap"] = saved_exam.get("location") or "Intégrale Academy"
+        context["adresse_examen_ssiap"] = saved_exam.get("address") or ("Adresse à confirmer" if saved_exam.get("location") else "54 chemin du Carreou 83480 PUGET SUR ARGENS")
     path_session = session_obj
     if config.get("convocation_template") == "convocationssiap_parcours.docx" and not ssiap_pathways.enabled(session_obj):
         # Older SSIAP 1 sessions use the same initial course with their own group dates.

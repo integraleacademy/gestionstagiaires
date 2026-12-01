@@ -6,6 +6,11 @@ import ssiap_qualifications
 from .source import Block, Cell, puget_model
 
 
+def exam_hours(settings):
+    start, end = settings.get("time"), settings.get("end_time")
+    return f"{start} – {end}" if start and end else ""
+
+
 def invitations(training, trainee, context, config, fr_date):
     template = config.get("convocation_template")
     family = context["convocation_famille"]
@@ -28,11 +33,11 @@ def invitations(training, trainee, context, config, fr_date):
         saved = state.get("config") or {}
         location = ", ".join(filter(None, (saved.get("location"), saved.get("address"))))
         day = fr_date(day) if day else ""
-        time = saved.get("time") or ""
+        time = saved.get("arrival_time") or saved.get("time") or ""
         # The common exam field in a combined session belongs to the APS examination.
         if not time and kind != "cma" and not (combined and settings == "ssiap_exam"):
             time = training.get("exam_time") or training.get("heure_examen") or ""
-        rows.append(dict(label=label, day=day, kind=kind, instructions=instructions, time=time,
+        rows.append(dict(label=label, day=day, kind=kind, instructions=instructions, time=time, duration=exam_hours(saved),
                          place=location or training.get("lieu_examen") or site))
 
     exam = training.get("exam_date") or training.get("date_examen")
@@ -51,7 +56,7 @@ def invitations(training, trainee, context, config, fr_date):
     elif family == "ssiap":
         number = ssiap_qualifications.level(training)
         course = ssiap_qualifications.COURSES.get(number, {})
-        add(f"SSIAP {number}", ssiap_day or exam, settings="ssiap_exam", site=venue or context["lieu_formation"],
+        add(f"SSIAP {number}", ((training.get("ssiap_exam") or {}).get("config") or {}).get("date") or ssiap_day or exam, settings="ssiap_exam", site=venue or context["lieu_formation"],
             instructions=course.get("exams", ""))
         if rows and course.get("title"):
             rows[-1]["qualification"] = f"{course['title']} (SSIAP {number})"
