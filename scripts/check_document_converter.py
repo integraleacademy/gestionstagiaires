@@ -125,18 +125,25 @@ def check_training_invitation():
             "convocation_intitule": "SST", "formation_nom": "SST",
             "nom_complet": "Camille EXEMPLE", "periode_formation": "du 04/01/2027 au 05/01/2027",
             "convocation_site": "Centre de formation", "convocation_examen": "",
-            "convocation_session_complement": "",
+            "convocation_session_complement": "", "date_signature_convocation": "Le 01/12/2026,",
+            "convocation_premier_jour": "04/01/2027", "date_fin_formation": "05/01/2027",
+            "convocation_lieu_detail": "Centre de formation",
         })
         source.save(editable)
-        publish(Document(editable), template.name, "sst", editable, pdf,
+        publish(Document(editable), template.name, "sst", editable, pdf, overview={"title":"Sauveteur secouriste du travail"},
                 calendar_rows=[{"kind": "period", "label": "Période de formation", "start": "2027-01-04", "end": "2027-01-05"}])
         with pymupdf.open(pdf) as book:
-            require(len(book) == 4 and all(page.rect.width > page.rect.height for page in book),
+            require(len(book) == 6 and all(page.rect.width > page.rect.height for page in book),
                     "Incorrect training invitation page layout")
             require(all("Camille EXEMPLE" in book[i].get_text() for i in (0, 1)), "Lost recipient")
-            require(book[2].search_for("Janvier 2027") and all(page.search_for("(VAE)") for page in book),
+            require(book[2].search_for("Modalités de formation") and book[2].search_for("Calendrier prévisionnel"),
+                    "Missing course organisation page")
+            require(book[3].search_for("Janvier 2027") and all(page.search_for("(VAE)") for page in book),
                     "Missing monthly calendar or Qualiopi VAE category")
-            require(book[3].search_for("ATTITUDE & RESPECT") and not book[2].search_for("planning individuel"),
+            require(book[4].search_for("Documents administratifs") and book[4].search_for("7 jours")
+                    and any(link.get("uri") == PORTAL for link in book[4].get_links()),
+                    "Missing mandatory deposit instructions or trainee portal link")
+            require(book[5].search_for("ATTITUDE & RESPECT") and not book[3].search_for("planning individuel"),
                     "Missing APS rules page or obsolete calendar note")
             require(book[1].search_for("Clément VAILLANT") and any(im[2:4] == (283, 158) for im in book[1].get_images()),
                     "Missing director signature")
