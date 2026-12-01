@@ -502,7 +502,8 @@ def test_throttled_directory_does_not_retry_the_portal(tmp_path,monkeypatch):
     assert outcome["code"]=="portal_throttled"
 
 
-def test_efp_form_posts_are_single_use_and_allow_the_normal_otp_step(tmp_path,monkeypatch):
+@pytest.mark.parametrize("priority", [False, True])
+def test_efp_form_posts_are_single_use_and_allow_the_normal_otp_step(tmp_path,monkeypatch,priority):
     from playwright.sync_api import Route,sync_playwright
     import edof_server_browser as runner
     key = connector_key("local-otp-fixture"*4)
@@ -510,6 +511,20 @@ def test_efp_form_posts_are_single_use_and_allow_the_normal_otp_step(tmp_path,mo
                        "EDOF_CONNECTOR_DIRECTORY":str(tmp_path),"EDOF_EFP_USERNAME":"fixture@example.invalid",
                        "EDOF_EFP_PASSWORD":"fixture-only"}.items():
         monkeypatch.setenv(name,value)
+    vault = Vault(tmp_path, key)
+    if priority:
+        import edof_directory
+        from cpf_provider import ProviderStore
+        now = dt.datetime(2026, 12, 1, 18, tzinfo=PARIS)
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+        monkeypatch.setattr("edof_day_session.datetime", Clock)
+        ProviderStore(tmp_path).switch("integrale", 0, "test")
+        vault.put("efp-login-day", {"date":"2026-12-01", "count":4, "at":now.timestamp()-120})
+        row = dict(folder_id="123456", state="accepted", session_start_date="2026-12-01", session_end_date="2026-12-05")
+        vault.put(edof_directory.record_key("fixture"), {"checked":now.timestamp()-200, "rows":{"123456":row}})
     root = f"https://{runner.EFP_HOST}/auth/realms/efp/login-actions/authenticate"
     calls = []
     def offline(route,**_):
@@ -538,11 +553,13 @@ def test_efp_form_posts_are_single_use_and_allow_the_normal_otp_step(tmp_path,mo
         except Exception as exc:
             if "Executable doesn't exist" in str(exc): pytest.skip("Chromium absent")
             raise
-        outcome=runner.run_browser({"mode":"directory","owner":"fixture","day_session":True,
+        outcome=runner.run_browser({"mode":"directory","owner":"fixture","day_session":True,"provider":"integrale","shared_job":True,
                   "manual_until":dt.datetime.now(PARIS).timestamp()+60},live={"pw":pw,"browser":browser})
         assert outcome["code"]=="account_unavailable" and outcome["gmail_code_used"], outcome
         assert calls==[root+"?step=password",root+"?step=otp"]
-        assert Vault(tmp_path,key).get("efp-login-day")["count"]==1
+        record = vault.get("efp-login-day")
+        assert record["count"] == (4 if priority else 1)
+        assert record.get("priority_count", 0) == int(priority)
         browser.close()
 
 def test_watch_is_due_at_two_minutes(tmp_path,monkeypatch):

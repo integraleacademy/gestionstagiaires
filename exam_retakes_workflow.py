@@ -12,6 +12,7 @@ from exam_retakes import (CONVOCATION_VERSION, RetakeError, cents, components, c
                           discount_label, exam_upcoming, line_items, money, now, today)
 from training_convocations import PORTAL_URL
 from exam_retakes_documents import build_convocation, email_content
+from desp_paris_venue import retake_at_paris_centre
 from manuals_commerce import read_invoice_link_payments, safe_payment_url
 
 
@@ -319,7 +320,7 @@ def send_confirmed_documents(host, store, row, target, portal, documents):
         receipt = emails.get(key, {})
         if not receipt.get('sent_at'):
             path = store.document(row['id'], 'convocation')
-            if not path.is_file():
+            if not path.is_file() or retake_at_paris_centre(row):
                 store_pdf(path, build_convocation(row))
             files = [('Convocation-rattrapage-' + row['exam_date'] + '.pdf', path)]
             if not emails.get('documents', {}).get('sent_at'):

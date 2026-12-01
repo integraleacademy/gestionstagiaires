@@ -40516,6 +40516,7 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
     if desp_paris_venue.applies(session_obj):
         context.update(desp_paris_venue.document_context(session_obj))
         context.update({"acces_" + key: value for key, value in desp_paris_venue.access_details().items()})
+        context["acces_entree"] = desp_paris_venue.invitation_entrance()
     if config.get("slug") == "vtc":
         slot = _vtc_practice_appointment(session_obj, trainee, for_convocation=True)
         context.update(date_formation_pratique=fr_date(slot["date"]), date_formation_pratique_vtc=fr_date(slot["date"]),

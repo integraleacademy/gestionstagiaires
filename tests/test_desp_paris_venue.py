@@ -85,6 +85,33 @@ def test_old_issued_convocation_gets_a_new_revision_and_exam_reads_the_new_venue
     assert host.ssiap_exam.settings(training)["address"] == venue.ADDRESS
 
 
+def test_entrance_prints_on_paris_invitations_and_changes_the_cached_version(tmp_path, monkeypatch):
+    import pymupdf
+    from exam_retakes_documents import build_convocation
+
+    sample_code = "TEST5"
+    monkeypatch.setenv("DESP_PARIS_STREET_DOOR_CODE", sample_code)
+    monkeypatch.setattr(host, "APS_CONVOCATION_DIR", str(tmp_path))
+    with host.app.test_request_context("/"):
+        revision = training_convocations.current_source_hash(host, JANUARY, PERSON)
+        _, path = host._generate_aps_convocation_files(copy.deepcopy(JANUARY), copy.deepcopy(PERSON))
+        with pymupdf.open(path) as book:
+            pages = [n for n, page in enumerate(book, 1) if page.search_for(sample_code) and page.search_for("1er étage")]
+            assert pages == [1, 2, 5, 8]
+        for training in ({**JANUARY, "name":"DESP Puget"}, {**JANUARY, "date_start":"2026-11-02"}):
+            context = host._build_aps_convocation_context(training, PERSON)
+            assert "acces_entree" not in context
+        assert sample_code not in str(venue.document_context(JANUARY)) + str(venue.access_details())
+        monkeypatch.setenv("DESP_PARIS_STREET_DOOR_CODE", "NEXT5")
+        assert training_convocations.current_source_hash(host, JANUARY, PERSON) != revision
+    row = dict(id="SPECIMEN", kind="DESP", target_name="DESP Paris", person=PERSON, days=[],
+               exam_date="2027-02-19", exam_time="08h00", location="34, rue Poissonnière, 75002 Paris")
+    with pymupdf.open(stream=build_convocation(row), filetype="pdf") as retake:
+        assert retake[0].search_for("NEXT5")
+        assert any(p.search_for("NEXT5") and p.search_for("Venir au centre de formation") for p in retake)
+    assert not venue.retake_at_paris_centre({**row, "location":venue.LEGACY})
+
+
 @pytest.mark.parametrize("start,visible", [("2026-12-31", False), ("2027-01-01", True)])
 def test_student_can_find_the_venue_before_documents_are_issued(monkeypatch, tmp_path, start, visible):
     training = {**JANUARY, "date_start": start, "trainees": [copy.deepcopy(PERSON)]}

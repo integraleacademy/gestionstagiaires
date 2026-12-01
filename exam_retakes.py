@@ -781,7 +781,8 @@ def document_response(store, row, kind, *, public=False):
         if row["status"] in {"cancelled", "stopped"} or (public and not public_convocation_available(row)):
             abort(404)
         from exam_retakes_documents import build_convocation
-        source = path if path.is_file() else BytesIO(build_convocation(row))
+        refresh_access = desp_paris_venue.retake_at_paris_centre(row) and exam_upcoming(row)
+        source = path if path.is_file() and not refresh_access else BytesIO(build_convocation(row))
         filename = "Convocation-rattrapage-" + row["exam_date"] + ".pdf"
     else:
         if not path.is_file():

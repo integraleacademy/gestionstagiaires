@@ -916,12 +916,14 @@ def classify_text(text):
     text = identity(text)
     if any(term in text for term in ("verify you are human", "verifiez que vous etes humain", "je ne suis pas un robot", "captcha", "checking your browser", "automated traffic")):
         return "human_verification"
-    if any(term in text for term in ("code de verification", "code a usage unique", "code d authentification", "code de securite", "authentification a deux facteurs", "one time code")):
-        return "verification_code"
     if any(term in text for term in ("identifiant ou mot de passe invalide", "identifiant ou mot de passe incorrect", "invalid username or password", "identifiants incorrects", "nom d utilisateur ou mot de passe invalide", "nom d utilisateur ou mot de passe incorrect", "invalid credentials")):
         return "credentials_rejected"
     if any(term in text for term in ("compte temporairement bloque", "compte est verrouille", "compte est desactive", "account is disabled", "account temporarily disabled")):
         return "account_unavailable"
+    if re.search(r"\bcode (?:de verification |a usage unique |d authentification |de securite )?(?:a expire|est expire|has expired|is expired)\b", text):
+        return "otp_expired"
+    if any(term in text for term in ("code de verification", "code a usage unique", "code d authentification", "code de securite", "authentification a deux facteurs", "one time code")):
+        return "verification_code"
     return None
 
 
@@ -1784,9 +1786,9 @@ def _run_browser(spec, *, live=None, traffic=None):
                 clock_event("interrupted" if signals.get("local_session_reset") else "reauth")
                 # Refresh Google and record pre-existing mail BEFORE requesting
                 # an EFP code. This cannot reuse a code from an earlier run.
-                from edof_day_session import allow_login, login_policy
+                from edof_day_session import allow_login, login_policy, priority_operation
                 login_options = {"owner": spec.get("owner"), "manual_until": spec.get("manual_until", 0),
-                                 "shared_session": bool(spec.get("shared_job"))}
+                                 "shared_session": bool(spec.get("shared_job")), "operation": priority_operation(spec)}
                 if not allow_login(vault, **login_options):
                     policy = login_policy(vault, **login_options)
                     raise StopRun(policy["code"] or "day_login_used")
@@ -2039,7 +2041,7 @@ def _run_browser(spec, *, live=None, traffic=None):
             if (exc.code in {"directory_unavailable","directory_incomplete"} and pending_result
                     and signals.get("directory", {}).get("http") not in {401,403}):
                 return pending_result
-            if vault and exc.code in {"credentials_rejected", "account_unavailable", "otp_rejected", "verification_code", "sign_in_error"}:
+            if vault and exc.code in {"credentials_rejected", "account_unavailable", "otp_rejected", "otp_expired", "verification_code", "sign_in_error"}:
                 vault.delete("browser")
             return {"code": exc.code, "stage": stage, "fresh_session": not reused, "gmail_code_used": gmail_code_used, "blocked_writes": blocked, "diagnostics": diagnostics()}
         except BrowserTimeout as exc:

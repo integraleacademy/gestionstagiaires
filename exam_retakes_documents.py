@@ -187,9 +187,11 @@ def build_convocation(row):
 
     person = row["person"]
     full_name = person["first_name"] + " " + person["last_name"].upper()
+    paris = desp_paris_venue.retake_at_paris_centre(row)
+    entrance = desp_paris_venue.invitation_entrance() if paris else ""
     details = [
         ("Candidat", full_name), ("Votre rendez-vous", row["kind"] + " · " + exam_appointment(row)),
-        ("Lieu de l’examen", row["location"]), ("Session d’accueil", row["target_name"]),
+        ("Lieu de l’examen", row["location"] + ("\n" + entrance if paris else "")), ("Session d’accueil", row["target_name"]),
     ]
     panel = Table([[line(key, label), line(value, strong)] for key, value in details],
                   colWidths=[119, 363], hAlign="LEFT")
@@ -256,9 +258,9 @@ def build_convocation(row):
     autograph = Image(BytesIO(pen.data), width=77, height=77 * pen.height / pen.width, hAlign="LEFT")
     story.append(KeepTogether([line("Clément VAILLANT", strong), line("Directeur général Intégrale Academy", label),
                                 Spacer(1, 3), autograph]))
-    if row.get("kind") == "DESP" and row.get("location") == desp_paris_venue.FULL_ADDRESS:
+    if paris:
         story.extend([PageBreak(), line("Venir au centre de formation", title),
-                      line(desp_paris_venue.FULL_ADDRESS, strong),
+                      line(desp_paris_venue.FULL_ADDRESS, strong), line(entrance, strong),
                       Spacer(1, 12), Image(str(desp_paris_venue.MAP_PATH), width=390, height=207),
                       Spacer(1, 12), line(desp_paris_venue.PRIMARY_METRO, heading),
                       line(desp_paris_venue.WALK), line("Autres accès", heading),
