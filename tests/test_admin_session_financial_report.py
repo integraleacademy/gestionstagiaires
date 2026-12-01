@@ -55,6 +55,23 @@ class AdminSessionFinancialReportTests(unittest.TestCase):
         self.assertEqual(row["invoices"][0]["number"], "FAC-2026-42")
         self.assertEqual(row["invoices"][0]["payment_percentage"], 41.7)
 
+    def test_rounding_balance_is_settled_in_the_report_with_actual_receipts(self):
+        for gap_cents in (2, 9, 10):
+            with self.subTest(gap_cents=gap_cents):
+                line = {
+                    "traineeId": "trainee-1", "qontoInvoiceId": "invoice",
+                    "invoiceStatus": "sent", "amount": 600,
+                    "qonto_total_amount_cents": 60000,
+                    "qonto_amount_paid_cents": 60000 - gap_cents,
+                }
+                report = gestion_app._session_financial_report({}, self.session, session_lines=[line])
+                invoice = report["rows"][0]["invoices"][0]
+                due = 0 if gap_cents < 10 else 0.10
+                self.assertEqual(invoice["paid"], (60000 - gap_cents) / 100)
+                self.assertEqual(invoice["remaining"], due)
+                self.assertEqual(report["totals"]["remaining"], due)
+                self.assertEqual(invoice["payment_status"], "paid" if not due else "partially_paid")
+
     def test_external_invoice_payment_is_explicitly_unknown(self):
         lines = [{
             "traineeId": "trainee-1",

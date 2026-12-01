@@ -149,6 +149,19 @@ def stored_line(case):
     return next(row for row in data['billing_lines'] if row['id'] == case.line_id)
 
 
+@pytest.mark.parametrize("balance, expected_code", [("0.09", 409), ("0.10", 200)])
+def test_existing_mandate_preview_obeys_the_payment_tolerance(scheduling, balance, expected_code):
+    scheduling.invoice["amount_paid"]["value"] = str(Decimal("950.00") - Decimal(balance))
+    scheduling.invoice["remaining_amount"]["value"] = balance
+    response = preview(scheduling, [{"date": scheduling.schedule[0]["date"], "amount": balance}])
+    assert response.status_code == expected_code, response.json
+    if expected_code == 409:
+        assert "soldée" in response.json["error"]
+    else:
+        assert response.json["summary"]["remainingCents"] == 10
+    scheduling.create.assert_not_called()
+
+
 def test_preview_is_read_only_and_names_the_invoice_and_signed_mandate(scheduling):
     before = json.loads(scheduling.path.read_text())['billing_lines']
     selection = confirmed_preview(scheduling)
