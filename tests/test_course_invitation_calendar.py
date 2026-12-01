@@ -118,3 +118,19 @@ def test_vae_calendar_and_signature_below_name_are_present_in_word_and_pdf(
             75 <= bbox.width <= 82 and bbox.y0 > role.y1 and abs(bbox.x0 - role.x0) < 2
         )
         assert not book[2].search_for("Jury VAE")
+
+
+def test_complete_vtc_cover_shows_theory_and_practice_exams_in_date_order(tmp_path, monkeypatch):
+    session = dict(training_type="VTC", name="VTC", date_start="2027-01-04", date_end="2027-02-22",
+                   remote_start="2027-01-04", remote_end="2027-01-25", practice_training_date="2027-02-19",
+                   exam_theory_date="2027-01-26", exam_practice_date="2027-02-22", exam_date="2027-02-22")
+    student = dict(id="sample", first_name="Camille", last_name="Exemple", email="test@example.invalid")
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    with app.app.test_request_context("/"):
+        _, path = app._generate_aps_convocation_files(session, student)
+    with pymupdf.open(path) as book:
+        cover = " ".join(book[0].get_text().split())
+        for label in ("Vos dates de formation", "Formation à distance", "Examen théorique VTC",
+                      "26/01/2027", "Formation pratique VTC", "Examen pratique VTC", "22/02/2027"):
+            assert label in cover
+            cover = cover.split(label, 1)[1]
