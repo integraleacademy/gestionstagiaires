@@ -28117,7 +28117,7 @@ def api_create_trainee(session_id: str):
         "other_amount": t.get("other_amount", ""),
         "automation_enabled": automation_enabled,
         "alternance_convention": _is_alternance_convention(s),
-        "company_convention_url": url_for("admin_company_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled and not _is_alternance_convention(s) and _automation_document_config(s).get("slug") in company_convention.COURSES else "",
+        "company_convention_url": url_for("admin_company_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled and _automation_document_config(s).get("slug") in company_convention.COURSES else "",
         "convention_preview_url": url_for("admin_preview_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled else "",
         "convention_financing_url": url_for("api_update_convention_financing", session_id=session_id, trainee_id=trainee_id) if automation_enabled else "",
         "convention_signature_url": url_for("api_create_convention_signature", session_id=session_id, trainee_id=trainee_id) if automation_enabled else ""
@@ -41730,7 +41730,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         fr_date=fr_date,
         brevo_no_credit_notice=brevo_no_credit_notice,
         alternance_convention=_is_alternance_convention(s),
-        company_convention_available=not _is_alternance_convention(s) and _automation_document_config(s).get("slug") in company_convention.COURSES,
+        company_convention_available=_automation_document_config(s).get("slug") in company_convention.COURSES,
         automation_status=_build_trainee_automation_status(s, t, session_id, trainee_id) if (_automation_document_config(s).get("enabled") or _automation_document_config(s).get("convocation_only")) else None,
         automation_module_locked=(bool(_automation_document_config(s).get("enabled")) or _is_aps_session(s)) and not _automation_partner_module_enabled(),
         automation_disabled_by_cancellation=t["registration_cancelled"],
@@ -53540,7 +53540,7 @@ def _company_convention_form(session_id, trainee_id):
     if not s or not t:
         abort(404)
     slug = _automation_document_config(s).get("slug")
-    if not _automation_is_enabled(s, t) or _is_alternance_convention(s) or slug not in company_convention.COURSES:
+    if not _automation_is_enabled(s, t) or slug not in company_convention.COURSES:
         abort(403)
     back = url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id, _anchor="automationHub")
     state = _yousign_state(t)

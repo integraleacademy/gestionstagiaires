@@ -2,6 +2,7 @@
 """Verify the real work-study agreement models before the image can go live."""
 from pathlib import Path
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,7 +52,7 @@ def main():
                            check=True, capture_output=True, timeout=120)
             with fitz.open(target.with_suffix(".pdf")) as pdf:
                 combined = "\n".join(p.get_text() for p in pdf)
-                if "0 €" not in combined or not any("{{s1|signature|160|60}}" in p.get_text().replace("\n", "") for p in pdf):
+                if not re.search(r"0\s*€", combined) or not any("{{s1|signature|160|60}}" in re.sub(r"\s+", "", p.get_text()) for p in pdf):
                     raise RuntimeError(f"{model}: missing price or signature marker in PDF")
         if source.read_bytes() != original:
             raise RuntimeError(f"{model}: source modified")
