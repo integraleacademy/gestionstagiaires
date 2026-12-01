@@ -29,4 +29,4 @@ def preparation_start(now):
 
 def evening_priority(now):
     start = preparation_start(now)
-    return start <= now < start + dt.timedelta(minutes=45)
+    return start <= now < start.replace(hour=19, minute=0)

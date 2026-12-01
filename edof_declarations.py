@@ -13,7 +13,7 @@ import edof_automation_audit as audit
 
 from edof_directory import FIRST_SESSION, dated_snapshot, normalized
 from edof_readonly_test import ID_RE
-from edof_schedule import scheduled_at
+from edof_schedule import PARIS, scheduled_at
 
 MOTIFS = {
     "trainee_absent": "Absence ou abandon du stagiaire sans force majeure",
@@ -74,6 +74,52 @@ def records(directory, folder=None):
         rows = db.execute("SELECT * FROM cpf_declarations WHERE folder=? ORDER BY created", (folder,)
                           ) if folder else db.execute("SELECT * FROM cpf_declarations ORDER BY changed DESC")
         return [{**dict(row), "intent": json.loads(row["intent"])} for row in rows]
+
+
+def evening_actions(snapshot, day):
+    from integrale_edof_dashboard import ACTIONS, category, scheduled_time
+
+    for folder, row in (snapshot or {}).get("rows", {}).items():
+        kind = category(row)
+        if kind in ACTIONS:
+            date = row.get("session_start_date" if kind == "accepted" else "session_end_date")
+            due = scheduled_time(kind, date)
+            if due and due.hour == 18 and due.date() == day:
+                yield folder, ACTIONS[kind]
+
+
+def evening_connection_needed(vault, owner, now, operation):
+    """A due declaration, or the private directory read needed to recover it."""
+    now = now.astimezone(PARIS)
+    if not owner or not operation or now.hour != 18:
+        return False
+    directory = vault.path.parent
+    with closing(database(directory)) as db:
+        selection = ProviderStore(directory).state(db)
+        if selection["provider"] != "integrale" or selection["pending"]:
+            return False
+        queued = db.execute("""SELECT action,json_extract(intent,'$.actual_date') AS day FROM cpf_declarations d
+            WHERE owner=? AND (?='directory' OR token=?) AND json_extract(intent,'$.pilot_ticket') IS NULL
+            AND ((status='queued' AND revision=?) OR (status IN ('sending','uncertain') AND checks<3))
+            AND NOT EXISTS (SELECT 1 FROM edof_folder_holds h WHERE h.folder=d.folder)""",
+            (owner, operation, operation, selection["revision"]))
+        for row in queued:
+            due = scheduled_at(row["action"], row["day"])
+            if due and due.hour == 18 and due <= now:
+                return True
+        if operation != "directory":
+            return False
+        # A lost session can block discovery itself. Use the latest official
+        # tabs and receipts to decide whether to reconnect for a full recovery.
+        from edof_directory import operational_snapshot
+        from integrale_edof_dashboard import apply_confirmed_entries
+        snapshot = apply_confirmed_entries(operational_snapshot(vault, owner), directory, owner)
+        for folder, action in evening_actions(snapshot, now.date()):
+            if not db.execute("""SELECT 1 FROM edof_folder_holds WHERE folder=?
+                    UNION ALL SELECT 1 FROM cpf_declarations WHERE folder=? AND action=? AND
+                    (status!='paused' OR detail='declaration_blocked') LIMIT 1""", (folder, folder, action)).fetchone():
+                return True
+    return False
 
 
 def scheduled_draft(row, action):
@@ -169,7 +215,7 @@ def enqueue(directory, owner, revision, row, draft, actor, *, automatic=False):
     return "queued"
 
 
-def next_job(store, revision, *, provider="integrale"):
+def next_job(store, revision, *, provider="integrale", priority_day=None):
     with closing(database(store.directory)) as db, db:
         db.execute("UPDATE cpf_declarations SET status='paused',changed=? WHERE status='queued' AND revision!=?",
                    (time.time(), revision))
@@ -181,8 +227,9 @@ def next_job(store, revision, *, provider="integrale"):
              (json_extract(intent,'$.pilot_ticket') IS NOT NULL) = ?) OR
             (status IN ('sending','uncertain') AND checks < 3 AND changed < ?
              AND (? = 'integrale' OR json_extract(intent,'$.pilot_ticket') IS NOT NULL))
-            ORDER BY CASE WHEN status='queued' THEN 1 ELSE 0 END,changed LIMIT 1""",
-                         (revision, time.time(), provider == "wedof", time.time()-120, provider)).fetchone()
+            ORDER BY CASE WHEN json_extract(intent,'$.actual_date')=? THEN 0 ELSE 1 END,
+                     CASE WHEN status='queued' THEN 1 ELSE 0 END,changed LIMIT 1""",
+                         (revision, time.time(), provider == "wedof", time.time()-120, provider, priority_day)).fetchone()
         if not row:
             return None
         intent = json.loads(row["intent"])
@@ -241,9 +288,15 @@ def complete(directory, spec, code, confirmed_state=None):
                        AND action='service_done' AND json_extract(intent,'$.exit_confirmed') IS NULL""",
                        (uuid.uuid4().hex, code, time.time(), spec["operation"]))
             return
-        if row["status"] == "queued" and code in {"timeout","browser_error","saved_session_unavailable","authentication_unconfirmed","day_login_used","day_login_wait","day_login_reserved","day_closed","portal_throttled","declaration_read_unavailable"}:
+        auth_pending = code in {"saved_session_unavailable","authentication_unconfirmed","gmail_code_missing","gmail_unavailable",
+                                "otp_expired","day_login_used","day_login_wait","day_login_reserved","day_closed","portal_throttled"}
+        if row["status"] == "queued" and (auth_pending or code in {"timeout","browser_error","declaration_read_unavailable"}):
             # No official write crossed the send fence. Retry after the sign-in cooldown.
             db.execute("UPDATE cpf_declarations SET detail=?,changed=? WHERE token=?", (code,time.time()+900,spec["operation"]))
+            return
+        if row["status"] in {"sending", "uncertain"} and auth_pending:
+            # A login stop did not read the receipt. Keep the write fence and all remaining verification attempts.
+            db.execute("UPDATE cpf_declarations SET detail=?,changed=? WHERE token=?", (code,time.time(),spec["operation"]))
             return
         state = ("confirmed" if code == "declaration_confirmed" else
                  "uncertain" if row["status"] in {"sending", "uncertain"} and code != "declaration_refused" else "review")

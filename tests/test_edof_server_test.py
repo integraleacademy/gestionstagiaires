@@ -440,7 +440,10 @@ def test_real_material_select_opens_then_requires_the_unique_matching_option():
     option.click.assert_called_once_with(timeout=3000)
 
 
-@pytest.mark.parametrize("text,code", [("Nom d’utilisateur ou mot de passe invalide.", "credentials_rejected"), ("Votre compte est désactivé.", "account_unavailable"), ("Saisissez votre code d’authentification.", "verification_code")])
+@pytest.mark.parametrize("text,code", [("Nom d’utilisateur ou mot de passe invalide.", "credentials_rejected"), ("Votre compte est désactivé.", "account_unavailable"), ("Saisissez votre code d’authentification.", "verification_code"),
+    ("Votre code de sécurité a expiré.", "otp_expired"), ("Your verification code has expired.", "otp_expired"),
+    ("Votre code de sécurité expire dans cinq minutes.", "verification_code"),
+    ("Votre compte est désactivé. Code de sécurité.", "account_unavailable")])
 def test_additional_authentication_outcomes(text, code):
     assert browser.classify_text(text) == code
 

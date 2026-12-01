@@ -179,3 +179,86 @@ def test_evening_declaration_keeps_last_login_until_preparation(tmp_path, monkey
     assert allow_login(Vault(tmp_path, store.connector_key), owner="A", now=window)
     assert login_policy(vault, owner="A", now=window)["used"] == 4
     assert not allow_login(vault, owner="A", now=window + dt.timedelta(minutes=15))
+
+
+@pytest.mark.parametrize("state,action,start,end", [
+    ("accepted", "entry_training", "2026-12-01", "2026-12-04"),
+    ("inTraining", "service_done", "2026-11-25", "2026-12-01"),
+])
+def test_due_declaration_can_request_a_fresh_code_after_four_logins(tmp_path, monkeypatch, state, action, start, end):
+    from types import SimpleNamespace
+    import edof_declarations as declarations
+    import edof_directory as directory
+    import edof_session_clock as clock
+    from cpf_provider import ProviderStore
+    from edof_day_session import priority_operation
+
+    now = dt.datetime(2026, 12, 1, 18, tzinfo=PARIS)
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+    monkeypatch.setattr("edof_server_test.dt.datetime", Clock)
+    fixed_time = SimpleNamespace(time=now.timestamp)
+    monkeypatch.setattr("edof_server_test.time", fixed_time)
+    monkeypatch.setattr(declarations, "time", fixed_time)
+    store = ServerTestStore(tmp_path)
+    store.connector_key = connector_key("evening-fixture" * 4)
+    vault = Vault(tmp_path, store.connector_key)
+    store.use_directory("A", enable=True)
+    providers = ProviderStore(tmp_path)
+    providers.switch("integrale", 0, "test")
+    row = dict(folder_id="123456789", first_name="Camille", last_name="Exemple", state=state,
+               session_start_date=start, session_end_date=end)
+    vault.put(directory.record_key("A"), {"checked":now.timestamp()-120, "rows":{row["folder_id"]:row}})
+    vault.put("efp-login-day", {"date":"2026-12-01", "count":4, "at":now.timestamp()-300})
+    vault.put("efp-paused-day", "2026-12-01")
+    with store.connect() as db:
+        db.execute("DELETE FROM directory_requested WHERE owner='A'")
+        db.execute("INSERT INTO jobs VALUES ('paused','A',?,?,'directory',?)",
+                   (now.timestamp()-55, now.timestamp()-30, '{"code":"day_login_used","day_session":true}'))
+    watch = dict(owner="A", operation="directory")
+    assert not allow_login(vault, now=now-dt.timedelta(seconds=1), **watch)
+    assert not store.day_owners(now-dt.timedelta(seconds=1))
+    assert store.day_owners(now) == ["A"] and not store.live_connection("A",False)["paused"]
+    # A proposal, a manual sync or another account cannot claim this priority.
+    for mode in ("directory", "proposal_send", "invoice_send", "read"):
+        spec = {"mode":mode, "provider":"integrale", "sync_scope":"all"}
+        assert not allow_login(vault, owner="A", now=now, operation=priority_operation(spec))
+    assert not allow_login(vault, owner="B", now=now, operation="directory")
+    declarations.hold_folder(tmp_path, row["folder_id"], True)
+    assert not allow_login(vault, now=now, **watch)
+    declarations.hold_folder(tmp_path, row["folder_id"], False)
+    vault.put("edof-throttled", True)
+    assert login_policy(vault, now=now, **watch)["code"] == "portal_throttled"
+    vault.delete("edof-throttled")
+    assert allow_login(vault, now=now, **watch)
+    assert not vault.get("efp-paused-day")
+    policy = login_policy(Vault(tmp_path, store.connector_key), now=now, **watch)
+    assert policy["used"] == 4 and policy["priority_count"] == 1
+    assert policy["code"] == "day_login_wait" and policy["retry_at"] == now.timestamp()+900
+
+    draft = declarations.scheduled_draft(row, action)
+    assert declarations.enqueue(tmp_path, "A", 1, row, draft, "Gestion Stagiaires", automatic=True) == "queued"
+    job = declarations.next_job(store, 1)
+    assert job and job["mode"] == "declare"
+    operation = priority_operation({**job, "provider":"integrale"})
+    # A recent unrelated browser job must not apply its five-minute delay to this dossier.
+    store.finish(store.reserve("A", "read"), {"code":"read_success"})
+    reservation = store.reserve("A", "declare", operation=operation)
+    with pytest.raises(ValueError, match="en cours"):
+        store.reserve("A", "declare", operation=operation)
+    store.finish(reservation, {"code":"day_login_wait"})
+    assert not allow_login(vault, owner="A", now=now, operation=operation)
+    assert not allow_login(vault, owner="A", now=now+dt.timedelta(minutes=16), operation="unknown-token")
+    # A private read proves the new session worked before EFP asks again.
+    clock.record(vault, "A", "verified", now=now.timestamp()+60)
+    clock.record(vault, "A", "reauth", now=now.timestamp()+90)
+    assert allow_login(vault, owner="A", now=now+dt.timedelta(seconds=90), operation=operation)
+    assert not allow_login(vault, owner="A", now=now+dt.timedelta(seconds=91), operation=operation)
+    assert not allow_login(vault, owner="A", now=now.replace(hour=19), operation=operation)
+    assert allow_login(vault, owner="A", now=now.replace(minute=50), operation=operation)
+    declarations.complete(tmp_path, job, "declaration_confirmed", "inTraining" if action=="entry_training" else "serviceDoneDeclared")
+    assert not allow_login(vault, now=now.replace(minute=55), **watch)
+    assert not allow_login(vault, owner="A", now=now.replace(minute=55), operation=operation)
+    assert not login_policy(vault, now=now+dt.timedelta(days=1), **watch)["priority"]

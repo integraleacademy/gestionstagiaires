@@ -27,7 +27,7 @@ from flask import flash, Blueprint, abort, jsonify, redirect, request, send_file
 
 from cpf_provider import ProviderStore, acquire_provider, provider_operation, production_edof_ready, on_production_service
 from edof_readonly_test import TEST_SERVICE_ID, ID_RE, STATE_LABELS
-from edof_day_session import DayWorker, OPEN_HOUR, POLL_SECONDS, PARIS, working_hours, awaiting_edof_return, login_policy
+from edof_day_session import DayWorker, OPEN_HOUR, POLL_SECONDS, PARIS, working_hours, awaiting_edof_return, login_policy, priority_operation
 import edof_recovery as recovery
 import edof_dispatch as dispatch
 import edof_directory as directory
@@ -48,7 +48,7 @@ AUTH_MODES = invoicing.MODES | PROPOSAL_MODES | {"read", "directory", "declare",
 MESSAGES = {
     **declarations.REASONS,
     **invoicing.MESSAGES,
-    "day_login_used": "Le quota de codes EFP autorisé est atteint. La reconnexion automatique est en pause. Un administrateur peut autoriser une tentative supplémentaire.",
+    "day_login_used": "Le quota de connexions EFP ordinaires est atteint. Une déclaration de 18 h peut déclencher une nouvelle demande de code automatiquement.",
     "day_login_reserved": "La dernière connexion EFP est réservée aux déclarations de 18 h. Reconnexion automatique à partir de 17 h 45 (heure de Paris).",
     "day_login_wait": "Une authentification EFP a été tentée récemment. La reconnexion reprendra automatiquement après le délai de 15 minutes.",
     "portal_throttled": "EDOF ou EFP limite temporairement les requêtes. Le délai du portail est respecté ; sans délai indiqué, une pause progressive est appliquée.",
@@ -100,6 +100,7 @@ MESSAGES = {
     "gmail_code_missing": "Aucun nouveau code EFP suffisamment vérifié n’a été trouvé dans Gmail pendant cet essai.",
     "otp_form_unrecognized": "Le formulaire du code EFP n’est pas reconnu. Aucun code n’a été transmis.",
     "otp_rejected": "La validation du code EFP n’a pas abouti. Aucun autre code n’a été essayé.",
+    "otp_expired": "Le code EFP a expiré. Si une déclaration de 18 h attend, un nouveau code sera demandé automatiquement.",
     "private_storage_unavailable": "La protection de la connexion serveur n’est pas configurée. Aucun accès Gmail n’a été utilisé.",
 }
 
@@ -180,7 +181,7 @@ class ServerTestStore:
         db.commit()
         return db
 
-    def reserve(self, owner, mode, *, day_session=False, sync_scope=None, recovery_since=None, revision=None, shared_session=False):
+    def reserve(self, owner, mode, *, day_session=False, sync_scope=None, recovery_since=None, revision=None, shared_session=False, operation=None):
         db = self.connect()
         try:
             with db:
@@ -203,7 +204,9 @@ class ServerTestStore:
                 # login. Its EFP login budget and portal throttling still apply.
                 shared_reuse = shared_session and mode in invoicing.MODES | PROPOSAL_MODES | {"declare", "reconcile"}
                 if remaining > 0 and not (day_session or reuse or shared_reuse):
-                    raise JobCooldown(remaining)
+                    if not (operation and self.connector_key and declarations.evening_connection_needed(
+                            Vault(self.directory, self.connector_key), owner, dt.datetime.now(PARIS), operation)):
+                        raise JobCooldown(remaining)
                 if mode == "directory":
                     db.execute("DELETE FROM directory_requested WHERE owner=?", (owner,))
                 job_id = secrets.token_hex(16)
@@ -270,9 +273,11 @@ class ServerTestStore:
         elif row and row["screen"] == "session_expired":
             state, label = "expired", "Session expirée au dernier contrôle"
         elif row and row["code"] in {"day_login_used","day_login_wait","day_login_reserved"}:
-            budget = login_policy(Vault(self.directory,self.connector_key), owner=owner, manual_until=self.manual_until(owner)) if self.connector_key else None
+            budget = login_policy(Vault(self.directory,self.connector_key), owner=owner, manual_until=self.manual_until(owner),
+                                  operation="directory") if self.connector_key else None
             if budget and budget["allowed"]:
-                state, label = "reconnect", "Reconnexion automatique programmée"
+                state, label = "reconnect", ("Reconnexion prioritaire pour les déclarations de 18 h" if budget["priority"]
+                                              else "Reconnexion automatique programmée")
             elif budget and budget["code"] == "day_login_wait":
                 state, label = "day_wait", "Reconnexion automatique après le délai de 15 minutes"
             elif budget and budget["code"] in {"portal_throttled","day_closed","day_login_reserved"}:
@@ -505,7 +510,8 @@ class ServerTestStore:
         watch_open = working_hours(now, daily=True)
         open_now = bool(manual or watch_open and watch_enabled)
         timing = session_clock.read_clock(Vault(self.directory,self.connector_key), owner) if self.connector_key else {}
-        budget = login_policy(Vault(self.directory,self.connector_key), owner=owner, now=now, manual_until=manual) if self.connector_key else None
+        budget = login_policy(Vault(self.directory,self.connector_key), owner=owner, now=now, manual_until=manual,
+                              operation="directory") if self.connector_key else None
         with closing(self.connect()) as db:
             if not timing:
                 timing = session_clock.legacy_observation(db, owner)
@@ -565,7 +571,8 @@ class ServerTestStore:
         blocked = open_now and not verified and stamp >= earliest and last and last["code"] in {"day_login_used","day_login_wait","day_login_reserved"} and (not budget or budget["code"] == "day_login_used")
         error = MESSAGES.get(last["code"], "") if open_now and not verified and stamp >= earliest and last and last["code"] not in {"directory_ready","directory_progress","requests_ready"} else ""
         if error and last["code"] in {"day_login_used","day_login_wait","day_login_reserved"} and budget:
-            error = MESSAGES.get(budget["code"], "Reconnexion automatique programmée dans la limite des quatre codes quotidiens.")
+            error = MESSAGES.get(budget["code"], "Reconnexion prioritaire pour les déclarations de 18 h." if budget["priority"]
+                                 else "Reconnexion automatique programmée.")
         throttled = self.connector_key and throttle.status(Vault(self.directory,self.connector_key))
         if throttled:
             # A request limit is not an invitation to request another login code.
@@ -586,7 +593,7 @@ class ServerTestStore:
         return {"clock":clock, "active": verified, "connection_state":connection_state, "connection_label":connection_label,
                 "pending": pending, "checked": checked, "sync": sync, "schedule": schedule, "manual_sync": self.manual_sync_status(owner, "all"),
                 "recovery": recovery.status(self, owner),
-                "login_budget": {k:budget[k] for k in ("used","limit","remaining","retry_at","restarts")} if budget else None,
+                "login_budget": {k:budget[k] for k in ("used","limit","remaining","retry_at","restarts","priority_count")} if budget else None,
                 "last_read": dict(row) if row else None,
                 "new_sync": self.manual_sync_status(owner, "new"),
                 "phase": labels.get(phase.get("phase"), "") if private_at >= earliest and pending else "",
@@ -615,6 +622,7 @@ class ServerTestStore:
 
     def day_owners(self, now, *, daily=True):
         """A new workday restarts enabled accounts, including after a weekend or failed login."""
+        now = now.astimezone(PARIS)
         start = now.astimezone(PARIS).replace(hour=OPEN_HOUR, minute=0, second=0, microsecond=0).timestamp()
         db = self.connect()
         try:
@@ -643,9 +651,14 @@ class ServerTestStore:
                         due.append(row["owner"])
                 elif row["finished"] and row["code"] in {"day_login_used","day_login_wait","day_login_reserved"} and self.connector_key:
                     budget = login_policy(Vault(self.directory,self.connector_key), owner=row["owner"], now=now,
-                                          manual_until=self.manual_until(row["owner"]))
+                                          manual_until=self.manual_until(row["owner"]), operation="directory")
                     if budget["allowed"] and row["finished"] + 20 <= now.timestamp():
                         due.append(row["owner"])
+                elif row["finished"] and row["code"] in {"gmail_code_missing","gmail_unavailable","otp_expired","saved_session_unavailable"}:
+                    if self.connector_key and now.hour == 18:
+                        budget = login_policy(Vault(self.directory,self.connector_key), owner=row["owner"], now=now, operation="directory")
+                        if budget["allowed"] and budget["priority"] and row["finished"] + 20 <= now.timestamp():
+                            due.append(row["owner"])
                 elif row["finished"] and row["code"] in ("directory_ready","directory_progress","requests_ready","directory_incomplete","directory_unavailable","pending_unavailable","timeout","browser_error","interrupted","authentication_unconfirmed"):
                     result = json.loads(row["result"])
                     if row["code"] == "interrupted" and result.get("restart"):
@@ -654,6 +667,11 @@ class ServerTestStore:
                     list_report = (result.get("diagnostics") or {}).get("directory") or {}
                     list_error = row["code"] == "directory_incomplete" and list_report.get("http") in {None, 200, 500, 502, 503, 504}
                     delay = POLL_SECONDS if list_error or row["code"] in {"directory_ready","directory_progress","requests_ready","pending_unavailable"} or awaiting_edof_return(result) else 900
+                    if (delay == 900 and self.connector_key and now.hour == 18
+                            and row["created"] < now.replace(minute=0, second=0, microsecond=0).timestamp()):
+                        budget = login_policy(Vault(self.directory,self.connector_key), owner=row["owner"], now=now, operation="directory")
+                        if budget["allowed"] and budget["priority"]:
+                            delay = 0
                     if (delay == 900 and row["manual_start"] and row["code"] == "browser_error"
                             and result.get("stage") == "login_page" and not result.get("gmail_code_used")
                             and not (result.get("diagnostics") or {}).get("login_post_status")):
@@ -871,6 +889,7 @@ def start_job(store, owner, spec, *, day_worker=None):
                 raise ValueError("Cette déclaration est à vérifier dans la fiche.")
         job_id = store.reserve(owner, spec["mode"], day_session=day_worker is not None and spec["mode"]=="directory", sync_scope=spec.get("sync_scope"),
                                recovery_since=spec.get("recovery_since"), revision=spec.get("revision"),
+                               operation=priority_operation(spec) if day_worker else None,
                                shared_session=bool(day_worker and day_worker.owner == owner and day_worker.provider == spec.get("provider")
                                                    and day_worker.process and day_worker.process.poll() is None))
         if spec["mode"] == "proposal_read" and not proposals.reading(store.directory,spec):
@@ -908,10 +927,64 @@ def register_edof_server_test(legacy):
                 pass
         return False
 
+    def start_next_watch(active, worker, now, *, priority_only=False):
+        for owner in store.day_owners(now, daily=True):
+            if not store.connector_key:
+                worker.close()
+                break
+            vault = Vault(store.directory, store.connector_key)
+            if not vault.get("gmail"):
+                worker.close()
+                break
+            if priority_only and not declarations.evening_connection_needed(vault, owner, now, "directory"):
+                continue
+            start_job(store, owner, {"mode":"directory", "owner":owner, "provider":active["provider"]}, day_worker=worker)
+            return True
+        return False
+
     def refresh_active_directories():
         worker = DayWorker()
         inspected = None
         next_association_attempt = 0
+
+        def start_declaration(active, now, *, priority_day=None):
+            nonlocal inspected
+            restart = recovery.next_job(store, active, now)
+            if restart:
+                start_job(store, restart["owner"], restart, day_worker=worker)
+                return True
+            pending = declarations.next_job(store, active["revision"], provider=active["provider"], priority_day=priority_day)
+            # Re-evaluate deadlines even when no new export was needed this minute.
+            tick = (active["revision"], int(now.timestamp()) // 300)
+            if (not pending or priority_day) and active["provider"] == "integrale" and working_hours(now) and inspected != tick and store.connector_key:
+                inspected = tick
+                with closing(store.connect()) as db:
+                    owners = [r[0] for r in db.execute("SELECT owner FROM directory_activity")]
+                vault = Vault(store.directory, store.connector_key)
+                for owner in owners:
+                    if recovery.pending(store, owner):
+                        continue
+                    snap = directory.operational_snapshot(vault, owner)
+                    if snap:
+                        from edof_day_session import remember_evening_deadline
+                        if vault.get("edof-evening-deadline") != now.date().isoformat():
+                            remember_evening_deadline(vault, snap, now)
+                        from integrale_edof_dashboard import apply_confirmed_entries
+                        declarations.discover(store, owner, apply_confirmed_entries(snap, store.directory, owner))
+                pending = declarations.next_job(store, active["revision"], priority_day=priority_day)
+            if pending and pending["mode"] == "declare" and recovery.pending(store, pending["owner"]):
+                pending = None
+            if pending:
+                open_now = working_hours(now) or store.manual_until(pending["owner"])
+                if open_now or pending["mode"] in PROPOSAL_MODES:
+                    try:
+                        start_job(store,pending["owner"],{**pending,"provider":active["provider"]},
+                                  day_worker=worker if open_now else None)
+                        return True
+                    except JobCooldown:
+                        pass  # Keep the watch running between dossier jobs.
+            return False
+
         # Gunicorn can have several schedulers. Only one owns the in-memory tab.
         store.directory.mkdir(parents=True, exist_ok=True)
         with open(store.directory / "edof_day_leader.lock", "a") as leader:
@@ -931,6 +1004,20 @@ def register_edof_server_test(legacy):
                             store.process_catchups(active)
                             if active["pending"]:
                                 continue
+                            recovery.prepare(store, active, now)
+                            from edof_schedule import evening_priority
+                            deadline_window = daily and evening_priority(now)
+                            if deadline_window:
+                                if start_declaration(active, now, priority_day=now.date().isoformat() if now.hour == 18 else None):
+                                    continue
+                                if now.hour == 18 and start_next_watch(active, worker, now, priority_only=True):
+                                    continue
+                                deadline = now.replace(hour=18, minute=0, second=0, microsecond=0)
+                                if (0 < (deadline-now).total_seconds() <= DIRECTORY_TIMEOUT and store.connector_key
+                                        and Vault(store.directory, store.connector_key).get("edof-evening-deadline") == now.date().isoformat()):
+                                    # Keep the watch connected. A new bulk sync or invoice can otherwise occupy the only browser at 18:00.
+                                    start_next_watch(active, worker, now)
+                                    continue
                             if daily and on_production_service() and store.connector_key:
                                 try:
                                     from edof_cpf_appointment_mail import process_due
@@ -944,47 +1031,12 @@ def register_edof_server_test(legacy):
                                     nightly_associations(now)
                                 except Exception:
                                     legacy.app.logger.exception("EDOF: échec du rapprochement automatique")
-                            recovery.prepare(store, active, now)
-                            from edof_schedule import evening_priority
-                            deadline_window = daily and evening_priority(now)
-                            if not deadline_window and start_next_proposal(active, worker, now):
-                                continue
                             manual_sync = store.next_manual_sync()
-                            if not manual_sync or deadline_window:
-                                restart = recovery.next_job(store, active, now)
-                                if restart:
-                                    start_job(store, restart["owner"], restart, day_worker=worker)
+                            if not deadline_window:
+                                if start_next_proposal(active, worker, now):
                                     continue
-                                pending = declarations.next_job(store, active["revision"], provider=active["provider"])
-                                # Re-evaluate deadlines even when no new export was needed this minute.
-                                tick = (active["revision"], int(now.timestamp()) // 300)
-                                if not pending and daily and working_hours(now) and inspected != tick and store.connector_key:
-                                    inspected = tick
-                                    with closing(store.connect()) as db:
-                                        owners = [r[0] for r in db.execute("SELECT owner FROM directory_activity")]
-                                    vault = Vault(store.directory, store.connector_key)
-                                    for owner in owners:
-                                        if recovery.pending(store, owner):
-                                            continue
-                                        snap = directory.operational_snapshot(vault, owner)
-                                        if snap:
-                                            from edof_day_session import remember_evening_deadline
-                                            if vault.get("edof-evening-deadline") != now.date().isoformat():
-                                                remember_evening_deadline(vault, snap, now)
-                                            from integrale_edof_dashboard import apply_confirmed_entries
-                                            declarations.discover(store, owner, apply_confirmed_entries(snap, store.directory, owner))
-                                    pending = declarations.next_job(store, active["revision"])
-                                if pending and pending["mode"] == "declare" and recovery.pending(store, pending["owner"]):
-                                    pending = None
-                                if pending:
-                                    open_now = working_hours(now) or store.manual_until(pending["owner"])
-                                    if open_now or pending["mode"] in PROPOSAL_MODES:
-                                        try:
-                                            start_job(store,pending["owner"],{**pending,"provider":active["provider"]},
-                                                      day_worker=worker if open_now else None)
-                                            continue
-                                        except JobCooldown:
-                                            pass  # Keep the watch running between dossier jobs.
+                                if not manual_sync and start_declaration(active, now):
+                                    continue
                             if deadline_window and start_next_proposal(active, worker, now):
                                 continue
                             if daily and on_production_service() and not manual_sync and store.connector_key:
@@ -1010,12 +1062,7 @@ def register_edof_server_test(legacy):
                                 start_job(store, user, {"mode":"directory", "owner":user, "provider":active["provider"],
                                           "sync_scope":manual_sync["scope"], "sync_until":manual_sync["requested"] + 3600}, day_worker=worker)
                                 continue
-                            for user in store.day_owners(now, daily=True):
-                                if not store.connector_key or not Vault(store.directory, store.connector_key).get("gmail"):
-                                    worker.close()
-                                    break
-                                start_job(store, user, {"mode": "directory", "owner": user, "provider": active["provider"]}, day_worker=worker)
-                                break
+                            start_next_watch(active, worker, now)
                         except (OSError, sqlite3.Error, ValueError):
                             continue
             finally:

@@ -41,24 +41,29 @@ def awaiting_edof_return(result):
 
 def remember_evening_deadline(vault, snapshot, now):
     """The EFP budget is shared. Keep only the date, regardless of which owner saw the dossier."""
-    from integrale_edof_dashboard import ACTIONS, category, scheduled_time
+    from edof_declarations import evening_actions
 
-    for row in (snapshot or {}).get("rows", {}).values():
-        kind = category(row)
-        if kind in ACTIONS:
-            date = row.get("session_start_date" if kind == "accepted" else "session_end_date")
-            due = scheduled_time(kind, date)
-            if due and due.date() == now.date() and due.hour == 18:
-                vault.put("edof-evening-deadline", now.date().isoformat(), ttl=86400)
-                return True
+    if any(evening_actions(snapshot, now.date())):
+        vault.put("edof-evening-deadline", now.date().isoformat(), ttl=86400)
+        return True
     return False
 
 
-def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=True):
+def priority_operation(spec):
+    if spec.get("provider") == "integrale":
+        if spec["mode"] == "directory" and not spec.get("sync_scope"):
+            return "directory"
+        if spec["mode"] in {"declare", "reconcile"}:
+            return spec.get("operation")
+    return None
+
+
+def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=True, operation=None):
     now = (now or datetime.now(PARIS)).astimezone(PARIS)
     today = now.date().isoformat()
     prior = vault.get("efp-login-day")
     from edof_session_clock import read_clock
+    from edof_declarations import evening_connection_needed
     day_record = prior if isinstance(prior, dict) and prior.get("date") == today else {}
     count = day_record.get("count", int(prior == today))
     last = day_record.get("at", 0)
@@ -72,10 +77,20 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
     # Outside the daily watch, retain the existing explicit one-hour activation.
     limit = MAX_DAILY_LOGINS if working_hours(now) else 1
     code = retry_at = None
+    priority = False
     if session_deadline(now, manual_until) <= now.timestamp():
         code = "day_closed"
     elif vault.get("edof-throttled"):
         code = "portal_throttled"
+    elif shared_session and evening_connection_needed(vault, owner, now, operation):
+        priority = True
+        priority_at = day_record.get("priority_at", 0)
+        # A verified private session after the last request may genuinely expire
+        # again. Otherwise space requests even across jobs, owners and restarts.
+        verified = max(witness or 0, (restart_session.get("previous") or {}).get("last", 0))
+        if (priority_at and now.timestamp() < priority_at + LOGIN_RETRY_SECONDS
+                and not (day_record.get("priority_owner") == owner and verified > priority_at)):
+            code, retry_at = "day_login_wait", priority_at + LOGIN_RETRY_SECONDS
     elif count >= limit and not (override or restart):
         code = "day_login_used"
     elif last and now.timestamp() < last + LOGIN_RETRY_SECONDS and not override:
@@ -90,25 +105,29 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
             code, retry_at = "day_login_reserved", window.timestamp()
     return {"allowed":code is None, "code":code, "used":count, "limit":MAX_DAILY_LOGINS,
             "remaining":max(0,MAX_DAILY_LOGINS-count), "retry_at":retry_at,
+            "priority":priority, "priority_count":day_record.get("priority_count", 0),
             "override":override, "restart_witness":witness if restart else None, "restarts":day_record.get("restarts", 0)}
 
 
-def allow_login(vault, *, owner=None, now=None, manual_until=0, shared_session=True):
+def allow_login(vault, *, owner=None, now=None, manual_until=0, shared_session=True, operation=None):
     """Reserve the account's attempt before submitting credentials, under the job lock."""
     now = (now or datetime.now(PARIS)).astimezone(PARIS)
     today = now.date().isoformat()
-    policy = login_policy(vault, owner=owner, now=now, manual_until=manual_until, shared_session=shared_session)
+    policy = login_policy(vault, owner=owner, now=now, manual_until=manual_until, shared_session=shared_session, operation=operation)
     if not policy["allowed"]:
         if policy["code"] == "day_login_used":
             vault.put("efp-paused-day", today, ttl=86400)
         return False
-    if policy["override"]:
+    if policy["override"] and not policy["priority"]:
         vault.get("day-login-override:" + owner, consume=True)
     prior = vault.get("efp-login-day")
     record = dict(prior) if isinstance(prior, dict) and prior.get("date") == today else {}
     record.update(date=today, count=policy["used"], at=now.timestamp())
     if policy["restart_witness"] is not None:
         record.setdefault("recovered", {})[owner] = policy["restart_witness"]
+    if policy["priority"]:
+        record.update(priority_at=now.timestamp(), priority_owner=owner, priority_count=policy["priority_count"] + 1)
+    elif policy["restart_witness"] is not None:
         record["restarts"] = policy["restarts"] + 1
     else:
         record["count"] += 1
@@ -157,7 +176,8 @@ class DayWorker:
                 if vault.get("edof-throttled"):
                     return {"code":"portal_throttled"}
                 today = now.date().isoformat()
-                policy = login_policy(vault, owner=spec["owner"], now=now, manual_until=spec.get("manual_until",0))
+                policy = login_policy(vault, owner=spec["owner"], now=now, manual_until=spec.get("manual_until",0),
+                                      operation=priority_operation(spec))
                 if (not policy["allowed"]
                         and (vault.get("efp-paused-day") == today or not (vault.get("browser") or {}).get("cookies"))):
                     return {"code":policy["code"], "gmail_code_used":False}
@@ -187,7 +207,7 @@ class DayWorker:
                 result = json.loads(self.process.stdout.readline(32768))
                 if ((spec["mode"] == "directory" and result.get("code") not in
                      {"directory_ready","directory_progress","requests_ready","directory_incomplete","directory_unavailable","pending_unavailable","portal_throttled"} and not awaiting_edof_return(result))
-                    or result.get("code") in {"browser_error","day_login_used","otp_rejected","human_verification","account_unavailable"}):
+                    or result.get("code") in {"browser_error","day_login_used","otp_rejected","otp_expired","human_verification","account_unavailable"}):
                     self.close()
                 return result
             except (OSError, ValueError):

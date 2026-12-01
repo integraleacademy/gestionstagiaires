@@ -1,5 +1,6 @@
 """In-person venue for Intégrale Academy's initial DESP sessions in Paris."""
 from datetime import date, datetime
+import os
 from pathlib import Path
 import re
 
@@ -69,6 +70,17 @@ def access_details():
     return dict(name=NAME, street=STREET, city=CITY, landmark=LANDMARK,
                 walk=WALK, metro=PRIMARY_METRO, other_metro=OTHER_METROS, sentier=SENTIER,
                 bus=BUS, parking=PARKING, url=DIRECTIONS_URL, map_file=MAP_FILE)
+
+
+def invitation_entrance():
+    code = os.environ.get("DESP_PARIS_STREET_DOOR_CODE", "").strip()
+    return f"1er étage · Code de la porte côté rue : {code}" if code else "1er étage"
+
+
+def retake_at_paris_centre(row):
+    address = row.get("location") or ""
+    return (row.get("kind") == "DESP" and bool(re.search(r"\b34\s*,?\s*rue\s+poissonni[èe]re\b", address, re.I))
+            and bool(re.search(r"\bParis\b", address, re.I)))
 
 
 def set_training_header(document):
