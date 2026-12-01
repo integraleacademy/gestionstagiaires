@@ -4,6 +4,7 @@ import app as legacy_app
 
 from maintenance_recovery import register_maintenance_recovery
 
+import bts_mobility_invoices
 from bts_workspace import register_bts_workspace
 from bts_cnaps_tracking_api import register_bts_cnaps_tracking_api
 from cnaps_notification_recovery import register_cnaps_notification_recovery
@@ -24,6 +25,7 @@ register_maintenance_recovery(app)
 register_native_elearning(legacy_app)
 register_wedof_invoice_reconciliation(legacy_app)
 register_bts_workspace(legacy_app)
+bts_mobility_invoices.register(legacy_app)
 register_bts_cnaps_tracking_api(
     app, annuaire_fetcher=legacy_app.fetch_cnaps_public_annuaire,
 )
