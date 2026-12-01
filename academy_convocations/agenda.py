@@ -211,20 +211,29 @@ class Agenda:
                 return STYLES[e.kind][0]
         return grid.OFF
 
-    def cover(self, p, page_number):
-        items = [e for e in self.events if e.kind != "opening"][:3]
-        p.line(34, 473, R, 473, grid.LINE)
-        if items:
-            cell = 625 / len(items)
-            for i, event in enumerate(items):
-                x = 34 + i * cell
-                p.icon(STYLES[event.kind][1], x, 486, 16, p.accent)
-                p.paragraph(x + 23, 480, cell - 29, event.label, "BarB", 9.8, p.accent)
-                value = event.value()
-                p.paragraph(x + 23, 498, cell - 28, value, "Bar", 10.3, p.ink, 12)
-        p.txt(673, 496, "Calendrier mensuel", "BarB", 12, p.accent)
-        p.txt(673, 513, f"Voir page {page_number}", "Bar", 10.5, p.ink)
-        p.link(667, 477, 140, 44, f"#p{page_number}")
+    def cover(self, p, page_number, period=None):
+        """Show each individual training phase and examination on the first page."""
+        from .flow import fitted
+
+        phases = sorted((e for e in self.events if e.kind != "opening"), key=lambda e: e.dates[0])
+        if not phases:
+            return False
+        if period:
+            fitted(p, 455, 20, 343, 17, period[0], "BarB", 9.5, p.accent)
+            fitted(p, 455, 38, 342, 22, " ".join(period[1:]), "Bar", 12, p.ink)
+        fitted(p, 455, 55, 318, 40, "Vos dates de formation", "Cond", 31, p.ink)
+        p.icon("calendar", 781, 60, 25, p.accent)
+        p.line(455, 98, 808, 98)
+        step = min(81, 242 / len(phases))
+        for i, event in enumerate(phases):
+            y = 110 + i * step
+            p.icon(STYLES[event.kind][1], 456, y + 9, 25, p.accent)
+            fitted(p, 499, y, 309, 22, event.label, "BarB", 12, p.accent)
+            fitted(p, 499, y + 20, 309, step - 27, event.value(), "Cond", 24, p.ink)
+            if i + 1 < len(phases):
+                p.line(455, y + step - 9, 808, y + step - 9)
+        p.link(455, 52, 353, 50 + len(phases) * step, f"#p{page_number}")
+        return True
 
     def page(self, p, months, family_name):
         title = grid.span_title(months)

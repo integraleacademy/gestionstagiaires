@@ -376,62 +376,42 @@ def cover(p, blocks, calendar_number=None):
         groups[linked - 1 : linked + 1] = [groups[linked - 1] + groups[linked]]
     practical = groups[-2:] if len(groups) > 2 else groups[-1:]
     top = groups[: -len(practical)] if practical else groups
-    # Give the dates of a short or single-site course the same prominent column as APS.
-    phases = []
-    if len(top) == 1 and calendar_number and p.ref.agenda:
-        phases = [event for event in p.ref.agenda.events if event.kind != "opening"][:3]
-    step = (82 if phases else 310) / max(1, len(top))
-    for i, group in enumerate(top):
-        y = 30 + i * step
-        icon = icon_for(group[0])
-        if "formation" in group[0].lower() or "période" in group[0].lower():
-            icon = "calendar"
-        if "horaire" in group[0].lower():
-            icon = "clock"
-        p.icon(icon, 456, y + 1, 18, p.accent)
-        fitted(p, 482, y, 326, 32, group[0], "BarB", 10.1, p.accent)
-        if len(group) > 1:
-            fitted(
-                p, 456, y + 24, 352, step - 31, "\n".join(group[1:]), "Cond", 22, p.ink
-            )
-        if i < len(top) - 1:
-            p.line(456, y + step - 12, 808, y + step - 12)
-    if phases:
-        from .agenda import STYLES
-        p.line(455, 97, 808, 97)
-        for i, event in enumerate(phases):
-            y = 110 + i * 77
-            p.icon(STYLES[event.kind][1], 456, y + 10, 25, p.accent)
-            fitted(p, 499, y, 309, 23, event.label, "BarB", 12, p.accent)
-            fitted(p, 499, y + 23, 309, 45, event.value(), "Cond", 24, p.ink)
-            if i + 1 < len(phases):
-                p.line(455, y + 65, 808, y + 65)
-        p.link(455, 97, 353, len(phases) * 77, f"#p{calendar_number}")
+    period = next((g for g in top if "période" in g[0].lower()), None)
+    if calendar_number and p.ref.agenda.cover(p, calendar_number, period):
+        notes = [g for g in top if g is not period]
+    else:
+        notes = []
+        step = 310 / max(1, len(top))
+        for i, group in enumerate(top):
+            y = 30 + i * step
+            p.icon(icon_for(group[0]), 456, y + 1, 18, p.accent)
+            fitted(p, 482, y, 326, 32, group[0], "BarB", 10.1, p.accent)
+            fitted(p, 456, y + 24, 352, step - 31, "\n".join(group[1:]), "Cond", 22, p.ink)
+            if i + 1 < len(top):
+                p.line(456, y + step - 12, 808, y + step - 12)
+
     p.line(34, 359, 808, 359)
+    if notes:
+        width = 774 / len(notes)
+        for i, group in enumerate(notes):
+            x = 34 + i * width
+            fitted(p, x, 367, width - 18, 19, group[0], "BarB", 9.5, p.accent)
+            fitted(p, x, 385, width - 18, 40, "\n".join(group[1:]), "BarB", 12.5, p.ink)
+        p.line(34, 431, 808, 431)
+
+    y = 440 if notes else 387
     for i, group in enumerate(practical):
         x, w = (34, 445) if i == 0 else (536, 270)
         if i:
-            p.line(512, 385, 512, 493)
-        fitted(p, x, 387, w, 32, group[0], "BarB", 11.6, p.accent)
-        if len(group) > 1:
-            url_group = any(p.ref.portal in s for s in group)
-            fitted(
-                p,
-                x,
-                420,
-                w,
-                49,
-                "\n".join(group[1:]),
-                "BarB",
-                10.6 if url_group else 14,
-                p.ink,
-            )
-    if phases:
-        p.icon("calendar", 34, 492, 17, p.accent)
-        p.txt(59, 505, f"Calendrier mensuel · Voir page {calendar_number}", "BarB", 11.5, p.accent)
-        p.link(33, 485, 330, 30, f"#p{calendar_number}")
-    elif calendar_number:
-        p.ref.agenda.cover(p, calendar_number)
+            p.line(512, y - 2, 512, y + 51)
+        url_group = any(p.ref.portal in line for line in group)
+        p.icon("laptop" if url_group else "pin", x, y, 18, p.accent)
+        fitted(p, x + 26, y + 2, w - 26, 19, group[0], "BarB", 10.5, p.accent)
+        fitted(p, x, y + 23, w, 46, "\n".join(group[1:]), "BarB", 10.6 if url_group else 14, p.ink)
+    if calendar_number:
+        p.icon("calendar", 34, 504, 15, p.accent)
+        p.txt(57, 517, f"Calendrier mensuel · Voir page {calendar_number}", "BarB", 11.5, p.accent)
+        p.link(33, 502, 330, 23, f"#p{calendar_number}")
     p.c.showPage()
     return True
 
