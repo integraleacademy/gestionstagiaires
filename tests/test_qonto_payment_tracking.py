@@ -60,6 +60,45 @@ class QontoPaymentTrackingTests(unittest.TestCase):
         self.assertEqual(s['qonto_payment_entries'][0]['payment_status'],'partially_paid')
         self.assertEqual(s['qonto_payment_entries'][0]['invoice_number'],'FL-2026-314')
 
+    def test_small_sepa_balance_is_settled_only_in_local_tracking(self):
+        trainee = {"id": "T1", "cpf_amount": 1294, "personal_amount": 356}
+        for gap in (0, 1, 2, 9, 10, 11):
+            with self.subTest(gap_cents=gap):
+                line = {
+                    "traineeId": "T1", "financingType": "PERSONNEL", "amountTTC": 356,
+                    "qontoInvoiceId": "inv", "paymentMode": "sepa_direct_debit",
+                    "directDebitInstallments": [
+                        {"index": i, "amount": amount / 100, "status": "completed"}
+                        for i, amount in enumerate((11866, 11866, 11868 - gap), 1)
+                    ],
+                }
+                summary = gestion_app.calculate_trainee_financial_summary(trainee, [line])
+                expected_due = gap if gap >= 10 else 0
+                expected_status = 'partially_paid' if expected_due else 'paid'
+                self.assertEqual(summary["paid_total_cents"], 35600 - gap)
+                self.assertEqual(summary["remaining_total_cents"], expected_due)
+                self.assertEqual(summary["payment_status"], expected_status)
+                self.assertEqual(summary["payment_percentage"] == 100, gap < 10)
+                for entry in (summary["by_financer"]["PERSONNEL"], summary["qonto_payment_entries"][0]):
+                    self.assertEqual(entry["paid_amount_cents"], 35600 - gap)
+                    self.assertEqual(entry["remaining_amount_cents"], expected_due)
+                    self.assertEqual(entry["payment_status"], expected_status)
+                self.assertEqual(summary["by_financer"]["CPF"]["payment_status"], "externally_managed")
+                gestion_app.normalize_qonto_invoice_storage_fields(line)
+                self.assertEqual(line["qonto_amount_paid_cents"], 35600 - gap)
+                self.assertEqual(line["qonto_remaining_amount_cents"], gap)
+
+    def test_tolerance_is_applied_after_summing_payments(self):
+        trainee = {"id": "T", "personal_amount": 2, "other_amount": 2}
+        lines = [
+            {"traineeId": "T", "financingType": financing, "amountPaid": 1.94}
+            for financing in ("PERSONNEL", "AUTRE")
+        ]
+        summary = gestion_app.calculate_trainee_financial_summary(trainee, lines)
+        self.assertEqual(summary["paid_total_cents"], 388)
+        self.assertEqual(summary["remaining_total_cents"], 12)
+        self.assertEqual(summary["payment_status"], "partially_paid")
+
     def test_qonto_invoice_and_linked_manual_payment_are_not_double_counted(self):
         trainee={"id":"T1","personal_amount":1650}
         lines=[{"traineeId":"T1","financingType":"PERSONNEL","qontoInvoiceId":"inv","qontoTotalAmountCents":165000,"qontoAmountPaidCents":60000,"qontoStatus":"unpaid","amount":1650},{"traineeId":"T1","financingType":"PERSONNEL","manualPaymentInvoiceId":"inv","amountPaid":600}]
@@ -424,7 +463,6 @@ class QontoPaymentTrackingTests(unittest.TestCase):
         self.assertIn("c.resteAFacturer>0.01", html)
         self.assertIn("Géré hors plateforme", html)
         self.assertIn("rawInstallments.some", html)
-        self.assertIn("return Math.max(lineAmount(l)-linePaid(l),0)", html)
 
     def test_webhook_invalid_signature_and_idempotent_valid(self):
         client=gestion_app.app.test_client(); raw=json.dumps({"event":"v1/client-invoices.updated","data":{"id":"inv"}}).encode(); secret="s"

@@ -26569,7 +26569,7 @@ def _session_cpf_payment_report(
             status, label = "unknown", "Paiement à vérifier"
             totals["unverified"] += expected_cents
         else:
-            remaining_cents = max(expected_cents - paid_cents, 0)
+            remaining_cents = _payment_due_cents(expected_cents - paid_cents)
             status, label = (
                 ("paid", "Payé") if remaining_cents == 0
                 else ("partial", "Partiellement payé") if paid_cents > 0
@@ -26713,9 +26713,9 @@ def _session_financial_report(
         personal_paid = int((paid_by_financer.get("PERSONNEL") or {}).get("paid_amount_cents") or 0) / 100
         cpf_paid = int((paid_by_financer.get("CPF") or {}).get("paid_amount_cents") or 0) / 100
         other_paid = int((paid_by_financer.get("AUTRE") or {}).get("paid_amount_cents") or 0) / 100
-        personal_remaining = max(personal - personal_paid, 0)
-        cpf_remaining = max(cpf - cpf_paid, 0)
-        other_remaining = max(other - other_paid, 0)
+        personal_remaining = paid_by_financer['PERSONNEL']['remaining_amount_cents'] / 100
+        cpf_remaining = _payment_due_cents(money_value_to_cents(cpf) - money_value_to_cents(cpf_paid)) / 100
+        other_remaining = paid_by_financer['AUTRE']['remaining_amount_cents'] / 100
         summary_paid_cents = int(financial_summary.get("paid_total_cents") or 0)
         invoices = []
         row_paid_cents = 0
@@ -26796,13 +26796,20 @@ def _session_financial_report(
             row_paid_cents += allocated_cents
             unallocated_by_financer[financer_type] -= allocated_cents
 
+        for invoice in invoices:
+            if not invoice["payment_known"] or invoice["payment_status"] not in {"unpaid", "partial", "partially_paid", "paid"}:
+                continue
+            total_cents = money_value_to_cents(invoice["total"])
+            paid_cents = money_value_to_cents(invoice["paid"])
+            if total_cents > 0 and paid_cents < total_cents and _payment_due_cents(total_cents - paid_cents) == 0:
+                invoice.update(payment_status="paid", remaining=0, payment_percentage=100, next_direct_debit_date=None)
+
         row_has_unknown_payment = any(
             invoice["external"] and not invoice["payment_known"] for invoice in invoices
         )
         if not invoices:
             payment_known = summary_paid_cents > 0
-            funding_cents = int(round((personal + other) * 100))
-            invoices.append({"number": "—", "status": "not_invoiced", "payment_status": financial_summary.get("payment_status") if payment_known else "not_applicable", "paid": summary_paid_cents / 100, "total": personal + other, "financer_type": "AUTRE" if other and not personal else "PERSONNEL", "remaining": max(funding_cents - summary_paid_cents, 0) / 100, "payment_percentage": round(min(max(summary_paid_cents / funding_cents * 100, 0), 100), 1) if funding_cents else 0, "payment_known": payment_known, "external": False, "next_direct_debit_date": None})
+            invoices.append({"number": "—", "status": "not_invoiced", "payment_status": financial_summary.get("payment_status") if payment_known else "not_applicable", "paid": summary_paid_cents / 100, "total": personal + other, "financer_type": "AUTRE" if other and not personal else "PERSONNEL", "remaining": financial_summary["remaining_total_cents"] / 100, "payment_percentage": round(financial_summary["payment_percentage"], 1), "payment_known": payment_known, "external": False, "next_direct_debit_date": None})
 
         # Keep the KPI consistent with the trainee sheet, including payments
         # which cannot sensibly be assigned to one invoice row.
@@ -44065,7 +44072,7 @@ def _qonto_payment_global_status(line: Dict[str, Any]) -> str:
     if statuses and all(s in QONTO_PAID_COLLECTION_STATUSES for s in statuses):
         if (line.get('paymentPlan') or {}).get('debitAmount') is not None:
             total = money_value_to_cents(line.get('amountTTC') or line.get('amount') or 0)
-            if _bank_line_paid_cents(line) < total:
+            if _payment_due_cents(total - _bank_line_paid_cents(line)) > 0:
                 return 'Paiement partiel'
         return 'Payé'
     if review['treated']: return 'Rejet traité'
@@ -45312,6 +45319,17 @@ def _find_billing_line(data: Dict[str, Any], line_id: str) -> Optional[Dict[str,
     return next((l for l in _billing_lines(data) if l.get('id') == line_id), None)
 
 
+def _payment_due_cents(balance_cents: int) -> int:
+    """Amount still to collect in local payment tracking, after the nine-cent tolerance."""
+    return balance_cents if balance_cents >= 10 else 0
+
+
+def _tracked_payment_status(total_cents: int, paid_cents: int) -> str:
+    if total_cents > 0 and _payment_due_cents(total_cents - paid_cents) == 0:
+        return 'paid'
+    return 'partially_paid' if paid_cents > 0 else 'unpaid'
+
+
 def calculate_trainee_financial_summary(
     trainee: Dict[str, Any],
     lines: Optional[List[Dict[str, Any]]] = None,
@@ -45400,8 +45418,10 @@ def calculate_trainee_financial_summary(
                 frontend_invoice = line.get('qonto_invoice') if isinstance(line.get('qonto_invoice'), dict) else serialize_qonto_invoice_for_frontend(line)
                 total_cents = int(frontend_invoice['total_amount_cents'])
                 paid_cents = int(frontend_invoice['paid_amount_cents'])
-                remaining_cents = int(frontend_invoice['remaining_amount_cents'])
+                remaining_cents = _payment_due_cents(int(frontend_invoice['remaining_amount_cents']))
                 status = str(frontend_invoice['payment_status'])
+                if status in {'unpaid', 'partial', 'partially_paid', 'paid'}:
+                    status = _tracked_payment_status(total_cents, paid_cents)
                 bucket = by_financer['CPF']
                 if not bucket.get('qonto_tracked'):
                     # Replace the historical "assumed invoiced" amount with the
@@ -45437,12 +45457,11 @@ def calculate_trainee_financial_summary(
                 paid_cents,
                 str(frontend_invoice.get('invoice_number') or invoice_id),
             )
-            remaining_cents = max(total_cents - paid_cents, 0)
+            remaining_cents = _payment_due_cents(total_cents - paid_cents)
             qonto_status = str(frontend_invoice.get('qonto_status') or '').lower()
-            status = (
-                'paid' if total_cents > 0 and paid_cents >= total_cents
-                else ('partially_paid' if paid_cents > 0 else str(frontend_invoice['payment_status']))
-            )
+            status = _tracked_payment_status(total_cents, paid_cents)
+            if not paid_cents and frontend_invoice['payment_status'] in {'draft', 'canceled', 'cancelled', 'control'}:
+                status = frontend_invoice['payment_status']
             invoiced_total_cents += total_cents
             qonto_paid_total_cents += paid_cents
             by_financer[financer]['invoiced_amount_cents'] += total_cents
@@ -45482,8 +45501,8 @@ def calculate_trainee_financial_summary(
                     'invoice_id': '', 'invoice_number': line.get('qontoInvoiceNumber') or '',
                     'source': 'qonto_bank_transfer', 'total_amount_cents': line_total_cents,
                     'paid_amount_cents': bank_paid_cents,
-                    'remaining_amount_cents': max(line_total_cents - bank_paid_cents, 0),
-                    'payment_status': 'paid' if bank_paid_cents >= line_total_cents else 'partially_paid',
+                    'remaining_amount_cents': _payment_due_cents(line_total_cents - bank_paid_cents),
+                    'payment_status': _tracked_payment_status(line_total_cents, bank_paid_cents),
                     'last_synced_at': line.get('qontoBankTransferSyncedAt') or '',
                     'paid_at': transfers[0].get('paid_at') if transfers else '',
                     'reference': transfers[0].get('reference') if transfers else '',
@@ -45510,8 +45529,8 @@ def calculate_trainee_financial_summary(
                     'source': 'qonto_direct_debit',
                     'total_amount_cents': line_total_cents,
                     'paid_amount_cents': installment_paid_cents,
-                    'remaining_amount_cents': max(line_total_cents - installment_paid_cents, 0),
-                    'payment_status': 'paid' if line_total_cents > 0 and installment_paid_cents >= line_total_cents else 'partially_paid',
+                    'remaining_amount_cents': _payment_due_cents(line_total_cents - installment_paid_cents),
+                    'payment_status': _tracked_payment_status(line_total_cents, installment_paid_cents),
                     'qonto_status': str(line.get('qontoPaymentGlobalStatus') or '').lower(),
                     'last_synced_at': line.get('qontoLastSyncedAt') or line.get('updatedAt') or '',
                 })
@@ -45531,21 +45550,20 @@ def calculate_trainee_financial_summary(
         if item.get('externally_managed'):
             if item.get('qonto_tracked'):
                 payment_target_cents = item['invoiced_amount_cents'] or item['planned_amount_cents']
-                item['remaining_amount_cents'] = max(payment_target_cents - item['paid_amount_cents'], 0)
+                item['remaining_amount_cents'] = _payment_due_cents(payment_target_cents - item['paid_amount_cents'])
                 raw_status = str(item.get('invoice_payment_status') or '').lower()
                 if raw_status in {'draft', 'canceled', 'cancelled', 'control'}:
                     item['payment_status'] = raw_status
                 else:
-                    item['payment_status'] = (
-                        'paid' if payment_target_cents > 0 and item['paid_amount_cents'] >= payment_target_cents
-                        else ('partially_paid' if item['paid_amount_cents'] > 0 else 'unpaid')
-                    )
+                    item['payment_status'] = _tracked_payment_status(payment_target_cents, item['paid_amount_cents'])
             else:
                 item['remaining_amount_cents'] = 0
                 item['payment_status'] = 'externally_managed'
         else:
-            item['remaining_amount_cents'] = max(item['planned_amount_cents'] - item['paid_amount_cents'], 0)
-            item['payment_status'] = 'not_planned' if item['planned_amount_cents'] <= 0 else ('paid' if item['paid_amount_cents'] >= item['planned_amount_cents'] else ('partially_paid' if item['paid_amount_cents'] > 0 else 'unpaid'))
+            planned = item['planned_amount_cents']
+            item['remaining_amount_cents'] = _payment_due_cents(planned - item['paid_amount_cents'])
+            item['payment_status'] = _tracked_payment_status(planned, item['paid_amount_cents']) if planned > 0 else 'not_planned'
+    payment_status = _tracked_payment_status(collectable_total_cents, paid_total_cents)
     pct = lambda value, total: 0 if total <= 0 else float(min((Decimal(value) / Decimal(total) * Decimal('100')), Decimal('100')).quantize(Decimal('0.01')))
     summary = {
         'planned_total_cents': collectable_total_cents,
@@ -45556,14 +45574,14 @@ def calculate_trainee_financial_summary(
         'manual_paid_total_cents': manual_paid_total_cents,
         'cash_paid_total_cents': cash_paid_total_cents,
         'paid_total_cents': paid_total_cents,
-        'remaining_total_cents': max(collectable_total_cents - paid_total_cents, 0),
+        'remaining_total_cents': _payment_due_cents(collectable_total_cents - paid_total_cents),
         'invoicing_percentage': pct(invoiced_total_cents, collectable_total_cents),
-        'payment_percentage': pct(paid_total_cents, collectable_total_cents),
+        'payment_percentage': 100 if payment_status == 'paid' else min(99.99, pct(paid_total_cents, collectable_total_cents)),
         'qonto_payment_entries': qonto_payment_entries,
         'cpf_invoice_entries': cpf_invoice_entries,
         'cpf_qonto_invoiced_total_cents': by_financer['CPF']['invoiced_amount_cents'] if by_financer['CPF'].get('qonto_tracked') else 0,
         'cpf_qonto_paid_total_cents': by_financer['CPF']['paid_amount_cents'] if by_financer['CPF'].get('qonto_tracked') else 0,
-        'payment_status': 'paid' if collectable_total_cents > 0 and paid_total_cents >= collectable_total_cents else ('partially_paid' if paid_total_cents > 0 else 'unpaid'),
+        'payment_status': payment_status,
         'by_financer': by_financer,
         'registration_cancelled': registration_cancelled,
     }
@@ -51059,7 +51077,7 @@ def _existing_mandate_remote_check(data, line, *, collection_history=None):
                        if row['status'] in QONTO_PAID_COLLECTION_STATUSES)
         already_paid = max(paid - returned, retained + transfers, local_paid)
     return_adjustment = max(0, paid - already_paid)
-    if (invoice.get('status') == 'paid' and not (paid == total and return_adjustment)) or already_paid >= total:
+    if (invoice.get('status') == 'paid' and not (paid == total and return_adjustment)) or _payment_due_cents(total - already_paid) == 0:
         raise ValueError('Qonto indique que cette facture est déjà soldée.')
     if local_paid > max(paid, transfers):
         raise ValueError('Le solde local diffère des règlements vérifiés. Synchronisez le suivi financier.')

@@ -16,7 +16,7 @@ function source(name) {
 
 function setup() {
   const ui = {box: {innerHTML: ''}, readOnly: false, feedback: [], modalLoading: false,
-    currentLine: null, calls: 0, opened: 0};
+    currentLine: null, calls: 0, opened: 0, addQontoDebitBtn: null, scheduleQontoDebitBtn: null};
   const context = vm.createContext({...ui,
     esc: value => String(value ?? '').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
     fmtMoney: value => Number(value || 0).toFixed(2),
@@ -35,7 +35,8 @@ function setup() {
     modalMessage: message => context.feedback.push(message),
     billingApi: async () => {context.calls++;},
   });
-  for (const name of ['canonicalInvoiceEntry', 'lineHasExternalInvoice', 'lineHasGeneratedInvoice',
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/payment-balance.js'), 'utf8'), context);
+  for (const name of ['statusFromRatio', 'paymentBadge', 'canonicalInvoiceEntry', 'lineHasExternalInvoice', 'lineHasGeneratedInvoice',
     'lineAmount', 'linePaid', 'lineRemaining', 'linePaymentStatus', 'invoiceStatusLabel',
     'invoiceBadge', 'badge', 'renderInvoiceModalContent', 'openGenerateInvoiceModal',
     'createCurrentInvoice', 'financePaymentRows', 'render']) {
@@ -136,4 +137,19 @@ test('linked invoice shows the third-party payer once and only adds other receip
   rows=ui.financePaymentRows([line],{qontoPaymentEntries:[entry]});
   assert.equal(rows.length,2);
   assert.equal(rows[1].amount,50);
+});
+
+test('the trainee payment badges and balance agree at the cent boundary', () => {
+  const ui = setup();
+  for (const [paid, due, label, status] of [
+    [35598, 0, 'Payé', 'paid'], [35591, 0, 'Payé', 'paid'],
+    [35590, 0.10, 'Paiement partiel', 'partially_paid'], [35601, 0, 'Trop-perçu', 'paid'],
+  ]) {
+    const line = {qonto_invoice:{total_amount_cents:35600, paid_amount_cents:paid}};
+    assert.equal(ui.linePaid(line), paid / 100);
+    assert.equal(ui.lineRemaining(line), due);
+    assert.equal(ui.linePaymentStatus(line), status);
+    assert.equal(ui.paymentBadge(paid / 100, 356, 'Non prévu')[0], label);
+  }
+  assert.equal(ui.paymentBadge(0, 0, 'Non prévu')[0], 'Non prévu');
 });

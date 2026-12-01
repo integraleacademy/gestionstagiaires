@@ -12,6 +12,7 @@ function ui(){
     esc:String,fmtMoney:n=>Number(n).toFixed(2),scheduleDate:String,isCpfQontoLine:line=>line.financingType==='CPF',hasBankSchedule:()=>true,
     linePaid:line=>line.paid || 0,installmentIsRejected:row=>['refunded','rejected','failed','returned','declined'].includes(row.status),
     operationTable:rows=>rows.map(r=>r.date).join(' '),sameDayNotices:()=>'',scheduleTable:(heads,rows)=>heads.join(' ')+rows.join(' ')});
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../static/js/payment-balance.js'), 'utf8'),ctx);
   for(const name of ['canScheduleAdditionalQontoDebit','paymentMethodTotals','nextBankOperations','initialTable','scheduleStats','scheduleBalances','initialScheduleSummary','updatedScheduleSummary','reviewSelection','dossierBalance','scheduleEventDate','scheduleEventsTable','transferEvents','cashScheduleEvents','debitActivity','scheduleAuditEvents','financialScheduleSummary','scheduleReadView']){
     const start=source.indexOf('  function '+name+'(');assert.notEqual(start,-1);
     const end=source.indexOf('\n  function ',start+1);

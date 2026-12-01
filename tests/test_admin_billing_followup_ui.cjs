@@ -36,6 +36,7 @@ function ui(now = '2026-11-08T12:00:00Z') {
     Option: class {constructor(text, value) {this.text = text; this.value = value;}},
     fetch() {throw new Error('These UI tests must never contact an external service.');},
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/payment-balance.js'), 'utf8'), ctx);
   vm.runInContext(script, ctx);
   const run = code => vm.runInContext(code, ctx);
   return {
@@ -249,4 +250,18 @@ test('a stale paid label cannot hide an unpaid balance or the synchronization bu
   assert.match(page.ctx.statusBadge(settled), />Payée</);
   assert.doesNotMatch(page.ctx.paymentProgressCell(settled), /Aucun prélèvement confirmé/);
   assert.equal(page.ctx.normalizedInvoiceStatus({...settled, invoiceStatus: 'draft'}), 'draft');
+});
+
+test('rounding balances leave follow-up below ten cents and preserve the receipts', () => {
+  const page = ui();
+  const almostPaid = invoice('nine', {amount:356, total_amount_cents:35600, paid_amount_cents:35591, remaining_amount_cents:9});
+  const stillDue = invoice('ten', {amount:356, total_amount_cents:35600, paid_amount_cents:35590, remaining_amount_cents:10});
+  page.setLines([almostPaid, stillDue]);
+  page.ctx.applyStatFilter('no_next_debit');
+  assert.deepEqual(page.filteredIds(), ['ten']);
+  assert.equal(page.ctx.normalizedPaymentStatus(almostPaid), 'paid');
+  assert.match(page.ctx.paymentProgressCell(almostPaid), /355,91.*encaissé/);
+  assert.match(page.ctx.paymentProgressCell(almostPaid), /Soldé/);
+  assert.equal(page.ctx.normalizedPaymentStatus(stillDue), 'partially_paid');
+  assert.match(page.ctx.paymentProgressCell(stillDue), /Reste 0,10/);
 });

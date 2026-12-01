@@ -40,7 +40,13 @@ def _write(paragraph, text):
 
 
 def _article(doc, number):
-    found = [p for p in doc.paragraphs if re.match(rf"^Article\s+{number}\s*[-–—]", p.text.strip(), re.I)]
+    found = []
+    for paragraph in doc.paragraphs:
+        title = paragraph.text.strip()
+        if title.startswith("Signature du contrat de formation"):
+            break  # The attached règlement intérieur restarts the article numbering.
+        if re.match(rf"^Article\s+{number}\s*[-–—]", title, re.I):
+            found.append(paragraph)
     if len(found) != 1:
         raise ValueError(f"Modèle alternance : article {number} introuvable ou ambigu.")
     return found[0]
