@@ -67,6 +67,62 @@ def test_formation_session_search_and_pagination_preserve_scope(site):
     assert not set(table_ids(page.text)) & set(table_ids(second.text))
 
 
+def test_holder_cancellations_can_be_reviewed_and_reopened_after_a_sync(site):
+    key = edof_directory.record_key(site.owner)
+    snap = site.vault.get(key)
+    base = snap["rows"]["100000"]
+    cases = {
+        "710001": ("canceledByAttendee", "2026-12-02"),
+        "710002": ("canceledByAttendeeNotRealized", "2026-12-01"),
+        "710003": ("Annulation titulaire", ""),
+        "710004": ("canceledByOrganism", "2026-12-02"),
+        "710005": ("canceledByCDC", "2026-12-02"),
+        "710006": ("Annulé", "2026-12-02"),
+        "710007": ("refusedByAttendee", "2026-12-02"),
+        "710008": ("abandonnedByAttendeeAtStepValidated", "2026-12-02"),
+    }
+    rows = {folder: {**base, "folder_id": folder, "state": state, "state_at": day}
+            for folder, (state, day) in cases.items()}
+    # A finance state can coexist with the official cancellation of a dossier.
+    rows["710002"]["billing_state"] = "billed"
+    site.vault.put(key, {**snap, "rows": rows})
+    root = "/admin/edof-test"
+    requests = site.client.get(root + "?section=state&group=requests&tab=request").text
+    link = re.search(r'href="([^"]+)"[^>]*>\s*<strong>3</strong><span>Annulations à traiter</span>', requests)
+    pending = unescape(link[1])
+    page = site.client.get(pending).text
+    assert table_ids(page) == ["710001", "710002", "710003"]
+    assert "02/12/2026" in page and "Date non communiquée" in page
+    seen = unescape(re.search(r'href="([^"]+)">Voir les annulations vues', page)[1])
+    action = root + "/dossiers/710001/cancellation-review"
+    for _ in range(2):
+        response = site.client.post(action, data={"csrf": site.csrf, "seen": "1"}, headers={"Accept": "application/json"})
+        assert response.json["seen"] is True
+    site.vault.put(key, {"checked": snap["checked"] + 600, "rows": rows})
+    assert table_ids(site.client.get(pending).text) == ["710002", "710003"]
+    reviewed = site.client.get(seen).text
+    assert table_ids(reviewed) == ["710001"] and re.search(r'name="seen"[^>]*checked', reviewed)
+    assert site.vault.get(key)["rows"]["710001"] == rows["710001"]
+    assert site.client.post(action, data={"csrf": site.csrf}).status_code == 303
+    assert table_ids(site.client.get(pending).text) == ["710001", "710002", "710003"]
+    assert not table_ids(site.client.get(seen).text)
+
+
+def test_cancellation_review_requires_current_holder_cancellation_and_write_access(site):
+    root = "/admin/edof-test/dossiers/"
+    data = {"csrf": site.csrf, "seen": "1"}
+    assert site.client.post(root + "100000/cancellation-review", data=data).status_code == 409
+    assert site.client.post(root + "911111/cancellation-review", data=data).status_code == 404
+    url = root + "100003/cancellation-review"
+    assert site.client.post(url, data={"seen": "1"}).status_code == 403
+    assert site.client.post(url, data={**data, "seen": "invalid"}).status_code == 400
+    with site.client.session_transaction() as admin:
+        admin["admin_role"] = "viewer"
+    assert site.client.post(url, data=data).status_code == 403
+    page = site.client.get("/admin/edof-test?group=all&tab=cancellations_pending").text
+    assert table_ids(page) == ["100003"] and "Annulation à traiter" in page and 'name="seen"' not in page
+
+
 def test_operation_states_use_receipts_without_repeating_dossier_statuses():
     now = dt.datetime(2026, 11, 4, 10, tzinfo=dashboard.PARIS)
     base = {"first_name": "Anne", "last_name": "Exemple", "title": "APS", "state": "accepted",

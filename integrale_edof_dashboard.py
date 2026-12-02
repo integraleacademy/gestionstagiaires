@@ -55,8 +55,7 @@ STATE_KEYS = {
     "invoiced": {"billed", "invoiced", "paid", "facture", "facturee", "paye"},
     "request": {"notprocessed", "tobeprocessed", "received", "a traiter", "demande recue", "demande d inscription", "non traite", "dossier non traite", "not processed", "to be processed"},
     "waiting": {"validated", "waiting", "waitingacceptation", "en attente", "proposition de commande envoyee"},
-    "canceled": {"canceled", "cancelled", "cancelledbyattendee", "canceledbyattendee", "canceledbyorganism",
-                 "annule", "annulee", "annulation", "canceledbyattendeenotrealized", "non realisee annulation titulaire", "annule par le titulaire", "annule par l organisme"},
+    "canceled": directory.CANCELED_STATES,
     "out": {"outtraining", "outoftraining", "sortie declaree"},
     "refused": {"refused", "refusedbyattendee", "refusedbyorganism", "rejected", "refuse", "refusee"},
 }
@@ -79,7 +78,6 @@ STATE_KEYS.update({
 })
 STATE_KEYS["waiting"].update({"waitingforattendeevalidation", "en attente de validation du titulaire"})
 STATE_KEYS["out"].add("terminated")
-STATE_KEYS["canceled"].update({"canceledbycdc", "abandonnedbyattendeeatstepvalidated"})
 STATE_KEYS["refused"].update({"rejectedwithouttitulairesuite", "rejectedwithoutcdcsuite", "rejectedwithoutofsuite"})
 STATES = {raw: key for key, aliases in STATE_KEYS.items() for raw in aliases}
 SIMULATION = {"planned": "Échéance à venir", "ready": "Déclaration préparée",
@@ -105,7 +103,7 @@ def category(row):
             return "ft"
         if row.get("ft_refused"):
             return "ft_refused"
-    if raw.startswith(("annule par ", "annulee par ", "annulation par ")):
+    if directory.canceled_state(raw):
         return "canceled"
     return STATES.get(raw, "unknown")
 
@@ -200,6 +198,10 @@ def dashboard_rows(snapshot, data, operations, now):
         evaluation = simulate(kind, date, block, flags.get("draft"), now)
         due = evaluation in {"unconfirmed","ready"}
         tags = {kind, "all"}
+        holder_cancellation = directory.holder_cancellation(record)
+        cancellation_review = flags.get("cancellation_review")
+        if holder_cancellation:
+            tags.add("cancellations_seen" if cancellation_review else "cancellations_pending")
         if kind == "entry":
             tags.add("training")
         if kind in {"declared", "billable"}:
@@ -226,10 +228,12 @@ def dashboard_rows(snapshot, data, operations, now):
         if kind == "accepted" and (not link or link_issue) and not flags.get("registration_ignored"):
             tags.add("to_register")
         counts.update(tags)
-        rows.append({**record, "kind": kind, "label": LABELS[kind] if kind != "unknown" else record.get("state") or LABELS[kind],
+        label = LABELS[kind] if kind != "unknown" else record.get("state") or LABELS[kind]
+        rows.append({**record, "kind": kind, "label": "Annulation titulaire" if holder_cancellation and kind == "canceled" else label,
                      "scheduled": scheduled_time(kind, date), "action": action, "due": due, "evaluation": evaluation, "block": block, "tags": tags, "link": link, "link_issue": link_issue,
                      "comment": flags.get("comment", ""), "comment_version": flags.get("comment_version", 0),
                      "refusal_seen": refusal_seen, "refusal_marker": refusal_marker(record) if kind == "ft_refused" else "",
+                     "holder_cancellation": holder_cancellation, "cancellation_review": cancellation_review,
                      "registration_ignored": bool(flags.get("registration_ignored")),
                      "associable": associable(record), "association_ignored": bool(flags.get("association_ignored")), "handled": bool(flags.get("handled")), "archived": bool(flags.get("archived")),
                      "draft": flags.get("draft"), "official_url": DETAIL_PREFIX + folder})
@@ -266,6 +270,8 @@ def operations_db(store):
                   (folder TEXT PRIMARY KEY, ignored INTEGER NOT NULL DEFAULT 0, updated TEXT, actor TEXT)""")
     db.execute("""CREATE TABLE IF NOT EXISTS dossier_registration_preferences
                   (folder TEXT PRIMARY KEY, ignored INTEGER NOT NULL DEFAULT 0, updated TEXT, actor TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS dossier_seen_cancellations
+                  (folder TEXT PRIMARY KEY, seen_at TEXT NOT NULL, actor TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS dossier_annotations (
         folder TEXT PRIMARY KEY, comment TEXT NOT NULL DEFAULT '', comment_version INTEGER NOT NULL DEFAULT 0,
         seen_refusal TEXT NOT NULL DEFAULT '')""")
@@ -295,6 +301,8 @@ def local_operations(store):
             result.setdefault(row["folder"], {})["association_ignored"] = bool(row["ignored"])
         for row in db.execute("SELECT folder,ignored FROM dossier_registration_preferences"):
             result.setdefault(row["folder"], {})["registration_ignored"] = bool(row["ignored"])
+        for row in db.execute("SELECT folder,seen_at,actor FROM dossier_seen_cancellations"):
+            result.setdefault(row["folder"], {})["cancellation_review"] = dict(row)
         for row in db.execute("SELECT folder,comment,comment_version,seen_refusal FROM dossier_annotations"):
             result.setdefault(row["folder"], {}).update(dict(row))
         return result
@@ -756,6 +764,7 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
         if section not in SECTIONS:
             abort(404)
         billing_automation = section == "automations" and tab == "billable"
+        cancellation_list = section == "state" and tab in views.CANCELLATION_TABS
         snap = snapshot(owner)
         if snap:
             store.use_directory(owner)
@@ -772,6 +781,7 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
         for item in rows:
             item["cpf_mail"] = mail_statuses.get(item["folder_id"])
         to_register_count = counts["to_register"]
+        cancellations_pending_count = counts["cancellations_pending"]
         unlinked_count = counts["unlinked"]
         ignored_count = counts["association_ignored"]
         all_rows = rows
@@ -905,6 +915,12 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
                         and row["kind"] == "accepted" and not row["dispatch_status"]
                         and row["evaluation"] == "ready" and row["catchup_outcome"] not in {"blocked", "review"}):
                     row["entry_choice"] = entry_choice(row)
+        elif cancellation_list:
+            for row in rows:
+                date = dossier_dates.first(row, "state_at", "request_date")
+                row["cancellation_date"] = dossier_dates.display(date)
+                row["cancellation_order"] = dossier_dates.instant(date)
+            rows.sort(key=lambda r: (r["cancellation_order"], r["folder_id"]), reverse=True)
         elif section == "state":
             dossier_dates.newest_first(rows)
         pages = max(1, math.ceil(len(rows) / 25))
@@ -935,9 +951,20 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
                     detail["pilot_proof"] = proof["entry_training"]
             except (ValueError, ProviderUnavailable) as exc:
                 detail["pilot_error"] = str(exc)
+        stamps = snap or {}
+        full_stamp = stamps.get("checked") or 0
+        cancellation_stamp = max(stamps.get("cancellations_checked") or 0, full_stamp)
+        checked_stamp = full_stamp or (stamps.get("receipt_checked") if tab != "request" else None)
+        if cancellation_list:
+            checked_stamp = cancellation_stamp
+        elif tab == "request":
+            checked_stamp = stamps.get("pending_checked") or full_stamp
+        elif tab in {"accepted", "to_register"}:
+            checked_stamp = stamps.get("accepted_checked") or checked_stamp
         return render_template("integrale_edof.html", proposal_fields=proposal_form, proposal_status=proposals.LABELS, title="Intégrale EDOF · Pilotage CPF",
             selection=selected, production=production, bridge_error=bridge_error, aligned=aligned, providers=PROVIDERS, sections=SECTIONS, section=section, tabs=tabs, tab=tab,
             to_register_count=to_register_count, unlinked_count=unlinked_count, ignored_count=ignored_count, has_snapshot=bool(snap), groups=views.GROUPS, group=group, group_counts=groups_count, course=course, courses=courses,
+            cancellations_pending_count=cancellations_pending_count, cancellation_list=cancellation_list, cancellation_stamp=cancellation_stamp,
             period=period, periods=periods, operation_tabs=views.AUTOMATION_TABS, billing_automation=billing_automation,
             invoice_records={r["folder"]:r for r in invoicing.records(store.directory, owner)},
             dispatch_labels=declarations.LABELS, dispatch_reasons=MESSAGES, motifs=declarations.MOTIFS,
@@ -945,7 +972,7 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
             match_counts=Counter(m["status"] for m in matches.values()), total=len(rows), counts=counts,
             rows=rows[(page-1)*25:page*25], page=page, pages=pages, query=request.args.get("q", "")[:140], simulation=simulation, testing=testing, simulation_labels=SIMULATION,
             catchup=catchup, history=history, history_alerts=history_alerts,
-            detail=detail, labels=LABELS, checked=(directory.stamp({"checked":snap["pending_checked"]}) if snap and snap.get("pending_checked") and tab=="request" else directory.stamp({"checked":snap["accepted_checked"]}) if snap and snap.get("accepted_checked") and tab in {"accepted", "to_register"} else directory.stamp(snap) if snap and snap.get("checked") else directory.stamp({"checked":snap["receipt_checked"]}) if snap and snap.get("receipt_checked") and tab!="request" else None), today=today,
+            detail=detail, labels=LABELS, checked=directory.stamp({"checked": checked_stamp}) if checked_stamp else None, today=today,
             live=store.live_connection(owner, gmail["saved_session"], snapshot=snap), nonce=g.edof_nonce, jobs=store.latest(owner), efp=store.connection_status(owner, gmail["saved_session"]), gmail=gmail,
             scope=(snap or {}).get("scope", "open"), directory_enabled=store.directory_enabled(owner), snapshot_count=len((snap or {}).get("rows", {})),
             held=held, block_reasons=BLOCK_REASONS, action_labels=ACTION_LABELS,
@@ -1087,6 +1114,34 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
                 return jsonify(message="Un autre commentaire a été enregistré. Copiez votre texte puis actualisez."), 409
             db.execute("UPDATE dossier_annotations SET comment=?,comment_version=comment_version+1 WHERE folder=?", (comment, folder))
             return jsonify(version=version+1)
+
+    @bp.post("/dossiers/<folder>/cancellation-review")
+    @admin_required
+    def cancellation_review(folder):
+        owner = results_owner()
+        if session.get("admin_role") == "viewer":
+            abort(403)
+        check_csrf()
+        try:
+            row = folder_record(owner, folder)
+        except ValueError:
+            abort(404)
+        if not directory.holder_cancellation(row):
+            return jsonify(message="Ce dossier ne porte plus le statut « Annulation titulaire ». Actualisez la liste."), 409
+        if request.form.get("seen") not in {None, "1"}:
+            abort(400)
+        seen = request.form.get("seen") == "1"
+        with closing(operations_db(selection)) as db, db:
+            if seen:
+                db.execute("INSERT OR IGNORE INTO dossier_seen_cancellations(folder,seen_at,actor) VALUES (?,?,?)",
+                           (folder, dt.datetime.now(PARIS).isoformat(), session.get("admin_username") or ""))
+            else:
+                db.execute("DELETE FROM dossier_seen_cancellations WHERE folder=?", (folder,))
+        message = "Annulation marquée comme vue." if seen else "Annulation remise dans la liste à traiter."
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify(ok=True, seen=seen, message=message)
+        flash(message, "success")
+        return back(group="all", tab="cancellations_pending" if seen else "cancellations_seen")
 
     @bp.post("/dossiers/<folder>/association-preference")
     @native_action

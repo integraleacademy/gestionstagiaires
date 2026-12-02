@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block extra_head %}
-  {% if section in ["state", "requests"] and tab == "request" and not detail and not query and page == 1 %}
+  {% if section in ["state", "requests"] and tab in ["request", "cancellations_pending"] and not detail and not query and page == 1 %}
     <noscript><meta http-equiv="refresh" content="45"></noscript>
   {% endif %}
   {% if detail and detail.proposal_job and detail.proposal_job.status in ['queued','saving','validating','checking'] %}<noscript><meta http-equiv="refresh" content="10"></noscript>{% endif %}
@@ -19,6 +19,19 @@
   {% if session.get('admin_role') != 'viewer' %}
     <label class="edof-note"><textarea rows="1" maxlength="3000" placeholder="Ajouter un commentaire…" aria-label="Commentaire sur le dossier {{ r.folder_id }}" data-edof-comment data-version="{{ r.comment_version }}" data-url="{{ url_for('integrale_edof.annotate', folder=r.folder_id) }}" data-csrf="{{ csrf }}">{{ r.comment }}</textarea><small role="status"></small></label>
   {% elif r.comment %}<small class="edof-note-text">{{ r.comment }}</small>{% endif %}
+{% endmacro %}
+{% macro cancellation_review(r) %}
+  {% if r.holder_cancellation %}
+    {% if session.get('admin_role') == 'viewer' %}
+      {% if not r.cancellation_review %}<span>Annulation à traiter</span>{% endif %}
+    {% else %}
+      <form method="post" action="{{ url_for('integrale_edof.cancellation_review', folder=r.folder_id) }}" class="edof-association-preference" data-cancellation-review>
+        {{ token() }}<label><input type="checkbox" name="seen" value="1" aria-label="Vu pour le dossier {{ r.folder_id }}" {% if r.cancellation_review %}checked{% endif %}> Vu</label>
+        <button type="submit" class="btn btn-outline" data-preference-submit>Enregistrer</button><small role="status" data-preference-status></small>
+      </form>
+    {% endif %}
+    {% if r.cancellation_review %}<small>Vu le {{ date_fr(r.cancellation_review.seen_at) }}{% if r.cancellation_review.actor %} par {{ r.cancellation_review.actor }}{% endif %}</small>{% endif %}
+  {% endif %}
 {% endmacro %}
 {% macro activity_label(idle, running) %}
   <span class="edof-idle">{{ idle }}</span><span class="edof-running"><i class="edof-spinner" aria-hidden="true"></i>{{ running }}</span>
@@ -48,7 +61,7 @@
     {% for type, msg in flashes %}<p role="status" class="wedof-flash is-{{ type }}">{{ msg }}</p>{% endfor %}
   </div>{% endif %}
   <header class="{{ 'edof-file-toolbar' if detail else 'wedof-hero' }}" id="edof-live" data-detail="{{ '1' if detail else '0' }}" data-status-url="{{ url_for('integrale_edof.connection_badge', catchup=(1 if declaration_list and not detail else none)) }}" data-stamp="{{ live.stamp }}"
-          data-list="{{ '1' if section in ['state','requests'] and tab == 'request' and not detail and not query and page == 1 else '0' }}">
+          data-list="{{ '1' if section in ['state','requests'] and tab in ['request','cancellations_pending'] and not detail and not query and page == 1 else '0' }}">
     <div class="wedof-hero-copy">
       {% if detail %}<a class="edof-back" href="{{ link(section,tab,page) }}">← {{ 'Retour aux dossiers à facturer' if billing_automation else 'Retour aux dossiers' }}</a>{% else %}
       <span class="wedof-eyebrow">CPF · INTÉGRALE EDOF</span>
@@ -164,9 +177,11 @@
     <p>{{ 'Suivez les déclarations d’entrée et de sortie ainsi que les dossiers à facturer.' if section == 'automations' else 'Chaque dossier est classé selon son étape actuelle. Choisissez une rubrique puis un statut.' }}</p>
   </div></div>
   {% if section == 'state' %}
-  <nav class="wedof-counters" aria-label="Associations CPF">
+  <nav class="wedof-counters" aria-label="Dossiers CPF à suivre">
     <a class="wedof-counter {{ 'is-active' if tab == 'unlinked' else '' }}" data-wedof-counter="to_associate" href="{{ url_for('integrale_edof.index', section='state', group='all', tab='unlinked') }}">
       <strong>{{ unlinked_count if has_snapshot else '—' }}</strong><span>À associer</span></a>
+    <a class="wedof-counter {{ 'is-active' if tab == 'cancellations_pending' else '' }}" data-wedof-counter="anomaly" href="{{ url_for('integrale_edof.index', section='state', group='all', tab='cancellations_pending') }}" {% if tab == 'cancellations_pending' %}aria-current="page"{% endif %}>
+      <strong>{{ cancellations_pending_count if cancellation_stamp or cancellations_pending_count else '—' }}</strong><span>Annulations à traiter</span></a>
   </nav>
   <a class="btn btn-blue" href="{{ url_for('integrale_edof.index', section='state', group='training', tab='to_register') }}">Acceptés à inscrire ({{ to_register_count }})</a>
   <a class="btn btn-outline" href="{{ url_for('integrale_edof.index',section='state',group='all',tab='association_ignored') }}">Dossiers masqués ({{ ignored_count }})</a>
@@ -179,7 +194,7 @@
   </nav>
   {% endif %}
   {% set colors = {'today':'training', 'overdue':'anomaly', 'attention':'planned', 'blocked':'anomaly', 'running':'training', 'planned':'accepted', 'history':'service', 'due':'planned', 'entry':'training', 'out':'training', 'declared':'service', 'billable':'invoiced', 'paid':'service', 'unlinked':'to_associate', 'request':'planned', 'waiting':'accepted', 'ft':'invoiced', 'ft_refused':'anomaly', 'refused':'anomaly', 'canceled':'anomaly'} %}
-  <nav class="wedof-counters state-tabs {{ 'edof-operation-counters' if section=='automations' else '' }}" aria-label="{{ 'Filtres des actions' if section=='automations' else 'Filtres des dossiers' }}">{% for key,label in tabs.items() if key not in ["unlinked", "association_ignored"] %}
+  <nav class="wedof-counters state-tabs {{ 'edof-operation-counters' if section=='automations' else '' }}" aria-label="{{ 'Filtres des actions' if section=='automations' else 'Filtres des dossiers' }}">{% for key,label in tabs.items() if key not in ["unlinked", "association_ignored", "cancellations_pending", "cancellations_seen"] %}
     <a class="wedof-counter {{ 'is-active' if tab == key else '' }}" data-wedof-counter="{{ colors.get(key,key) }}" href="{{ link(section, key) }}" {% if tab == key %}aria-current="page"{% endif %}>
       <strong>{{ (counts[key] or 0) if checked else '—' }}</strong><span>{{ label }}</span>
     </a>{% endfor %}
@@ -191,7 +206,13 @@
     <span class="wedof-section-label">{{ 'Suivi des opérations' if section=='automations' else groups[group] }}</span>
     <h2>{{ 'Échéances prévues' if tab == 'due' else tabs.get(tab, 'Dossiers CPF') }}</h2>
     {% if tab in ['to_register', 'accepted'] and checked %}<p>Dernière lecture des dossiers acceptés le {{ checked }}.</p>{% endif %}
-    {% if billing_automation %}<p>Le service fait de ces dossiers a été validé. Vous pouvez suivre ici la préparation de la facture dans Qonto et sa transmission à EDOF.</p>
+    {% if cancellation_list %}
+      {% if tab == 'cancellations_pending' %}<p>Cochez « Vu » lorsque vous avez pris connaissance de l’annulation du titulaire.</p>
+      <a href="{{ link(section, 'cancellations_seen') }}">Voir les annulations vues</a>
+      {% else %}<p>Décochez « Vu » pour remettre une annulation dans la liste à traiter.</p>
+      <a href="{{ link(section, 'cancellations_pending') }}">Retour aux annulations à traiter</a>{% endif %}
+      {% if checked %}<small>Dernière vérification des annulations le {{ checked }}.</small>{% endif %}
+    {% elif billing_automation %}<p>Le service fait de ces dossiers a été validé. Vous pouvez suivre ici la préparation de la facture dans Qonto et sa transmission à EDOF.</p>
     {% elif declaration_list %}<p>{{ 'Actions prévues ce jour, à l’heure de Paris, dont la réception reste à confirmer par EDOF.' if tab=='today' else 'Chaque ligne correspond à une action. Les échéances sont affichées à l’heure de Paris.' }}</p>
     {% else %}<p>Du dossier le plus récent au plus ancien, selon la date de la demande ou, à défaut, de création. Les dossiers sans ces dates figurent en dernier, par date de statut.</p>{% endif %}
   </div>{% if checked %}<span class="wedof-result-summary">{{ total }} {{ 'action' if declaration_list else 'dossier' }}{{ 's' if total != 1 }}</span>{% endif %}</div>
@@ -221,15 +242,16 @@
   {% if billing_automation %}{% include "_edof_billable.html" %}{% elif declaration_list %}{% include "_edof_operations.html" %}{% else %}
   <div class="wedof-table-wrap wedof-preview-table-wrap" role="region" aria-label="Dossiers EDOF filtrés" tabindex="0">
     <table class="wedof-table">
-      <thead><tr><th>Dossier</th><th>Candidat EDOF</th><th>Passage dans le statut</th><th>Période</th><th>RDV téléphonique</th>{% if testing %}<th>Simulation</th>{% endif %}<th>Rattachement local</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Dossier</th><th>Candidat EDOF</th><th>{{ 'Date d’annulation' if cancellation_list else 'Passage dans le statut' }}</th><th>Période</th>{% if not cancellation_list %}<th>RDV téléphonique</th>{% endif %}{% if testing %}<th>Simulation</th>{% endif %}<th>Rattachement local</th><th>Actions</th></tr></thead>
       <tbody>{% for r in rows %}
       {% set href = url_for('integrale_edof.index', section=section, tab=tab, folder=r.folder_id, page=page, q=query, group=group, course=course, period=period, prepare=(1 if r.kind=='request' else none), simulation=(1 if testing else none), matching=(1 if previewing else none), _anchor='dossier') %}
       <tr data-edof-folder="{{ r.folder_id }}">
-        <td data-label="Dossier"><div class="wedof-folder-ref"><strong><a href="{{ href }}">{{ r.folder_id }}</a></strong><small>{{ ("Créé le " if r.creation_only else "Demande du ") ~ r.filed_label if r.filed_label else "Date de demande inconnue" }}</small><span class="wedof-state-label">{{ r.label }}</span>{% if invoice_records.get(r.folder_id) %}<small>{{ invoice_records[r.folder_id].label }}{% if invoice_records[r.folder_id].invoice_number %} · {{ invoice_records[r.folder_id].invoice_number }}{% endif %}</small>{% endif %}</div></td>
+        <td data-label="Dossier"><div class="wedof-folder-ref"><strong><a href="{{ href }}">{{ r.folder_id }}</a></strong><small>{{ ("Créé le " if r.creation_only else "Demande du ") ~ r.filed_label if r.filed_label else "Date de demande inconnue" }}</small><span class="wedof-state-label">{{ r.label }}</span>{% if invoice_records.get(r.folder_id) %}<small>{{ invoice_records[r.folder_id].label }}{% if invoice_records[r.folder_id].invoice_number %} · {{ invoice_records[r.folder_id].invoice_number }}{% endif %}</small>{% endif %}</div>{% if cancellation_list %}{{ cancellation_review(r) }}{% endif %}</td>
         <td data-label="Candidat EDOF"><div class="wedof-person-cell"><strong>{{ r.first_name }} {{ r.last_name }}</strong>{{ comment_editor(r) }}<span>{{ r.title or 'Formation non renseignée' }}</span></div></td>
-        <td data-label="Passage dans le statut">{% if r.stage_exact_label %}{{ r.stage_exact_label }}{% else %}<strong>{{ r.stage_unknown_label }}</strong>{% if r.stage_label %}<div><small>Statut observé le {{ r.stage_label }}</small></div>{% endif %}<small>Cette date n’a pas encore été récupérée depuis EDOF.</small>{% endif %}{% if r.funding_refusal_reason %}<div><small>Motif : {{ refusal_reason(r.funding_refusal_reason) }}</small></div>{% endif %}</td>
+        {% if cancellation_list %}<td data-label="Date d’annulation">{{ r.cancellation_date or 'Date non communiquée' }}</td>
+        {% else %}<td data-label="Passage dans le statut">{% if r.stage_exact_label %}{{ r.stage_exact_label }}{% else %}<strong>{{ r.stage_unknown_label }}</strong>{% if r.stage_label %}<div><small>Statut observé le {{ r.stage_label }}</small></div>{% endif %}<small>Cette date n’a pas encore été récupérée depuis EDOF.</small>{% endif %}{% if r.funding_refusal_reason %}<div><small>Motif : {{ refusal_reason(r.funding_refusal_reason) }}</small></div>{% endif %}</td>{% endif %}
         <td data-label="Période"><div class="wedof-date-range"><span>Du {{ date_fr(r.session_start_date) }}</span><span>au {{ date_fr(r.session_end_date) }}</span>{% if r.entry_confirmed_on %}<small>Entrée confirmée le {{ date_fr(r.entry_confirmed_on) }}</small>{% endif %}</div></td>
-        <td data-label="RDV téléphonique" class="edof-crm-rdv-cell"><div class="edof-crm-rdv" data-edof-crm-rdv="{{ r.folder_id }}"><span class="edof-crm-rdv-loading">Vérification CRM…</span></div></td>
+        {% if not cancellation_list %}<td data-label="RDV téléphonique" class="edof-crm-rdv-cell"><div class="edof-crm-rdv" data-edof-crm-rdv="{{ r.folder_id }}"><span class="edof-crm-rdv-loading">Vérification CRM…</span></div></td>{% endif %}
         {% if testing %}<td data-label="Simulation">{{ simulation_labels.get(r.evaluation, 'Aucune action prévue') }}</td>{% endif %}
         <td data-label="Rattachement local"><div class="wedof-link-cell">
           <span class="wedof-badge {{ 'is-success' if r.link and not r.link_issue else 'is-neutral' }}">{{ 'Rattachement à vérifier' if r.link_issue else 'Associé' if r.link else 'Non associé' }}</span>
@@ -237,6 +259,7 @@
           {% if previewing %}<small>{{ 'Correspondance fiable' if matches[r.folder_id].status == 'exact_match' else 'À vérifier' }}</small>{% if matches[r.folder_id].status == 'exact_match' %}<small>{{ matches[r.folder_id].session }} · {{ matches[r.folder_id].trainee }}</small>{% endif %}{% endif %}
         </div></td>
         <td data-label="Actions"><div class="edof-row-actions">{% if batch_entries and r.entry_choice %}<label class="edof-entry-choice"><input form="edof-effective-entries" type="checkbox" name="entry" value="{{ r.entry_choice }}"> Entrée le {{ date_fr(r.session_start_date) }}</label>{% endif %}<a class="btn btn-outline" href="{{ href }}">Ouvrir le dossier</a>
+          {% if not cancellation_list %}{{ cancellation_review(r) }}{% endif %}
           {% if r.kind == 'request' %}
             {% if session.get('admin_role') != 'viewer' %}
               <button type="button" class="btn btn-blue edof-cpf-preview-trigger"
@@ -277,7 +300,7 @@
 <button class="btn" name="change" value="{{ 'reopen' if r.handled else 'handled' }}">{{ 'Rouvrir' if r.handled else 'Marquer traitée' }}</button><button class="btn btn-outline" name="change" value="archived">Archiver</button></form>{% endif %}{% endif %}</div></td></tr>{% endfor %}</tbody></table></div>
 {% endif %}
 <nav class="edof-pagination" aria-label="Pagination">{% if page > 1 %}<a href="{{ link(section,tab,page-1) }}">← Précédent</a>{% endif %}<span>Page {{ page }} sur {{ pages }}</span>{% if page < pages %}<a href="{{ link(section,tab,page+1) }}">Suivant →</a>{% endif %}</nav>
-{% elif checked %}<p class="edof-empty">{{ 'Aucun dossier à facturer dans cette sélection.' if billing_automation else 'Aucune action dans cette sélection.' if declaration_list else 'Aucun dossier dans cette sélection.' }}</p>{% endif %}</section>
+{% elif checked %}<p class="edof-empty">{{ 'Aucune annulation de titulaire à traiter dans cette sélection.' if tab == 'cancellations_pending' else 'Aucune annulation marquée comme vue dans cette sélection.' if tab == 'cancellations_seen' else 'Aucun dossier à facturer dans cette sélection.' if billing_automation else 'Aucune action dans cette sélection.' if declaration_list else 'Aucun dossier dans cette sélection.' }}</p>{% endif %}</section>
 {% endif %}
 {% endif %}
 {% if detail %}{% set f=detail.record %}
@@ -306,7 +329,7 @@
   {% if detail.request or detail.proposal_job or detail.followable %}{% include "_edof_proposal.html" %}{% endif %}
   <aside class="wedof-panel edof-detail edof-case-side"><h2>Suivi du dossier</h2><div class="edof-panel-body">
     <div class="edof-summary">
-      <div><span>État EDOF</span><strong>{{ detail.display.label }}</strong></div>
+      <div><span>État EDOF</span><strong>{{ detail.display.label }}</strong>{{ cancellation_review(detail.display) }}</div>
       <div><span>{{ "Création du dossier" if detail.display.creation_only else "Date de la demande" }}</span><strong>{{ detail.display.filed_label or 'Inconnue' }}</strong></div>
       <div><span>Passage dans le statut</span><strong>{{ detail.display.stage_exact_label or detail.display.stage_unknown_label }}</strong>{% if detail.display.stage_observed and detail.display.stage_label %}<small>Statut observé le {{ detail.display.stage_label }}. Cette date n’a pas encore été récupérée depuis EDOF.</small>{% endif %}</div>
       {% if detail.display.funding_request_at %}<div><span>Demande France Travail</span><strong>{{ date_fr(detail.display.funding_request_at[:10]) }}</strong></div>{% endif %}
@@ -400,7 +423,7 @@
   <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/edof-annotations.js') }}" defer></script>
   <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/edof-crm-rdv.js',v='20261121') }}" defer></script>
   <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/edof-cpf-mail.js',v='20261121') }}" defer></script>
-  <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/edof-association-preferences.js') }}" defer></script>
+  <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/edof-association-preferences.js',v='20261202') }}" defer></script>
   <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/wedof-loading.js') }}" defer></script>
   <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/wedof-manual-links.js',v='20261124-maintien') }}" defer></script>
   {% include '_edof_feedback.html' %}

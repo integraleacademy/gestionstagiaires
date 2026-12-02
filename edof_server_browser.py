@@ -1536,8 +1536,8 @@ def _run_browser(spec, *, live=None, traffic=None):
                 except (ValueError, TypeError, OSError, sqlite3.Error, BrowserError):
                     pass  # A follow-up failure must not invalidate a verified directory.
                 if on_production_service() and not spec.get("full_sync"):
-                    from edof_funding_watch import refresh as refresh_funding, refresh_accepted
-                    for refresh_list in (refresh_accepted, refresh_funding):
+                    from edof_funding_watch import refresh as refresh_funding, refresh_accepted, refresh_cancellations
+                    for refresh_list in (refresh_accepted, refresh_funding, refresh_cancellations):
                         try:
                             refresh_list(context, witness, vault, spec["owner"], checkpoint)
                         except (ValueError, TypeError, OSError, BrowserError):

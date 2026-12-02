@@ -65,6 +65,23 @@ def canonical_dates(row):
 REQUEST_STATES = {"notprocessed", "not processed", "a traiter", "non traite", "received", "tobeprocessed",
                   "to be processed", "demande recue", "demande d inscription", "dossier non traite"}
 ACCEPTED_STATES = {"accepted", "accepte", "dossier accepte", "accepte par le titulaire"}
+HOLDER_CANCELLATION_STATES = {
+    "canceledbyattendee", "cancelledbyattendee", "canceledbyattendeenotrealized", "cancelledbyattendeenotrealized",
+    "annulation titulaire", "non realisee annulation titulaire", "annulation du titulaire",
+    "annule par le titulaire", "annulee par le titulaire", "annulation par le titulaire",
+}
+CANCELED_STATES = HOLDER_CANCELLATION_STATES | {
+    "canceled", "cancelled", "annule", "annulee", "annulation", "annule par l organisme",
+    "canceledbyorganism", "canceledbycdc", "abandonnedbyattendeeatstepvalidated",
+}
+
+
+def canceled_state(raw):
+    return raw in CANCELED_STATES or raw.startswith(("annule par ", "annulee par ", "annulation par "))
+
+
+def holder_cancellation(row):
+    return normalized(row.get("state") or "") in HOLDER_CANCELLATION_STATES
 
 
 def in_scope(row):
@@ -73,7 +90,7 @@ def in_scope(row):
         return day >= FIRST_SESSION
     # A recent official change can precede the planned dates in the list DTO.
     state = normalized(row.get("state") or "")
-    if state in ACCEPTED_STATES:
+    if state in ACCEPTED_STATES or state in HOLDER_CANCELLATION_STATES:
         return max(row.get("request_date") or "", row.get("state_at") or "") >= FIRST_SESSION
     return state in REQUEST_STATES and (row.get("request_date") or "") >= FIRST_SESSION
 
@@ -197,15 +214,19 @@ def validated_key(owner):
     return "edof-validated-v1-" + owner
 
 
-def with_validated(snapshot, validated):
-    """Merge verified application updates without certifying a new full list."""
-    validated = dated_snapshot(validated)
-    if not validated:
+def cancellations_key(owner):
+    return "edof-holder-cancellations-v1-" + owner
+
+
+def with_observations(snapshot, updates, scope):
+    """Merge verified dossier states without certifying a new full list."""
+    updates = dated_snapshot(updates)
+    if not updates:
         return snapshot
-    combined = dict(snapshot or {"checked": 0, "rows": {}, "scope": "validated"})
+    combined = dict(snapshot or {"checked": 0, "rows": {}, "scope": scope})
     rows = dict(combined["rows"])
-    for folder, row in validated["rows"].items():
-        checked = row.get("observed_at") or validated["checked"]
+    for folder, row in updates["rows"].items():
+        checked = row.get("observed_at") or updates["checked"]
         previous = rows.get(folder, {})
         if checked <= max(combined["checked"], previous.get("observed_at") or 0):
             continue
@@ -213,7 +234,11 @@ def with_validated(snapshot, validated):
                             for k in ("first_name", "last_name")):
             continue
         rows[folder] = {**row, "observed_at": checked}
-    return {**combined, "rows": rows, "validated_checked": validated["checked"]}
+    return {**combined, "rows": rows, scope + "_checked": updates["checked"]}
+
+
+def with_validated(snapshot, validated):
+    return with_observations(snapshot, validated, "validated")
 
 
 def with_accepted(snapshot, accepted):
@@ -242,7 +267,8 @@ def operational_snapshot(vault, owner):
     full = vault.get(record_key(owner), keep=True)
     snapshot = with_pending(full, vault.get(pending_key(owner)))
     snapshot = with_validated(snapshot, vault.get(validated_key(owner)))
-    return with_accepted(snapshot, vault.get(accepted_key(owner)))
+    snapshot = with_accepted(snapshot, vault.get(accepted_key(owner)))
+    return with_observations(snapshot, vault.get(cancellations_key(owner)), "cancellations")
 
 
 def stamp(snapshot):
@@ -301,6 +327,10 @@ def csv_snapshot(content, first, progress):
                 columns.setdefault("created_at", i)
             elif label in {"date du statut du dossier", "date de changement de statut du dossier", "changingstatedate"}:
                 columns.setdefault("state_at", i)
+            elif label in {"derniere action", "libelle de la derniere action"}:
+                columns.setdefault("last_action", i)
+            elif label == "date de la derniere action":
+                columns.setdefault("last_action_at", i)
             elif words & {"statut", "etat"} and "abondement" in words and "travail" in words and "date" not in words:
                 columns.setdefault("funding_status", i)
             elif "date" in words and "abondement" in words and "travail" in words:
@@ -361,6 +391,13 @@ def csv_snapshot(content, first, progress):
             item["email_proof"] = proof
         for field in ("state", "title", "session_start_date", "session_end_date"):
             item.setdefault(field, "")
+        last_action, _, action_day = item.pop("last_action", "").partition(" - ")
+        last_action_at = item.pop("last_action_at", "") or action_day
+        if (normalized(item["state"]) in {"", "annule", "annulee", "annulation", "canceled", "cancelled"}
+                and normalized(last_action) in HOLDER_CANCELLATION_STATES):
+            item["state"] = last_action
+        if holder_cancellation(item) and not dates.stamp(item.get("state_at")):
+            item["state_at"] = last_action_at
         item["filed_at"] = dates.stamp(item.get("filed_at"))
         item["state_at"] = dates.stamp(item.get("state_at"))
         item["created_at"] = dates.stamp(item.get("created_at"))
