@@ -1,10 +1,34 @@
-"""Read submitted applications and France Travail decisions in the existing session."""
+"""Refresh official dossier tabs in the existing daytime session."""
 import json
 import time
+from datetime import datetime
 
 import edof_directory as directory
+import edof_billing
+from edof_schedule import PARIS, evening_priority
 
 INTERVAL = 300
+
+
+def refresh_cancellations(context, witness, vault, owner, checkpoint):
+    """Keep holder cancellations visible between full synchronizations."""
+    from edof_server_browser import read_recent_directory
+
+    attempt = "cancellations-attempt:" + owner
+    now = time.time()
+    if now - (vault.get(attempt) or 0) < directory.REFRESH_INTERVAL:
+        return
+    local_now = datetime.fromtimestamp(now, PARIS)
+    if evening_priority(local_now) and vault.get("edof-evening-deadline") == local_now.date().isoformat():
+        return
+    vault.put(attempt, now, ttl=directory.REFRESH_INTERVAL)
+    fresh = read_recent_directory(context, witness, "canceled", checkpoint, {}, size=500)
+    if any(not directory.canceled_state(directory.normalized(row["state"])) for row in fresh["rows"].values()):
+        raise directory.IncompleteDirectory("scope")
+    rows = {folder: row for folder, row in fresh["rows"].items() if directory.holder_cancellation(row)}
+    previous = vault.get(directory.record_key(owner), keep=True) or {}
+    edof_billing.apply_statements(rows, None, previous.get("rows", {}))
+    vault.put(directory.cancellations_key(owner), {"checked": fresh["checked"], "rows": rows})
 
 
 def refresh_accepted(context, witness, vault, owner, checkpoint):

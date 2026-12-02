@@ -129,6 +129,31 @@ def test_new_official_acceptance_is_listed_without_a_full_refresh(site, monkeypa
     assert marker not in site.client.get(url).text
 
 
+def test_holder_cancellation_watch_updates_queue_without_full_sync(site, monkeypatch):
+    items = [application("100000", state="canceledByAttendee"), application("100008", state="canceledByOrganism")]
+    context, witness, scan = portal(monkeypatch, items)
+    before = site.vault.get(directory.record_key(site.owner))
+    for item in before["rows"].values():
+        item.update(first_name="Sam", last_name="Exemple")
+    site.vault.put(directory.record_key(site.owner), before)
+    for _ in range(2):
+        watch.refresh_cancellations(context, witness, site.vault, site.owner, lambda: None)
+    scan.assert_called_once()
+    assert scan.call_args.args[2] == "canceled"
+    key = directory.cancellations_key(site.owner)
+    assert set(site.vault.get(key)["rows"]) == {"100000"}
+    page = site.client.get("/admin/edof-test?group=all&tab=cancellations_pending").text
+    assert 'data-edof-folder="100000"' in page and 'data-edof-folder="100008"' not in page
+    site.vault.delete("cancellations-attempt:" + site.owner)
+    scan.return_value = {"checked": time.time() + 1, "rows": before["rows"]}
+    with pytest.raises(directory.IncompleteDirectory):
+        watch.refresh_cancellations(context, witness, site.vault, site.owner, lambda: None)
+    assert set(site.vault.get(key)["rows"]) == {"100000"}
+    site.vault.put(directory.record_key(site.owner), {**before, "checked": time.time() + 5})
+    latest = directory.operational_snapshot(site.vault, site.owner)
+    assert latest["rows"]["100000"]["state"] == "Accepté"
+
+
 def test_wrong_accepted_scope_cannot_replace_last_known_list(site, monkeypatch):
     key = directory.accepted_key(site.owner)
     old = {"checked": 100, "rows": {"100008": directory.project(application(state="accepted"))}}

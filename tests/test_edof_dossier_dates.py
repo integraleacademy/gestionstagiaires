@@ -51,6 +51,15 @@ def test_export_distinguishes_filing_status_and_ft():
     assert dates.source_dates(row, category) == ("2026-10-01", "2026-11-03")
 
 
+def test_export_recognizes_an_explicit_holder_cancellation_in_the_last_action():
+    csv = ("N° de dossier;Nom du titulaire;Prénom du titulaire;Statut du dossier;Dernière action\n"
+           "123456;Test;Marie;Annulé;Annulation titulaire - 02/12/2026\n"
+           "123457;Test;Sam;Annulé;Annulation organisme - 02/12/2026\n")
+    rows = directory.csv_snapshot(csv.encode(), {"numberOfItems": 2, "items": []}, {})["rows"]
+    assert directory.holder_cancellation(rows["123456"]) and rows["123456"]["state_at"] == "2026-12-02"
+    assert directory.in_scope(rows["123456"]) and not directory.holder_cancellation(rows["123457"])
+
+
 def test_observation_is_retained_per_owner_and_changes_only_with_status(site):
     def save(method, when, row, owner):
         method(site.store, {"checked": when, "rows": {"123456": row}}, owner=owner)

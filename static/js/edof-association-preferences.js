@@ -1,6 +1,6 @@
 (() => {
-  document.querySelectorAll('[data-association-preference]').forEach(form => {
-    const checkbox = form.querySelector('input[name="ignore"]');
+  document.querySelectorAll('[data-association-preference], [data-cancellation-review]').forEach(form => {
+    const checkbox = form.querySelector('input[type="checkbox"]');
     const status = form.querySelector('[data-preference-status]');
     form.querySelector('[data-preference-submit]').style.display = 'none';
     let saved = checkbox.checked;

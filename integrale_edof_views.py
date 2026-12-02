@@ -11,6 +11,7 @@ GROUPS = {
     "closed": "Refus et annulations",
     "all": "Tous les dossiers",
 }
+CANCELLATION_TABS = {"cancellations_pending": "Annulations à traiter", "cancellations_seen": "Annulations vues"}
 GROUP_TABS = {
     "requests": {"all": "Toutes les demandes", "request": "À traiter",
                  "waiting": "Validation du titulaire", "ft": "Financement FT en cours",
@@ -21,7 +22,8 @@ GROUP_TABS = {
                 "billable": "À facturer · Service fait validé", "invoiced": "Facturé · En attente de paiement",
                 "paid": "Payé"},
     "closed": {"all": "Refus et annulations", "refused": "Refusé", "canceled": "Annulé"},
-    "all": {"all": "Tous les dossiers", "unlinked": "À associer", "association_ignored": "Dossiers masqués", "anomaly": "À vérifier"},
+    "all": {"all": "Tous les dossiers", "unlinked": "À associer", "association_ignored": "Dossiers masqués",
+            "anomaly": "À vérifier", **CANCELLATION_TABS},
 }
 AUTOMATION_TABS = {
     "today": "Prévu aujourd’hui", "overdue": "En retard", "billable": "À facturer",
