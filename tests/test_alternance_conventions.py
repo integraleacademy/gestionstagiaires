@@ -73,6 +73,8 @@ def test_funding_panels_match_the_afc_agreement(tmp_path):
         styled = style_document(Document(path))
         assert any(p.text.startswith("La formation est prise en charge ") for p in styled.paragraphs)
         assert any(t.cell(0, 0).text.startswith("Engagement du stagiaire") for t in styled.tables)
+        interruption = next(p for p in styled.paragraphs if p.text.startswith("Article 9 - Interruption de stage"))
+        assert interruption.paragraph_format.page_break_before
     assert reference.read_bytes() == original
 
 

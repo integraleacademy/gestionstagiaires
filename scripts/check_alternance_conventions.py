@@ -52,7 +52,11 @@ def main():
                             "--headless", "--convert-to", "pdf", "--outdir", directory, str(target)],
                            check=True, capture_output=True, timeout=120)
             with fitz.open(target.with_suffix(".pdf")) as pdf:
-                combined = "\n".join(p.get_text() for p in pdf)
+                pages = [p.get_text() for p in pdf]
+                combined = "\n".join(pages)
+                funding_page, = (text for text in pages if "FINANCEUR" in text)
+                if "Engagement du stagiaire" not in funding_page or "Article 9 - Interruption" in funding_page:
+                    raise RuntimeError(f"{model}: financial terms must occupy their own page")
                 if not re.search(r"0\s*€", combined) or re.sub(r"\s+", "", combined).count("{{s1|signature|160|60}}") != 2:
                     raise RuntimeError(f"{model}: missing price or signatures on the agreement and règlement intérieur")
         if source.read_bytes() != original:
