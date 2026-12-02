@@ -1,5 +1,6 @@
 """APS layout for the personalized Puget training invitation."""
 
+from functools import partial
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from . import aps_calendar
@@ -173,7 +174,7 @@ def letters(p, exam=False, *, items=None, pictures=None, instruction_icon="shirt
     p.finish()
 
 
-def schedule(p):
+def schedule(p, calendar_page=4):
     p.begin()
     p.side("calendar")
     p.emit(2, L, 16, BW, "Cond", 26, TEXT)
@@ -191,7 +192,7 @@ def schedule(p):
     p.icon("laptop", L + 12, 249, 20, BLUE)
     p.emit(12, L + 47, 242, BW - 59, "BarB", 10.6, TEXT, 13)
     p.emit(13, L, 288, BW, "Cond", 21)
-    p.printed_link(14, R - 166, 298, 166, "#p4", 10.4)
+    p.printed_link(14, R - 166, 298, 166, f"#p{calendar_page}", 10.4)
     p.rect(L, 319, BW, 24, WASH)
     cols = [(L + 31, 109), (L + 153, 164), (L + 327, 264)]
     for n, (x, w) in enumerate(cols):
@@ -318,6 +319,17 @@ def parking(p, items=None):
     p.finish()
 
 
+def letter_pages(p, source_index, *, exam=False):
+    from .flow import interior
+    from .letters import needs_flexible_date
+
+    items = p.ref.pages[source_index]
+    blocks = p.ref.blocks[source_index]
+    if needs_flexible_date(items[9 if exam else 11]):
+        return interior(blocks, p)
+    return [partial(letters, items=items, pictures=blocks[-1].pictures, exam=exam)]
+
+
 def make(source, path):
     calendar_page = 3  # The visual calendar follows the detailed timetable.
     session = aps_calendar.Schedule.from_page(source.pages[calendar_page])
@@ -329,14 +341,22 @@ def make(source, path):
     source.blocks[calendar_page : calendar_page + 1] = [
         source.blocks[calendar_page]
     ] * len(groups)
-    source.pages[0][-1] = f"Voir le plan des parkings en page {len(source.pages)}"
     p = Book(source, path, "aps")
-    cover(p)
-    letters(p)
-    schedule(p)
+    training = letter_pages(p, 1)
+    exam = letter_pages(p, calendar_page + len(groups), exam=True)
+    p.total += len(training) + len(exam) - 2
+    source.pages[0][-1] = f"Voir le plan des parkings en page {p.total}"
+    first_calendar = 3 + len(training)
+    cover(p, calendar_page=first_calendar)
+    p.source_page += 1
+    for draw in training:
+        draw(p)
+    schedule(p, first_calendar)
     for months in groups:
         aps_calendar.page(p, session, months)
-    letters(p, exam=True)
+    p.source_page += 1
+    for draw in exam:
+        draw(p)
     documents(p)
     rules(p)
     parking(p)

@@ -7,6 +7,7 @@ from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Image, Paragraph, Spacer, Table, TableStyle
 from .drawing import Book, BW, L, HAIR, INK, WHITE
+from .dates import display_hours
 from .source import Block, Cell
 from . import accommodation, aps, letters
 
@@ -154,10 +155,11 @@ def elements(block, book, scale):
         return result
     nr, nc = len(rows), len(active)
     widths = [BW / nc] * nc
+    module_dates = nr > 1 and nc == 4 and any("date" in s.casefold() for s in rows[0][active[1]].paragraphs)
     if nr > 1 and nc == 3:
         widths = [137, 155, BW - 292]
     if nr > 1 and nc == 4:
-        widths = [147, 123, 83, BW - 353]
+        widths = [115, 214, 75, BW - 404] if module_dates else [147, 123, 83, BW - 353]
     data = []
     for j, row in enumerate(rows):
         cells = []
@@ -165,6 +167,9 @@ def elements(block, book, scale):
             cell = row[idx] if idx < len(row) else Cell([], [])
             content = []
             for k, s in enumerate(cell.paragraphs):
+                if module_dates and j > 0 and col == 1:
+                    content.extend(letters.schedule_values(s, book, scale, table=True))
+                    continue
                 title = (
                     k == 0 and nr == 1 and len(cell.paragraphs) > 1 and len(s) < 70
                 ) or (j == 0 and nr > 1)
@@ -396,7 +401,10 @@ def cover(p, blocks, calendar_number=None):
         for i, group in enumerate(notes):
             x = 34 + i * width
             fitted(p, x, 367, width - 18, 19, group[0], "BarB", 9.5, p.accent)
-            fitted(p, x, 385, width - 18, 40, "\n".join(group[1:]), "BarB", 12.5, p.ink)
+            value = "\n".join(group[1:])
+            if "horaires" in group[0].casefold():
+                value = display_hours(value)
+            fitted(p, x, 385, width - 18, 40, value, "BarB", 12.5, p.ink)
         p.line(34, 431, 808, 431)
 
     y = 440 if notes else 387

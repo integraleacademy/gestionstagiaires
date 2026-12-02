@@ -6,9 +6,67 @@ import pytest
 from docx import Document
 from academy_convocations.agenda import Agenda, entries
 from academy_convocations.aps_calendar import CENTRE, EXAM, OFF
+from academy_convocations.dates import schedule_parts
 from academy_convocations.source import Source
 
 import app
+
+
+@pytest.mark.parametrize("days,expected", [
+    (["24", "25", "26"], "Du 24 au 26 février 2027"),
+    (["16", "19", "24"], "Les 16, 19 et 24 février 2027"),
+])
+def test_maintenance_dates_and_hours_fit_the_printed_card(tmp_path, monkeypatch, days, expected):
+    session = dict(training_type="SSIAP", name="SSIAP 1", date_start="2027-02-15", date_end="2027-02-26",
+                   exam_date="2027-03-01", ssiap_pathways={"remise_a_niveau_dates": ["2027-02-" + d for d in days]})
+    candidate = dict(first_name="Camille", last_name="Exemple", email="test@example.invalid", ssiap_pathway="remise_a_niveau")
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    with app.app.test_request_context("/"):
+        word, pdf = app._generate_aps_convocation_files(session, candidate)
+    hours = "08 h 30 – 12 h 30 · 13 h 30 – 16 h 30"
+    with pymupdf.open(pdf) as book:
+        page = book[1]
+        caption, = page.search_for("Dates et horaires")
+        card, = [draw["rect"] for draw in page.get_drawings() if draw["fill"]
+                 and draw["rect"].width < page.rect.width / 2 and draw["rect"].contains(caption)]
+        spans = [span for block in page.get_text("dict", clip=card)["blocks"]
+                 for line in block.get("lines", []) for span in line["spans"]]
+        date_span, = [s for s in spans if s["text"] == expected]
+        time_span, = [s for s in spans if s["text"] == hours]
+        assert date_span["size"] >= 15 and time_span["size"] >= 11
+        assert caption.y1 <= date_span["bbox"][1] < date_span["bbox"][3] <= time_span["bbox"][1]
+        assert card.contains(pymupdf.Rect(time_span["bbox"]))
+        assert book[0].search_for(expected) and book[0].search_for(hours)
+        assert book[2].search_for(expected) and book[2].search_for(hours)
+        assert book[3].search_for(expected)
+    editable = Document(word).element.xpath(".//w:t/text()")
+    assert expected in editable and hours in editable
+
+
+def test_two_modules_keep_their_own_dates_and_times(tmp_path, monkeypatch):
+    session = dict(training_type="SSIAP", name="SSIAP 1", date_start="2027-02-15", date_end="2027-02-26",
+                   exam_date="2027-03-01", ssiap_pathways={"sst_dates": ["2027-02-10", "2027-02-12"],
+                                                          "sst_schedule": "09:00-12:00 et 13:15-17:15"})
+    candidate = dict(first_name="Camille", last_name="Exemple", email="test@example.invalid", ssiap_pathway="ssiap_sst")
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    with app.app.test_request_context("/"):
+        _, pdf = app._generate_aps_convocation_files(session, candidate)
+    with pymupdf.open(pdf) as book:
+        page = book[1]
+        first_date, = page.search_for("Du 15 au 26 février 2027")
+        first_hours, = page.search_for("08 h 30 – 12 h 30 · 13 h 30 – 16 h 30")
+        second_date, = page.search_for("Les 10 et 12 février 2027")
+        second_hours, = page.search_for("09 h 00 – 12 h 00 · 13 h 15 – 17 h 15")
+        assert first_date.y1 <= first_hours.y0 < first_hours.y1 < second_date.y0
+        assert second_date.y1 <= second_hours.y0
+        assert page.search_for("Formation SST")[0].y0 == pytest.approx(second_date.y0, abs=3)
+
+
+def test_schedule_formatting_retains_years_and_custom_instructions():
+    assert schedule_parts("31/12/2027\n01/01/2028\nRendez-vous à 9 h à l’accueil") == (
+        "Du 31 décembre 2027 au 1er janvier 2028", "Rendez-vous à 9 h à l’accueil")
+    assert schedule_parts("31/02/2027\nEn attente de confirmation") == (
+        "31/02/2027", "En attente de confirmation")
 
 
 def test_maintenance_dates_and_optional_jury():
