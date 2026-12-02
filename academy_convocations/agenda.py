@@ -6,6 +6,7 @@ from datetime import date
 from training_days import is_aps_working_day
 
 from . import aps_calendar as grid
+from .dates import display_hours, selected_days_label
 from .drawing import BW, L, R
 
 PERIOD = ("#E3E6F2", "#344560")
@@ -46,15 +47,15 @@ def entries(training, trainee, context, slug):
     """The serialized rows also enter the cache key for existing trainee downloads."""
     rows = []
 
-    def period(kind, label, start, end):
+    def period(kind, label, start, end, *, daily_hours=""):
         a, b = iso(start), iso(end)
         if a and b and a <= b:
-            rows.append(dict(kind=kind, label=label, start=a, end=b))
+            rows.append(dict(kind=kind, label=label, start=a, end=b, daily_hours=daily_hours))
 
-    def days(kind, label, dates, time=""):
+    def days(kind, label, dates, time="", *, daily_hours=""):
         selected = sorted({d for v in dates if (d := iso(v))})
         if selected:
-            rows.append(dict(kind=kind, label=label, days=selected, time=time or ""))
+            rows.append(dict(kind=kind, label=label, days=selected, time=time or "", daily_hours=daily_hours))
 
     first, last = context.get("date_debut_formation"), context.get("date_fin_formation")
     exam = context.get("date_examen")
@@ -122,18 +123,19 @@ def entries(training, trainee, context, slug):
         days("exam", "Examen APS", [context.get("date_examen_aps")])
         days("exam", "Examen SSIAP 1", [context.get("date_examen_ssiap")])
     elif context.get("maintien_ssiap"):
-        days("centre", context["parcours_label"], context["dates_parcours"].split(", "))
+        days("centre", context["parcours_label"], context["dates_parcours"].split(", "),
+             daily_hours=context.get("horaires_ssiap", ""))
     elif slug == "ssiap":
         from ssiap_qualifications import level
         qualification = f"SSIAP {level(training)}"
         if context.get("periode_ssiap"):
             span = grid.numeric_dates(context["periode_ssiap"], 2)
             if span:
-                period("centre", "Formation " + qualification, *span)
+                period("centre", "Formation " + qualification, *span, daily_hours=context.get("horaires_ssiap", ""))
         else:
             period("centre", "Au centre de formation", first, last)
         if context.get("avec_sst"):
-            days("sst", "Formation SST", context["dates_sst"].split(" et "))
+            days("sst", "Formation SST", context["dates_sst"].split(" et "), daily_hours=context.get("horaires_sst", ""))
         days("exam", "Examen " + qualification, [exam], context.get("heure_examen"))
     else:
         label = "Période du parcours VAE" if slug == "vae" else "Période de formation"
@@ -167,6 +169,7 @@ class Event:
     dates: tuple
     interval: bool
     time: str
+    daily_hours: str = ""
 
     @classmethod
     def load(cls, item):
@@ -178,6 +181,7 @@ class Event:
             tuple(date.fromisoformat(d) for d in values),
             interval,
             item.get("time", ""),
+            item.get("daily_hours", ""),
         )
 
     def includes(self, day):
@@ -193,7 +197,10 @@ class Event:
             return "Du " + values[0] + " au " + values[-1]
         if len(values) > 3:
             return f"{len(values)} journées · du {values[0]} au {values[-1]}"
-        text = " · ".join(dict.fromkeys(values))
+        if not self.interval and len(self.dates) > 1:
+            text = selected_days_label(self.dates)
+        else:
+            text = values[0]
         return text + (" · " + self.time if self.time else "")
 
 
@@ -220,7 +227,8 @@ class Agenda:
         phases = sorted((e for e in self.events if e.kind != "opening"), key=lambda e: e.dates[0])
         if not phases:
             return False
-        if period:
+        # A single group of selected days is already printed in full below.
+        if period and not (len(phases) == 1 and phases[0].daily_hours and not phases[0].interval):
             fitted(p, 455, 20, 343, 17, period[0], "BarB", 9.5, p.accent)
             fitted(p, 455, 38, 342, 22, " ".join(period[1:]), "Bar", 12, p.ink)
         fitted(p, 455, 55, 318, 40, "Vos dates de formation", "Cond", 31, p.ink)
@@ -261,7 +269,10 @@ class Agenda:
         for event in events:
             p.icon(STYLES[event.kind][1], L + 5, y + 5, 18, p.accent)
             fitted(p, L + 37, y + 3, 244, step - 8, event.label, "BarB", 12, p.ink)
-            fitted(p, L + 292, y + 3, BW - 299, step - 8, event.value(), "Bar", 12, p.ink)
+            when = event.value()
+            if event.daily_hours:
+                when += "\n" + display_hours(event.daily_hours)
+            fitted(p, L + 292, y + 3, BW - 299, step - 8, when, "Bar", 12, p.ink)
             p.line(L, y + step - 3, R, y + step - 3)
             y += step
         p.rect(L, 477, BW, 39, p.ink)

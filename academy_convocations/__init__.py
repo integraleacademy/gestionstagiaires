@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-VERSION = "convocations-livret-aps-2027-4"
+VERSION = "convocations-livret-aps-2027-5"
 
 
 def family(value):

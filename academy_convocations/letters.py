@@ -2,10 +2,27 @@
 
 from functools import partial
 
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import Flowable, Spacer
 
 from .aps import BLUE, MUTED, RULE, TEXT, WASH
+from .dates import schedule_parts
 from .drawing import BW, L, R
+
+
+def schedule_values(value, book, scale, *, table=False):
+    from .flow import par
+
+    date, hours = schedule_parts(value)
+    parts = [par(date, book, (13 if table else 18) * scale, "Cond", TEXT, 1.15)]
+    if hours:
+        parts.extend([Spacer(1, 3 * scale), par(hours, book, 12 * scale, "BarB", MUTED, 1.2)])
+    return parts
+
+
+def needs_flexible_date(value):
+    # The standard letter reserves one line beside the title. Measure longer values in the flow layout.
+    return "\n" in value or stringWidth(value, "Cond", 15) > (BW - 10) / 2 - 23
 
 
 class Fields(Flowable):
@@ -32,22 +49,31 @@ class Fields(Flowable):
             elif "examen" in key or "épreuve" in key:
                 icon = "badge"
             caption = par(label, book, 10.5 * scale, "BarB", book.accent)
-            value = par("\n".join(values), book, 14 * scale, "Cond", TEXT, 1.12)
+            text = "\n".join(values)
+            if icon == "calendar":
+                content = schedule_values(text, book, scale)
+            elif icon == "pin":
+                content = [par(text, book, 12 * scale, "BarB", TEXT, 1.2)]
+            else:
+                content = [par(text, book, 16 * scale, "Cond", TEXT, 1.12)]
             ch = caption.wrap(self.cell_width - 43, 10000)[1]
-            vh = value.wrap(self.cell_width - 24, 10000)[1]
-            self.parts.append((icon, caption, value, ch, vh))
-            self.height = max(self.height, 10 + ch + 5 + vh + 9)
+            measured = [(item, item.wrap(self.cell_width - 24, 10000)[1]) for item in content]
+            self.parts.append((icon, caption, ch, measured))
+            self.height = max(self.height, 15 + ch + sum(h for _, h in measured) + 10)
 
     def draw(self):
         p = self.book
         top = p.H - self.height  # drawOn translated the canvas origin to this row
         wash = WASH if p.accent == BLUE else p.light
-        for i, (icon, caption, value, ch, vh) in enumerate(self.parts):
+        for i, (icon, caption, ch, values) in enumerate(self.parts):
             x = i * (self.cell_width + 10)
             p.rect(x, top, self.cell_width, self.height, wash)
             p.icon(icon, x + 10, top + 8, 17, p.accent)
             caption.drawOn(self.canv, x + 35, self.height - 9 - ch)
-            value.drawOn(self.canv, x + 12, self.height - 15 - ch - vh)
+            y = self.height - 15 - ch
+            for item, h in values:
+                y -= h
+                item.drawOn(self.canv, x + 12, y)
 
 
 def body(book, blocks, scale, exam):
@@ -120,16 +146,19 @@ def aps_letter(titles, blocks, exam):
     for block in blocks[:-1]:
         cells = [cell.paragraphs for row in block.rows for cell in row if cell.paragraphs]
         if len(block.rows) >= 2 and all(len(row) == 4 for row in block.rows):
-            headers, *data = block.rows
+            if len(block.rows) > 2:
+                # Keep each module on its own row, with its dates, hours and location.
+                return None
+            headers, data = block.rows
             for index, header in enumerate(headers):
-                # Paris has one data row. The SSIAP + SST model has a row per module.
-                values = dict.fromkeys(" ".join(" ".join(row[index].paragraphs).split()) for row in data)
-                cards.append([" ".join(header.paragraphs), "\n".join(values)])
+                cards.append([" ".join(header.paragraphs), "\n".join(data[index].paragraphs)])
         elif len(block.rows) == 1 and len(cells) == 2 and all(len(cell) >= 2 for cell in cells):
             cards.extend(cells)
         else:
             (closing if cards else intro).extend(block.text)
     if len(cards) != 4 or any(len(cell) != 2 for cell in cards[:3]):
+        return None
+    if needs_flexible_date(cards[1][1]):
         return None
     if "[:AFs]" in closing:
         closing.remove("[:AFs]")
