@@ -45,18 +45,26 @@ def enqueue(entries, entry, folder, message, now=None):
     if existing:
         return existing
     timestamp = time.time() if now is None else now
-    notification = {
+    notification = new_notification(folder_id, message, timestamp)
+    entry[QUEUE_KEY] = notification
+    return notification
+
+
+def new_notification(folder_id, message, timestamp):
+    return {
         "folder_id": folder_id, "created_at": timestamp,
         "message": {"subject": message[0], "html": message[1], "text": message[2]},
         "recipients": {email: {"status": "pending", "attempts": 0,
                                 "idempotency_key": str(uuid.uuid4())}
                        for email in RECIPIENTS},
     }
-    entry[QUEUE_KEY] = notification
-    return notification
 
 
 def deliver(entries, notification, *, save, send, now=None):
+    deliver_notification(notification, save=lambda: save(entries), send=send, now=now)
+
+
+def deliver_notification(notification, *, save, send, now=None):
     """Persist before each external send and immediately after its result."""
     timestamp = time.time() if now is None else now
     message = notification["message"]
@@ -72,13 +80,13 @@ def deliver(entries, notification, *, save, send, now=None):
             uncertain_since = last_attempt
         if uncertain_since and timestamp - uncertain_since >= AMBIGUOUS_RETRY_SECONDS:
             receipt.update(status="needs_review", error="Réception Brevo incertaine : vérifier avant un nouvel envoi.")
-            save(entries)
+            save()
             logger.error("[CPF CANCELLATION] delivery needs review folder=%s", notification["folder_id"])
             continue
         receipt.update(status="sending", last_attempt_at=timestamp,
                        uncertain_since=uncertain_since or timestamp,
                        attempts=int(receipt.get("attempts") or 0) + 1)
-        save(entries)
+        save()
         try:
             result = send(email, message["subject"], message["html"],
                           text_content=message["text"],
@@ -101,7 +109,7 @@ def deliver(entries, notification, *, save, send, now=None):
                                          or result.get("not_sent")):
                 receipt.pop("uncertain_since", None)
             logger.warning("[CPF CANCELLATION] delivery failed folder=%s", notification["folder_id"])
-        save(entries)
+        save()
 
 
 def _pick(source, *paths):

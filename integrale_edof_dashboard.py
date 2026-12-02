@@ -147,6 +147,15 @@ def apply_confirmed_entries(snapshot, directory_path, owner):
     return {**snapshot, "rows": rows}
 
 
+def dashboard_snapshot(store, owner, private):
+    combined = directory.operational_snapshot(private, owner) if private else None
+    if private:
+        combined = invoicing.watched(combined, private, owner)
+    combined = proposals.with_receipts(store.directory, owner, apply_confirmed_entries(combined, store.directory, owner))
+    combined = invoicing.with_receipts(combined, store.directory, owner)
+    return enrolment_watch.with_watched(private, owner, combined) if private else combined
+
+
 def folder_for_matching(row):
     return {"external_id": row["folder_id"], "type": "cpf", "first_name": row.get("first_name"),
             "last_name": row.get("last_name"), "email": row.get("email"), "training_title": row.get("title"),
@@ -380,11 +389,7 @@ def register_dashboard(app, legacy, store, *, results_owner, vault, gmail_status
         return redirect(url_for("integrale_edof.index", section=section if section in {*SECTIONS, "requests", "cancellations"} else "state", **kwargs), code=303)
 
     def snapshot(owner):
-        combined = directory.operational_snapshot(vault(), owner) if store.connector_key else None
-        combined = invoicing.watched(combined, vault(), owner) if store.connector_key else combined
-        combined = proposals.with_receipts(store.directory, owner, apply_confirmed_entries(combined, store.directory, owner))
-        combined = invoicing.with_receipts(combined, store.directory, owner)
-        return enrolment_watch.with_watched(vault(), owner, combined) if store.connector_key else combined
+        return dashboard_snapshot(store, owner, vault() if store.connector_key else None)
 
     def folder_record(owner, folder):
         if not ID_RE.fullmatch(folder):

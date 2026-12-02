@@ -1020,6 +1020,12 @@ def register_edof_server_test(legacy):
                                     continue
                             if daily and on_production_service() and store.connector_key:
                                 try:
+                                    from edof_cancellation_mail import process_due as notify_cancellations
+                                    with legacy.app.app_context(), provider_operation("integrale"):
+                                        notify_cancellations(store, legacy)
+                                except Exception:
+                                    legacy.app.logger.exception("EDOF CPF : échec du suivi des e-mails d’annulation")
+                                try:
                                     from edof_cpf_appointment_mail import process_due
                                     with legacy.app.app_context():
                                         process_due(store, legacy, active)

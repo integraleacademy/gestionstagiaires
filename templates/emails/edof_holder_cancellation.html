@@ -1,0 +1,41 @@
+{% extends 'emails/_base.html' %}
+{% block email_title %}Annulation CPF à traiter{% endblock %}
+{% block preheader %}{{ name or 'Le titulaire' }} a annulé son dossier CPF{% if training %} pour la formation {{ training }}{% endif %}.{% endblock %}
+{% block email_header %}
+<tr><td class="academy-pad" bgcolor="#132b50" style="padding:28px 40px;background-color:#132b50;border-bottom:4px solid #f4c45a">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+    <td width="78" valign="middle" style="width:78px">
+      <img src="{{ email_logo }}" width="60" height="60" alt="Intégrale Academy" style="display:block;border-radius:8px;color:#ffffff">
+    </td>
+    <td valign="middle">
+      <p style="margin:0 0 5px;font:700 11px/16px Arial,Helvetica,sans-serif;letter-spacing:1.6px;color:#f4ce79">INTÉGRALE EDOF</p>
+      <h1 class="academy-title" style="margin:0;color:#ffffff;font:700 32px/1.2 Arial,Helvetica,sans-serif">Annulation à traiter</h1>
+    </td>
+  </tr></table>
+</td></tr>
+{% endblock %}
+{% block email_content %}
+<p style="margin:0 0 5px;color:#58657a;font-size:13px;font-weight:600">Titulaire du dossier</p>
+<h2 style="margin:0 0 7px;font-size:26px;line-height:1.2;color:#132b50;overflow-wrap:anywhere">{{ name or 'Identité non communiquée' }}</h2>
+{% if training %}<p style="margin:0 0 20px;font-size:16px;line-height:1.5;color:#334660">{{ training }}</p>{% endif %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0 24px;width:100%;table-layout:fixed;border:1px solid #dfe6ef;border-radius:12px;background:#f6f8fb">
+  {% for label, value in fields %}
+  <tr>
+    <td width="38%" style="padding:11px 6px 11px 14px;vertical-align:top;color:#516179;font-size:13px;line-height:1.5;{% if not loop.last %}border-bottom:1px solid #dfe6ef{% endif %}">{{ label }}</td>
+    <td style="padding:11px 14px 11px 6px;vertical-align:top;color:#132b50;font-weight:700;font-size:14px;line-height:1.5;overflow-wrap:anywhere;{% if not loop.last %}border-bottom:1px solid #dfe6ef{% endif %}">{{ value }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#41516a">{{ instruction }}</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+  <td bgcolor="#f4c45a" style="background:#f4c45a;border-radius:8px;mso-padding-alt:13px 22px">
+    <a href="{{ dossier_url }}" style="display:inline-block;padding:13px 22px;color:#152c4d;font-size:15px;line-height:20px;font-weight:700;text-decoration:none">Ouvrir le dossier</a>
+  </td>
+</tr></table>
+{% endblock %}
+{% block email_signature %}{% endblock %}
+{% block email_footer %}
+<tr><td class="academy-pad" style="padding:17px 40px;background-color:#f6f8fb;border-top:1px solid #dfe6ef">
+  <a href="{{ queue_url }}" style="font-size:13px;line-height:20px;color:#294a77;text-decoration:underline">Voir toutes les annulations à traiter</a>
+</td></tr>
+{% endblock %}
