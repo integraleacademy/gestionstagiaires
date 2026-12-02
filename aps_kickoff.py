@@ -1,6 +1,6 @@
 """Session-specific APS kickoff PDF, released on the first training day.
 
-The approved 41-slide deck is kept as a vector PDF. Only session dates,
+The 28-slide kickoff deck is kept as a vector PDF. Only session dates,
 the calendar and the training-centre details are composed dynamically.
 No trainee data, public file token, cron job or persistent-data write is needed.
 """
@@ -18,7 +18,7 @@ from flask import abort, redirect, request, send_file, url_for
 import afc_schedule
 
 ASSETS = Path(__file__).with_name('aps_kickoff_assets')
-VERSION = '20261024-1'
+VERSION = '20261202-1'
 MONTHS = ('', 'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
           'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre')
 DAYS = ('lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche')
@@ -216,17 +216,13 @@ def _dated_labels(dates, month_label, city, address):
     return {
         (1, 'cover-subtitle'): f'Réunion de lancement\nSession de {month_label}',
         (1, 'cover-dates'): f'{period(start, end)}\nExamen le {french(exam)}',
-        (9, 'remote-table-period'): 'Du '+period(remote_start, remote_end),
-        (27, 'section'): ('Du '+period(remote_start, remote_end)).upper(),
-        (30, 'title'): 'Le point avant le '+french(remote_end),
-        (30, 'takeaway'): 'Rendez-vous au centre de formation à partir du '+french(onsite, weekday=True)+'.',
-        (31, 'title'): 'Votre accueil à '+city,
-        (31, 'item-title-0'): 'Du '+period(onsite, end),
-        (31, 'item-body-1'): address,
-        (35, 'title'): 'L’examen du '+french(exam),
-        (35, 'big-value'): french(exam, year=False),
-        (35, 'big-label'): f'{exam.year}, selon votre convocation',
-        (41, 'item-body-2'): f'Présentiel dès le {french(onsite)}. Examen le {french(exam)}.',
+        (7, 'remote-table-period'): 'Du '+period(remote_start, remote_end),
+        (19, 'title'): 'Votre accueil à '+city,
+        (19, 'item-title-0'): 'Du '+period(onsite, end),
+        (19, 'item-body-1'): address,
+        (23, 'title'): 'L’examen du '+french(exam),
+        (23, 'big-value'): french(exam, year=False),
+        (23, 'big-label'): f'{exam.year}, selon votre convocation',
     }
 
 
@@ -243,17 +239,13 @@ def _build_pdf(key):
         values = {
             (1, 'cover-subtitle'): 'Réunion de lancement',
             (1, 'cover-dates'): 'Début de formation le '+french(start),
-            (9, 'remote-table-period'): 'Période à confirmer',
-            (27, 'section'): 'VOTRE FORMATION À DISTANCE',
-            (30, 'title'): 'Le point avant le présentiel',
-            (30, 'takeaway'): 'Les dates du présentiel seront précisées par le centre de formation.',
-            (31, 'title'): 'Votre accueil à '+payload['city'],
-            (31, 'item-title-0'): 'Formation en présentiel',
-            (31, 'item-body-1'): payload['address'],
-            (35, 'title'): 'Votre examen',
-            (35, 'big-value'): 'Date à confirmer',
-            (35, 'big-label'): 'Consultez votre convocation',
-            (41, 'item-body-2'): 'Consultez votre convocation pour les dates du présentiel et de l’examen.',
+            (7, 'remote-table-period'): 'Période à confirmer',
+            (19, 'title'): 'Votre accueil à '+payload['city'],
+            (19, 'item-title-0'): 'Formation en présentiel',
+            (19, 'item-body-1'): payload['address'],
+            (23, 'title'): 'Votre examen',
+            (23, 'big-value'): 'Date à confirmer',
+            (23, 'big-label'): 'Consultez votre convocation',
         }
     with fitz.open(ASSETS / 'template.pdf') as document:
         for spec in json.loads((ASSETS / 'layout.json').read_text()):
@@ -261,9 +253,9 @@ def _build_pdf(key):
                     else values[(spec['page'], spec['name'])])
             _block(document[spec['page']-1], spec, text)
         if dates:
-            _calendar(document[7], dates, payload['city'])
+            _calendar(document[5], dates, payload['city'])
         else:
-            _text(document[7], 'Calendrier en cours de confirmation', 45, 140, 24, NAVY)
+            _text(document[5], 'Calendrier en cours de confirmation', 45, 140, 24, NAVY)
         document.set_metadata({'title': 'Réunion de lancement APS — '+month_label,
                                'author': 'Intégrale Academy', 'subject': 'Session du '+french(start)})
         document.subset_fonts()

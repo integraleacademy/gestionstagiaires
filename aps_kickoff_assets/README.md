@@ -1,7 +1,8 @@
 # Diaporama de lancement APS
 
-Le modèle conserve les 41 diapositives du PowerPoint validé en octobre 2026,
-avec les 14 UV et la formulation « au centre de formation ».
+Les 28 diapositives couvrent les 14 UV, le calendrier, le parcours e-learning,
+le présentiel et l’examen. Les deux étapes de connexion figurent sur une seule
+diapositive, et les consignes de lecture, vidéo et exercices sur une autre.
 
 `template.pdf` contient les pages fixes. Les dates de la session initiale ont
 été supprimées du texte du PDF. `layout.json` décrit les zones dans lesquelles

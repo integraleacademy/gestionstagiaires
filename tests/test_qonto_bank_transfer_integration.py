@@ -638,3 +638,63 @@ def test_remote_invoice_already_reflects_the_verified_debit(third_party, monkeyp
     assert result.status_code == 200, result.json
     assert result.json['paid_cents'] == 125000 and result.json['remaining_cents'] == 0
     assert gestion_app.calculate_trainee_financial_summary(trainee, gestion_app._billing_lines(data))['paid_total_cents'] == 125000
+
+
+@pytest.fixture
+def invoice_with_return(third_party, monkeypatch):
+    remote = link_unpaid_invoice(third_party, monkeypatch)
+    remote['amount_paid'] = {'value': '400.00'}
+    line = third_party[1]['billing_lines'][0]
+    archived = {'date': '2026-09-01', 'amount': 400, 'status': 'returned',
+                'qonto_direct_debit_subscription_id': 'former-plan', 'qonto_direct_debit_collection_id': 'old-debit'}
+    line['financial_tracking_override'] = {'enabled': True, 'edit_history': [{'before': [archived], 'after': []}]}
+    receipt = {'id': 'old-debit', 'collection_date': archived['date'], 'status': 'returned',
+               'direct_debit_subscription_id': 'former-plan', 'amount': {'value': '400.00', 'currency': 'EUR'}}
+    records = [receipt]
+    monkeypatch.setattr(gestion_app, 'list_qonto_direct_debit_subscriptions', lambda **kw: {'items': []})
+    monkeypatch.setattr(gestion_app, 'list_qonto_direct_debit_collections', lambda **kw: {'items': records})
+    return remote, records
+
+
+def test_transfer_after_archived_return_rechecks_proof_and_counts_receipt_once(third_party, invoice_with_return):
+    client, data, trainee, fetch, detail = third_party
+    remote, records = invoice_with_return
+    found = search_third_party(third_party)
+    assert found.status_code == 200, found.json
+    assert found.json['invoice_debits_cents'] == 0
+    assert found.json['invoice_return_cents'] == 40000
+    payload = {'selectionToken': found.json['transactions'][0]['selection_token']}
+    assign = '/api/billing/bank-transfers/assign'
+    assert client.post(assign, json=payload).status_code == 409
+    payload['confirmedReturnCents'] = 40000
+    records[0]['status'] = 'failed'
+    assert client.post(assign, json=payload).status_code == 409
+    assert not data['billing_lines'][0].get('qontoBankTransfers')
+    records[0]['status'] = 'returned'
+    response = client.post(assign, json=payload)
+    assert response.status_code == 200, response.json
+    assert response.json['paid_cents'] == 125000 and response.json['remaining_cents'] == 0
+    assert data['billing_lines'][0]['qontoRemoteAmountPaidCents'] == 40000
+    assert client.post(assign, json=payload).status_code == 409
+    fetch.return_value[0]['status'] = 'reversed'
+    gestion_app._sync_qonto_bank_transfers(data, force=True)
+    summary = gestion_app.calculate_trainee_financial_summary(trainee, gestion_app._billing_lines(data))
+    assert summary['paid_total_cents'] == 0 and summary['remaining_total_cents'] == 125000
+
+
+@pytest.mark.parametrize('change', ['missing', 'wrong_id', 'wrong_currency', 'unrelated_credit', 'duplicate_return'])
+def test_unexplained_invoice_payment_still_blocks_assignment(third_party, invoice_with_return, change):
+    remote, records = invoice_with_return
+    if change == 'missing':
+        records.clear()
+    elif change == 'wrong_id':
+        records[0]['id'] = 'unrelated-debit-on-same-plan'
+    elif change == 'wrong_currency':
+        records[0]['amount']['currency'] = 'USD'
+    elif change == 'unrelated_credit':
+        remote['amount_paid']['value'] = '350.00'
+    else:
+        records.append(dict(records[0]))
+        remote['amount_paid']['value'] = '800.00'
+    assert search_third_party(third_party).status_code == 400
+    assert not third_party[1]['billing_lines'][0].get('qontoBankTransfers')

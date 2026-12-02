@@ -108,6 +108,22 @@ class EtiquetteLabelsTests(unittest.TestCase):
                 self.assertEqual(text.count("○"), 11)
                 self.assertNotIn("{{", text)
 
+    def test_aps_and_both_desp_labels_have_an_unchecked_word_control_and_print_checkbox(self):
+        for kind in ("APS", "DIRIGEANT", "DIRIGEANT INITIAL", "DIRIGEANT VAE"):
+            with self.subTest(training=kind):
+                trainee = {"id": "T", "last_name": "Exemple", "first_name": "Camille"}
+                training = {"id": "S", "training_type": kind, "trainees": [trainee]}
+                route = "/admin/sessions/S/stagiaires/T/etiquette"
+                client = self._admin_client()
+                with patch.object(gestion_app, "load_data", return_value={"sessions": [training]}), patch.object(gestion_app, "save_data"):
+                    page = client.get(route).get_data(as_text=True)
+                    word = client.get(route + ".docx")
+                self.assertIn('<label for="label-elearning">Attestation e-learning</label>', page)
+                document = Document(BytesIO(word.data))
+                self.assertEqual(document.element.xpath('.//w:sdt/w:sdtPr/w:tag/@w:val'), ['attestation_elearning'])
+                self.assertEqual(document.element.xpath('.//w14:checkbox/w14:checked/@w14:val'), ['0'])
+                self.assertEqual(document.element.xpath('.//w:sdt/../w:r/w:t/text()'), ['Attestation e-learning'])
+
     def test_explicit_afc_opt_out_preserves_the_aps_label(self):
         trainee = {"id": "T1", "last_name": "Exemple", "first_name": "Camille", "training_date_start": "2026-11-09"}
         training = self._afc_session([trainee])
