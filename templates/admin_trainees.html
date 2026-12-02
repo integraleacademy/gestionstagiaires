@@ -540,6 +540,7 @@
 {% set livret_1_transmitted_scotia = (vae_action_dates.get('livret_1_transmitted_scotia') or t.livret_1_transmitted_scotia or t.livret_1_transmitted_scotia_at or '')|trim %}
 {% set vae_exam_date = (t.vae_jury_date or vae_action_dates.get('jury_date') or '')|trim %}
 {% set scotia_status = (t.scotia_status or '')|trim %}
+{% set vae_unresponsive = show_vae and not t.registration_cancelled and t.vae_unresponsive and (t.vae_status or 'livret_1_todo') in vae_unresponsive_statuses %}
 <tr class="row {% if t.registration_cancelled %}row-registration-cancelled{% endif %} {% if t.comment %}row-warning{% endif %} {% if vtc_exam_center == 'nice' %}row-vtc-nice{% elif vtc_exam_center == 'toulon' %}row-vtc-toulon{% endif %}"
     data-ssiap-pathway="{{ t.ssiap_pathway or 'ssiap' }}"
     data-trainee-id="{{ t.id }}"
@@ -549,7 +550,7 @@
     data-last-name="{{ t.last_name or '' }}"
     data-first-name="{{ t.first_name or '' }}"
     data-vae-status="{{ t.vae_status or 'livret_1_todo' }}"
-    data-vae-unresponsive="{{ '1' if t.vae_unresponsive and (t.vae_status or 'livret_1_todo') in vae_unresponsive_statuses else '0' }}"
+    data-vae-unresponsive="{{ '1' if vae_unresponsive else '0' }}"{% if vae_unresponsive %} style="display:none"{% endif %}
     data-public-has-logged-in="{{ '1' if t.public_has_logged_in else '0' }}"
     data-vae-new-request-72h="{{ '1' if t.is_vae_new_request_72h else '0' }}"
     data-livret-1-transmitted-scotia="{{ '1' if livret_1_transmitted_scotia else '0' }}"
@@ -2308,7 +2309,8 @@ body.vae-analysis-filter-active #traineesTable .mini-btn{
   body.vae-analysis-filter-active #traineesTable .col-thread .mini-btn::before{ content:"Fil"; }
 }
 @media (max-width: 520px){
-  body.vae-analysis-filter-active #traineesTable .col-vae-status{ display:none; }
+  body.vae-analysis-filter-active #traineesTable{ min-width:440px !important; }
+  body.vae-analysis-filter-active #traineesTable .col-vae-status{ width:115px; }
   body.vae-analysis-filter-active #traineesTable:not(.trainees-table--all-vtc) .col-last-name{
     width:70px !important;
   }
@@ -3558,9 +3560,13 @@ function isLivret2ValidatedDashboardStatus(status){
 }
 
 function updateVaeDashboardCounts(){
-  const counts = { no_login: 0, new_vae_request_72h: 0, l1_pending_transmission: 0, non_recevable: 0 };
+  const counts = { no_login: 0, new_vae_request_72h: 0, l1_pending_transmission: 0, non_recevable: 0, unresponsive: 0 };
   getVaeDashboardRows().forEach(tr => {
     if(tr.getAttribute("data-registration-inactive") === "1") return;
+    if(tr.dataset.vaeUnresponsive === "1"){
+      counts.unresponsive++;
+      return;
+    }
     const status = normalizeVaeDashboardStatus(tr.getAttribute("data-vae-status") || "livret_1_todo");
     const livret1TransmittedScotia = tr.getAttribute("data-livret-1-transmitted-scotia") === "1";
     const scotiaStatus = tr.getAttribute("data-scotia-status") || "";
@@ -3573,7 +3579,6 @@ function updateVaeDashboardCounts(){
     if(status === "livret_1_analysis" && !livret1TransmittedScotia){
       counts.l1_pending_transmission += 1;
     }
-    if(tr.dataset.vaeUnresponsive === "1") counts.unresponsive = (counts.unresponsive || 0) + 1;
     if(status === "non_recevable" || scotiaStatus === "non_recevable"){
       counts.non_recevable += 1;
     }
@@ -3585,6 +3590,9 @@ function updateVaeDashboardCounts(){
     }
   });
 
+  if(activeVaeDashboardFilter === "unresponsive" && counts.unresponsive === 0){
+    activeVaeDashboardFilter = "";
+  }
   document.querySelectorAll("[data-vae-dashboard-count]").forEach(el => {
     const key = el.getAttribute("data-vae-dashboard-count") || "";
     const count = counts[key] || 0;
@@ -3670,10 +3678,10 @@ function applyRowFilters(){
       || rowVaeStatus === selectedVae
       || (selectedVae === "livret_2_validated" && isLivret2ValidatedDashboardStatus(rowVaeStatus));
     const dashboardStatus = activeVaeDashboardFilter.startsWith("status:") ? activeVaeDashboardFilter.slice("status:".length) : "";
-    const matchDashboard = !activeVaeDashboardFilter
+    const matchContact = (tr.dataset.vaeUnresponsive === "1") === (activeVaeDashboardFilter === "unresponsive");
+    const matchDashboard = !activeVaeDashboardFilter || activeVaeDashboardFilter === "unresponsive"
       || (dashboardStatus && rowVaeStatus === dashboardStatus && (dashboardStatus !== "livret_1_analysis" || livret1TransmittedScotia))
       || (dashboardStatus === "livret_2_validated" && isLivret2ValidatedDashboardStatus(rowVaeStatus))
-      || (activeVaeDashboardFilter === "unresponsive" && tr.dataset.vaeUnresponsive === "1" && tr.dataset.registrationInactive !== "1")
       || (activeVaeDashboardFilter === "no_login" && !hasLoggedIn)
       || (activeVaeDashboardFilter === "new_vae_request_72h" && isNewVaeRequest72h)
       || (activeVaeDashboardFilter === "non_recevable" && (rowVaeStatus === "non_recevable" || scotiaStatus === "non_recevable"))
@@ -3683,7 +3691,7 @@ function applyRowFilters(){
     const matchName = !searchedName || rowFullName.includes(searchedName);
 
     const matchSsiap = selectedSsiap === "all" || tr.dataset.ssiapPathway === selectedSsiap;
-    tr.style.display = (matchSsiap && matchVae && matchDashboard && matchTheory && matchPractice && matchName) ? "" : "none";
+    tr.style.display = (matchContact && matchSsiap && matchVae && matchDashboard && matchTheory && matchPractice && matchName) ? "" : "none";
   });
 
   document.body.classList.toggle("vae-analysis-filter-active", activeVaeDashboardFilter === "status:livret_1_analysis");

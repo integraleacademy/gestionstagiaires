@@ -135,6 +135,17 @@ class VaeAdminDashboardTests(unittest.TestCase):
         gestion_app.load_data = self.original_load_data
         gestion_app.save_data = self.original_save_data
 
+    def test_unresponsive_rows_start_hidden_and_count_only_under_their_own_card(self):
+        rows = self.data["sessions"][0]["trainees"]
+        for trainee in rows:
+            if trainee["id"] in {"T-L1", "T-L1-ANALYSIS"}:
+                trainee["vae_unresponsive"] = True
+        html = self.client.get("/admin/sessions/S-VAE-DASH/trainees").get_data(as_text=True)
+        self.assertEqual(html.count('data-vae-unresponsive="1" style="display:none"'), 2)
+        self.assertIn('data-vae-dashboard-count="unresponsive">2</strong>', html)
+        self.assertIn('data-vae-dashboard-count="status:livret_1_todo">1</strong>', html)
+        self.assertIn('data-vae-dashboard-count="l1_pending_transmission">0</strong>', html)
+
     def test_vae_dashboard_filters_have_runtime_dependencies(self):
         response = self.client.get("/admin/sessions/S-VAE-DASH/trainees")
 

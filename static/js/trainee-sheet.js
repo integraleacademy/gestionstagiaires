@@ -3041,6 +3041,9 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
         const response=await billingApi('/api/billing/bank-transfers/search',{lineId:line.id,query:form.elements.query.value,dateFrom:form.elements.dateFrom.value});
         const transfers=response.transactions||[];
         feedback.textContent=transfers.length?`${transfers.length} virement(s) trouvé(s). Vérifiez le payeur, la date et le montant avant de confirmer.${response.truncated?' Précisez la recherche pour voir les autres résultats.':''}`:'Aucun virement trouvé. Essayez un autre nom ou une date de début plus ancienne.';
+        if(response.invoice_return_cents > 0){
+          feedback.textContent += ' Prélèvements retournés inclus dans le montant payé de la facture Qonto : '+fmtMoney(response.invoice_return_cents/100)+'.';
+        }
         if(response.reserved_cents > 0){
           feedback.textContent += ' Prélèvements prévus : '+fmtMoney(response.reserved_cents/100)+'. Disponible pour un virement : '+fmtMoney(response.available_cents/100)+'.';
         }
@@ -3049,12 +3052,14 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
           if(busy)return;
           const transfer=transfers[Number(button.dataset.bankAssign)];
           const alreadyPaid=response.invoice_debits_cents||0;
-          const separate=alreadyPaid?'\n\nLa facture Qonto indique '+fmtMoney(alreadyPaid/100)+', soit le total des prélèvements encaissés vérifiés. Confirmez que ce montant correspond à ces prélèvements et que le virement sélectionné est un règlement distinct.':'';
-          if(!confirm(`Affecter le virement de ${fmtMoney(transfer.amount_cents/100)} reçu de ${transfer.payer_name||transfer.label} le ${formatIsoDateFr(String(transfer.paid_at).slice(0,10))} au dossier de ${name} (${bankTransferLabel(line)}) ?\n\nReste à payer après affectation : ${fmtMoney((response.remaining_cents-transfer.amount_cents)/100)}.${separate}`))return;
+          const returned=response.invoice_return_cents||0;
+          const returnedNotice=returned?'\n\nLa facture Qonto inclut '+fmtMoney(returned/100)+' de prélèvements retournés. Confirmez que ce montant correspond aux retours du dossier.':'';
+          const separate=alreadyPaid?'\n\nPrélèvements encaissés vérifiés : '+fmtMoney(alreadyPaid/100)+'. Confirmez que le virement sélectionné est un règlement distinct.':'';
+          if(!confirm(`Affecter le virement de ${fmtMoney(transfer.amount_cents/100)} reçu de ${transfer.payer_name||transfer.label} le ${formatIsoDateFr(String(transfer.paid_at).slice(0,10))} au dossier de ${name} (${bankTransferLabel(line)}) ?\n\nReste à payer après affectation : ${fmtMoney((response.remaining_cents-transfer.amount_cents)/100)}.${returnedNotice}${separate}`))return;
           busy=true;overlay.querySelectorAll('button').forEach(item=>item.disabled=true);
           feedback.className='muted';feedback.textContent='Vérification du virement et affectation au dossier…';
           try{
-            const assigned=await billingApi('/api/billing/bank-transfers/assign',{selectionToken:transfer.selection_token,confirmSeparateTransfer:alreadyPaid>0});
+            const assigned=await billingApi('/api/billing/bank-transfers/assign',{selectionToken:transfer.selection_token,confirmSeparateTransfer:alreadyPaid>0,confirmedReturnCents:returned});
             await load();overlay.remove();
             if(fromSchedule) {
               focusTrigger();

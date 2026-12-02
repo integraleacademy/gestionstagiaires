@@ -119,13 +119,13 @@ def test_missing_or_inconsistent_dates_never_create_a_wrong_pdf(case, change):
     response = client.get(PUBLIC)
     assert response.status_code == 200 and response.mimetype == 'application/pdf'
     with pymupdf.open(stream=response.data, filetype='pdf') as document:
-        assert len(document) == 41
+        assert len(document) == 28
         assert '3 novembre 2026' in document[0].get_text()
-        assert 'Calendrier en cours de confirmation' in document[7].get_text()
-        assert 'Date à confirmer' in document[34].get_text()
+        assert 'Calendrier en cours de confirmation' in document[5].get_text()
+        assert 'Date à confirmer' in document[22].get_text()
     training.update(aps_in_person_start='2026-11-17', aps_remote_end='2026-11-16', exam_date='2026-12-09')
     with pymupdf.open(stream=client.get(PUBLIC).data, filetype='pdf') as document:
-        assert '9 décembre' in document[34].get_text()
+        assert '9 décembre' in document[22].get_text()
     training.update(change)
     with client.session_transaction() as cookie:
         cookie['admin_logged_in'] = True
@@ -140,10 +140,10 @@ def test_shared_last_remote_and_first_onsite_day_keeps_the_session_calendar(case
     result = client.get(PUBLIC)
     assert result.status_code == 200
     with pymupdf.open(stream=result.data, filetype='pdf') as document:
-        assert len(document) == 41
-        assert '16 novembre 2026 marque la fin du distanciel et le début du présentiel' in document[7].get_text()
-        assert 'lundi 16 novembre 2026' in document[29].get_text()
-        assert '9 décembre' in document[34].get_text()
+        assert len(document) == 28
+        assert '16 novembre 2026 marque la fin du distanciel et le début du présentiel' in document[5].get_text()
+        assert '16 novembre au 8 décembre 2026' in document[18].get_text()
+        assert '9 décembre' in document[22].get_text()
     with client.session_transaction() as cookie:
         cookie['admin_logged_in'] = True
     assert client.get(ADMIN).data == result.data
@@ -155,7 +155,7 @@ def test_release_uses_the_first_training_day_and_keeps_remote_dates(case, monkey
     monkeypatch.setattr(kickoff, 'today', lambda: date(2026, 11, 2))
     assert client.get(PUBLIC).status_code == 200
     with pymupdf.open(stream=client.get(PUBLIC).data, filetype='pdf') as document:
-        assert '3 au 16 novembre' in document[8].get_text()
+        assert '3 au 16 novembre' in document[6].get_text()
     training['date_start'] = '2026-11-17'
     assert not kickoff.view(services, training, trainee)['available']
     monkeypatch.setattr(kickoff, 'today', lambda: date(2026, 11, 3))
@@ -178,17 +178,17 @@ def test_pdf_updates_all_dates_without_mutating_session(case):
     assert kickoff.pdf(services, training) == pdf
     document = pymupdf.open(stream=pdf, filetype='pdf')
     text = '\n'.join(page.get_text() for page in document)
-    assert len(document) == 41
+    assert len(document) == 28
     assert '9 février 2027' in text
-    assert 'JANVIER 2027' in document[7].get_text()
-    assert 'FÉVRIER 2027' in document[7].get_text()
+    assert 'JANVIER 2027' in document[5].get_text()
+    assert 'FÉVRIER 2027' in document[5].get_text()
     assert '2026' not in text and 'novembre' not in text.lower() and 'en centre' not in text.lower()
     assert 'Les 14 UV' in text
     assert '62 h' in text
     training['exam_date'] = '2027-02-10'
     revised = kickoff.pdf(services, training)
     assert revised != pdf
-    assert '10 février 2027' in pymupdf.open(stream=revised, filetype='pdf')[34].get_text()
+    assert '10 février 2027' in pymupdf.open(stream=revised, filetype='pdf')[22].get_text()
 
 
 def test_calendar_year_transition_leap_day_and_phase_colors(case):
@@ -202,7 +202,7 @@ def test_calendar_year_transition_leap_day_and_phase_colors(case):
     assert kickoff.calendar_phase(date(2028, 1, 5), dates) == kickoff.GREEN
     assert kickoff.calendar_phase(date(2028, 2, 29), dates) == kickoff.GOLD
     pdf = kickoff.pdf(services, training)
-    page = pymupdf.open(stream=pdf, filetype='pdf')[7]
+    page = pymupdf.open(stream=pdf, filetype='pdf')[5]
     assert all(month in page.get_text() for month in ('DÉCEMBRE 2027', 'JANVIER 2028', 'FÉVRIER 2028', '29 février 2028'))
 
 

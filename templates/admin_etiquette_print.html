@@ -198,6 +198,9 @@
           {% for item in checklist %}
             <li><span class="checklist-prefix">{{ "✔️" if item.checked else "○" }}</span><span>{{ item.label }}</span></li>
           {% endfor %}
+          {% if formation_label in ['FORMATION TFP APS', 'FORMATION DESP', 'FORMATION DESP VAE'] %}
+            <li><span class="checklist-prefix"><input type="checkbox" id="label-elearning"></span><label for="label-elearning">Attestation e-learning</label></li>
+          {% endif %}
         </ul>
       </div>
     </section>

@@ -26110,6 +26110,7 @@ def admin_trainees(session_id: str):
             )
             if status_key in VAE_UNRESPONSIVE_STATUSES and t.get("vae_unresponsive"):
                 vae_dashboard_counts["unresponsive"] = vae_dashboard_counts.get("unresponsive", 0) + 1
+                continue
             count_status_key = "livret_2_validated" if status_key == "financement_l2_validated" else status_key
             if status_key != "livret_1_analysis" or livret_1_transmitted:
                 count_key = f"status:{count_status_key}"
@@ -34190,7 +34191,10 @@ def _infer_vae_status_from_action_dates(action_dates: Any) -> Optional[str]:
     return inferred
 
 
-VAE_UNRESPONSIVE_STATUSES = ("livret_1_todo", "livret_2_todo", "livret_2_validated")
+VAE_UNRESPONSIVE_STATUSES = (
+    "livret_1_todo", "livret_1_analysis", "livret_1_validated",
+    "livret_2_todo", "livret_2_validated",
+)
 
 
 def _sync_vae_status_with_actions(trainee: Dict[str, Any]) -> None:
@@ -46751,7 +46755,8 @@ def _manual_bank_snapshot(line):
             'sepa_payment_plan', 'cashPaymentEnabled', 'manualPaymentInvoiceId',
             'amountPaid', 'amount_paid', 'registrationCancelled', 'qonto_amount_paid_cents',
             'qontoRemoteAmountPaidCents', 'qonto_direct_debit_subscription_id',
-            'qonto_direct_debit_mandate_id', 'qontoInvoiceNumber')
+            'qonto_direct_debit_mandate_id', 'qontoInvoiceNumber', 'qontoReturnedCollections',
+            'financial_tracking_override')
     return hashlib.sha256(json.dumps({key: line.get(key) for key in keys},
                                     sort_keys=True, default=str).encode()).hexdigest()
 
@@ -46886,7 +46891,7 @@ def _manual_bank_check_remote_invoice(line, verified_debits):
     if not invoice_id:
         if int(line.get('qonto_amount_paid_cents') or 0) > _bank_line_paid_cents(line):
             raise ValueError('Un paiement est déjà renseigné. Actualisez le suivi financier.')
-        return 0
+        return 0, {}
     remote = _qonto_invoice_payload(get_qonto_invoice(invoice_id))
     if str(remote.get('id') or '') != str(invoice_id):
         raise ValueError('La facture Qonto n’a pas pu être vérifiée.')
@@ -46918,11 +46923,23 @@ def _manual_bank_check_remote_invoice(line, verified_debits):
         cents = Decimal(str(_qonto_money_value(value))) * (1 if key.endswith('_cents') else 100)
         if cents != expected or (isinstance(value, dict) and value.get('currency', 'EUR') != 'EUR'):
             raise ValueError('Les montants de la facture Qonto sont incohérents. Vérifiez le règlement.')
+    # Some invoices still include a debit that the bank subsequently returned.
+    # Re-read its collection ID, even when it belongs to a replaced mandate.
+    unexplained = paid - verified_debits
+    if unexplained > 0 and (line.get('qonto_direct_debit_mandate_id') or
+                            _has_qonto_debit_tracking(line) or _qonto_returned_collections(line)):
+        _, history, _ = _trainee_bank_schedule([line], verify_returns=True)
+        returns = {row['id']: row for row in history if row['status'] in {'returned', 'refunded'}}
+        amounts = [row['amount_cents'] for row in returns.values()]
+        retained = sum(row['amount_cents'] for row in history if row['status'] in QONTO_PAID_COLLECTION_STATUSES)
+        if (retained == verified_debits and (unexplained in amounts or sum(amounts) == unexplained)
+                and (normalized['qonto_status'] != 'paid' or paid == total)):
+            return paid, returns
     if normalized['qonto_status'] == 'paid' or paid >= total:
         raise ValueError('Qonto indique que la facture est déjà soldée.')
-    if paid and (not verified_debits or paid != verified_debits):
-        raise ValueError('Le paiement indiqué sur la facture ne correspond pas aux prélèvements encaissés vérifiés. Vérifiez le règlement dans Qonto.')
-    return paid
+    if paid and unexplained:
+        raise ValueError('Le paiement indiqué sur la facture ne correspond pas aux prélèvements encaissés ou retournés vérifiés. Vérifiez le règlement dans Qonto.')
+    return paid, {}
 
 
 @app.post('/api/billing/bank-transfers/search')
@@ -46949,7 +46966,8 @@ def api_billing_bank_transfer_search():
         return jsonify(ok=False, error='Choisissez une date de début valide, antérieure ou égale à aujourd’hui.'), 400
     try:
         reserved, verified_debits = _manual_bank_debit_totals(line)
-        remote_paid = _manual_bank_check_remote_invoice(line, verified_debits)
+        remote_paid, returns = _manual_bank_check_remote_invoice(line, verified_debits)
+        return_adjustment = remote_paid - verified_debits if returns else 0
         transactions = _fetch_qonto_bank_transactions([line], since=since)
     except Exception as exc:
         return jsonify(ok=False, error=format_qonto_error_for_front(exc)), 400
@@ -46960,6 +46978,11 @@ def api_billing_bank_transfer_search():
     available = max(remaining - reserved, 0)
     nonce = session.setdefault('bank_transfer_allocation_nonce', secrets.token_urlsafe(24))
     signer = URLSafeTimedSerializer(app.secret_key, salt='bank-transfer-allocation')
+    invoice_proof = {
+        'invoice_paid': remote_paid, 'return_adjustment': return_adjustment,
+        'returned_amounts': {cid: row['amount_cents'] for cid, row in returns.items()},
+    }
+    snapshot = _manual_bank_snapshot(line)
     for candidate in candidates[:100]:
         candidate['blocked_reason'] = ('Virement déjà affecté à un dossier.' if candidate['assigned'] else
                                        ('Montant supérieur au reste à payer.' if candidate['amount_cents'] > remaining else
@@ -46967,9 +46990,10 @@ def api_billing_bank_transfer_search():
                                         if candidate['amount_cents'] > available else ''))
         if not candidate['blocked_reason']:
             candidate['selection_token'] = signer.dumps({'line_id': line['id'], 'nonce': nonce,
-                'snapshot': _manual_bank_snapshot(line), 'invoice_paid': remote_paid, 'record': verified_bank_transfer(candidate)})
+                'snapshot': snapshot, **invoice_proof, 'record': verified_bank_transfer(candidate)})
     return jsonify(ok=True, transactions=candidates[:100], remaining_cents=remaining,
-                   reserved_cents=reserved, available_cents=available, invoice_debits_cents=remote_paid,
+                   reserved_cents=reserved, available_cents=available, invoice_debits_cents=remote_paid - return_adjustment,
+                   invoice_return_cents=return_adjustment,
                    truncated=len(candidates) > 100)
 
 
@@ -46997,10 +47021,15 @@ def api_billing_bank_transfer_assign():
         return jsonify(ok=False, error=error), 409
     try:
         reserved, verified_debits = _manual_bank_debit_totals(line)
-        remote_paid = _manual_bank_check_remote_invoice(line, verified_debits)
-        if remote_paid != selected.get('invoice_paid', 0):
+        remote_paid, returns = _manual_bank_check_remote_invoice(line, verified_debits)
+        return_adjustment = remote_paid - verified_debits if returns else 0
+        if (remote_paid != selected.get('invoice_paid', 0) or return_adjustment != selected.get('return_adjustment', 0)
+                or {cid: row['amount_cents'] for cid, row in returns.items()} != selected.get('returned_amounts', {})):
             raise ValueError('Le règlement de la facture a changé. Recherchez à nouveau le virement.')
-        if remote_paid and payload.get('confirmSeparateTransfer') is not True:
+        confirmed_return = payload.get('confirmedReturnCents')
+        if return_adjustment and (type(confirmed_return) is not int or confirmed_return != return_adjustment):
+            raise ValueError('Confirmez le montant des prélèvements retournés avant d’affecter le virement.')
+        if remote_paid > return_adjustment and payload.get('confirmSeparateTransfer') is not True:
             raise ValueError('Confirmez que le virement est distinct des prélèvements déjà comptabilisés.')
         response = _qonto_request('GET', '/v2/transactions/' + quote(selected['record']['id'], safe=''))
         transaction = response.get('transaction')
@@ -47025,6 +47054,8 @@ def api_billing_bank_transfer_assign():
         if error or proof['amount_cents'] > remaining - reserved:
             return {'ok': False, 'error': error or 'Le virement dépasse le solde disponible après les prélèvements prévus.'}
         target['qontoRemoteAmountPaidCents'] = remote_paid
+        if returns:
+            target.setdefault('qontoReturnedCollections', {}).update(returns)
         if not _sepa_installments(target) and not target.get('qonto_direct_debit_mandate_id'):
             target['paymentMode'] = 'bank_transfer'
         target.setdefault('qontoBankTransfers', []).append(dict(proof, allocation_method='manual',

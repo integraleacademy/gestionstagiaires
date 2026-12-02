@@ -58,7 +58,7 @@ def test_either_complete_admission_route_is_enough_for_deposit_validation_and_re
     assert all(docs[k]["file"] for k in (ADMISSION_LEVEL4, *ADMISSION_EXPERIENCE))
 
 
-def test_vae_flag_is_independent_and_limited_to_the_three_active_stages(monkeypatch):
+def test_vae_flag_is_independent_and_limited_to_the_eligible_stages(monkeypatch):
     member = {"id":"t", "vae_status":"livret_1_todo"}
     group = {"id":"s", "training_type":"DIRIGEANT VAE", "trainees":[member]}
     data = {"sessions":[group]}
@@ -68,12 +68,12 @@ def test_vae_flag_is_independent_and_limited_to_the_three_active_stages(monkeypa
     with client.session_transaction() as auth:
         auth.update(admin_logged_in=True, admin_role="admin")
     url = "/api/sessions/s/stagiaires/t/update"
-    for stage in app.VAE_UNRESPONSIVE_STATUSES:
+    for stage in ("livret_1_todo", "livret_1_analysis", "livret_1_validated", "livret_2_todo", "livret_2_validated"):
         member["vae_status"] = stage
         for flag in (True, False):
             assert client.post(url, json={"vae_unresponsive":flag}).json["vae_unresponsive"] is flag
             assert member["vae_status"] == stage
-    for stage in ("livret_1_analysis", "financement_l2_validated", "jury"):
+    for stage in ("livret_2_analysis", "financement_l2_validated", "jury"):
         member.update(vae_status=stage, vae_unresponsive=True)
         app._sync_vae_status_with_actions(member)
         assert not member.get("vae_unresponsive")
