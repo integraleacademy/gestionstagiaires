@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from docx import Document
 from docx.oxml.ns import qn
+from lxml import html as lxml_html
 
 import app as gestion_app
 
@@ -108,7 +109,7 @@ class EtiquetteLabelsTests(unittest.TestCase):
                 self.assertEqual(text.count("○"), 11)
                 self.assertNotIn("{{", text)
 
-    def test_aps_and_both_desp_labels_have_an_unchecked_word_control_and_print_checkbox(self):
+    def test_elearning_checkbox_matches_the_other_marks_in_print_and_word(self):
         for kind in ("APS", "DIRIGEANT", "DIRIGEANT INITIAL", "DIRIGEANT VAE"):
             with self.subTest(training=kind):
                 trainee = {"id": "T", "last_name": "Exemple", "first_name": "Camille"}
@@ -119,10 +120,24 @@ class EtiquetteLabelsTests(unittest.TestCase):
                     page = client.get(route).get_data(as_text=True)
                     word = client.get(route + ".docx")
                 self.assertIn('<label for="label-elearning">Attestation e-learning</label>', page)
+                root = lxml_html.fromstring(page)
+                toggle = root.get_element_by_id('label-elearning')
+                self.assertEqual(toggle.get('type'), 'checkbox')
+                self.assertNotIn('checked', toggle.attrib)
+                empty_mark = root.xpath('//li/span[@class="checklist-prefix"]/text()')[0]
+                self.assertEqual(toggle.getparent().find('span[@class="mark-empty"]').text, empty_mark)
+                self.assertEqual(toggle.getparent().find('span[@class="mark-checked"]').text, '✔️')
                 document = Document(BytesIO(word.data))
                 self.assertEqual(document.element.xpath('.//w:sdt/w:sdtPr/w:tag/@w:val'), ['attestation_elearning'])
                 self.assertEqual(document.element.xpath('.//w14:checkbox/w14:checked/@w14:val'), ['0'])
-                self.assertEqual(document.element.xpath('.//w:sdt/../w:r/w:t/text()'), ['Attestation e-learning'])
+                checkbox = document.element.xpath('.//w14:checkbox')[0]
+                empty_state = checkbox.find(qn('w14:uncheckedState'))
+                self.assertEqual(empty_state.get(qn('w14:val')), '006F')
+                self.assertEqual(empty_state.get(qn('w14:font')), 'Courier New')
+                self.assertEqual(checkbox.find(qn('w14:checkedState')).get(qn('w14:val')), '2714')
+                self.assertEqual(document.element.xpath('.//w:sdtContent/w:r/w:t/text()'), ['o'])
+                label, = document.element.xpath('.//w:sdt/../w:r/w:t/text()')
+                self.assertEqual(label.strip(), 'Attestation e-learning')
 
     def test_explicit_afc_opt_out_preserves_the_aps_label(self):
         trainee = {"id": "T1", "last_name": "Exemple", "first_name": "Camille", "training_date_start": "2026-11-09"}

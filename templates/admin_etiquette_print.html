@@ -132,6 +132,11 @@
     }
     .checklist li{ display:flex; align-items:flex-start; gap:2mm; }
     .checklist-prefix{ width:6mm; flex:0 0 6mm; text-align:center; line-height:1.15; }
+    .checklist-toggle{ position:relative; }
+    .checklist-toggle input{ position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+    .checklist-toggle input:not(:checked) ~ .mark-checked,
+    .checklist-toggle input:checked ~ .mark-empty{ display:none; }
+    .checklist-toggle input:focus-visible ~ span{ outline:2px solid currentColor; outline-offset:2px; }
     .checklist.checklist-compact{
       margin-top:6mm;
       line-height:1.45;
@@ -156,6 +161,7 @@
       }
       body{ background:#fff; }
       .print-toolbar{ display:none; }
+      .checklist-toggle input:focus-visible ~ span{ outline:none; }
       .sheet{ margin:0; width:210mm; min-height:297mm; }
     }
   </style>
@@ -195,11 +201,15 @@
         <div class="dates">{{ date_range }}</div>
 
         <ul class="checklist{% if formation_label in ['FORMATION DESP', 'FORMATION A3P'] %} checklist-compact{% endif %}">
+          {% set checked_mark, empty_mark = '✔️', '○' %}
           {% for item in checklist %}
-            <li><span class="checklist-prefix">{{ "✔️" if item.checked else "○" }}</span><span>{{ item.label }}</span></li>
+            <li><span class="checklist-prefix">{{ checked_mark if item.checked else empty_mark }}</span><span>{{ item.label }}</span></li>
           {% endfor %}
           {% if formation_label in ['FORMATION TFP APS', 'FORMATION DESP', 'FORMATION DESP VAE'] %}
-            <li><span class="checklist-prefix"><input type="checkbox" id="label-elearning"></span><label for="label-elearning">Attestation e-learning</label></li>
+            <li>
+              <span class="checklist-prefix checklist-toggle"><input type="checkbox" id="label-elearning"><span class="mark-empty" aria-hidden="true">{{ empty_mark }}</span><span class="mark-checked" aria-hidden="true">{{ checked_mark }}</span></span>
+              <label for="label-elearning">Attestation e-learning</label>
+            </li>
           {% endif %}
         </ul>
       </div>
