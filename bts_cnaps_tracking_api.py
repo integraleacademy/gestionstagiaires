@@ -63,7 +63,7 @@ def _identity(candidate):
     )
 
 
-def fetch_tracking_requests(candidate, *, http_get=None):
+def fetch_tracking_requests(candidate, *, http_get=None, include_review=False):
     """Read the dedicated CNAPSV3 endpoint; never call the reminder endpoint."""
     token = os.getenv("CNAPSV3_API_TOKEN", "").strip()
     base = urlsplit(os.getenv("CNAPSV3_BASE_URL", "https://cnapsv3.onrender.com").strip())
@@ -72,9 +72,11 @@ def fetch_tracking_requests(candidate, *, http_get=None):
     endpoint = urlunsplit((base.scheme, base.netloc, "/api/cnaps-tracking", "", ""))
     response = None
     try:
+        params = {"nom": _text(candidate.get("nom")), "prenom": _text(candidate.get("prenom"))}
+        if include_review:
+            params["include"] = "review"
         response = (http_get or requests.get)(
-            endpoint,
-            params={"nom": _text(candidate.get("nom")), "prenom": _text(candidate.get("prenom"))},
+            endpoint, params=params,
             headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
             timeout=(3, 12), allow_redirects=False, stream=True,
         )

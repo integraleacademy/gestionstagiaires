@@ -171,6 +171,7 @@ def register_crm_cnaps_tracking_api(
     *,
     fetch_tracking_requests: TrackingFetcher,
     fetch_public_annuaire: Optional[AnnuaireFetcher] = None,
+    fetch_review_rows=None,
 ) -> None:
     """Expose une API sécurisée fondée sur la même source que la page de suivi CNAPS."""
 
@@ -192,7 +193,13 @@ def register_crm_cnaps_tracking_api(
         if not last_name:
             return jsonify({"error": "nom_required"}), 400
 
-        rows, fetch_error = fetch_tracking_requests()
+        review_requested = request.args.get("include") == "review" and fetch_review_rows is not None
+        if review_requested:
+            if not first_name:
+                return jsonify(error="prenom_required"), 400
+            rows, fetch_error = fetch_review_rows(last_name, first_name)
+        else:
+            rows, fetch_error = fetch_tracking_requests()
         if fetch_error:
             app.logger.warning("Suivi CNAPS indisponible pour le CRM: %s", fetch_error)
             return jsonify(
@@ -202,7 +209,7 @@ def register_crm_cnaps_tracking_api(
                 }
             ), 502
 
-        matches = _find_tracking_matches(rows, last_name, first_name)
+        matches = rows if review_requested else _find_tracking_matches(rows, last_name, first_name)
         if not matches:
             return jsonify(
                 {
@@ -213,7 +220,17 @@ def register_crm_cnaps_tracking_api(
                 }
             ), 404
 
+        if review_requested and (len(matches) > 1 or not str(matches[0].get("first_name") or "").strip()):
+            nub_hint = request.args.get("nub", "").strip()
+            email_hint = request.headers.get("X-CRM-Contact-Email", "").strip().casefold()
+            if nub_hint:
+                matches = [row for row in matches if row.get("nub") == nub_hint]
+            if email_hint and (not nub_hint or len(matches) > 1):
+                matches = [row for row in matches if str(row.get("email") or "").strip().casefold() == email_hint]
+            if len(matches) != 1 or not (nub_hint or email_hint):
+                return jsonify(error="Plusieurs dossiers CNAPS correspondent à cette identité.", reason="ambiguous_match"), 409
         row = _pick_best_match(matches)
+        review = row.get("review")
         nub = str(row.get("nub") or "").strip()
         status = str(row.get("cnaps_status") or "INCONNU").strip() or "INCONNU"
         snapshot = _annuaire_snapshot(
@@ -249,6 +266,7 @@ def register_crm_cnaps_tracking_api(
                 },
                 "cnaps": {
                     "cnaps_status": status,
+                    **({"review": review} if review_requested else {}),
                     "nub": nub,
                     "nub_present": bool(nub),
                     "nub_missing": not bool(nub),
