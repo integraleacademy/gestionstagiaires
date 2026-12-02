@@ -20,7 +20,7 @@ import convention_design
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = (
     "conventionaps.docx", "conventiona3p.docx", "conventionssiap.docx",
-    "conventionssiap_parcours.docx", "conventionssiap_maintien.docx",
+    "conventionssiap_parcours.docx", "conventionssiap_maintien.docx", "conventionssiap_encadrement.docx",
 )
 
 
@@ -38,7 +38,8 @@ def main():
             doc = Document(target)
             text = "\n".join(Paragraph(n, doc).text for n in doc.element.body.iter(qn("w:p")))
             for phrase in ("Convention de formation professionnelle", "Parcours sécurité en alternance",
-                           "0 €", "Aucun frais pédagogique n’est dû par le stagiaire",
+                           "Tableau de prise en charge financière", "Engagement du stagiaire",
+                           "OPCO de l’employeur", "Non mobilisé", "0 €", "Aucun frais pédagogique n’est dû par le stagiaire",
                            "Article 11", "RÈGLEMENT INTÉRIEUR", "{{s1|signature|160|60}}"):
                 if phrase not in text:
                     raise RuntimeError(f"{model}: missing {phrase}")
@@ -52,8 +53,8 @@ def main():
                            check=True, capture_output=True, timeout=120)
             with fitz.open(target.with_suffix(".pdf")) as pdf:
                 combined = "\n".join(p.get_text() for p in pdf)
-                if not re.search(r"0\s*€", combined) or not any("{{s1|signature|160|60}}" in re.sub(r"\s+", "", p.get_text()) for p in pdf):
-                    raise RuntimeError(f"{model}: missing price or signature marker in PDF")
+                if not re.search(r"0\s*€", combined) or re.sub(r"\s+", "", combined).count("{{s1|signature|160|60}}") != 2:
+                    raise RuntimeError(f"{model}: missing price or signatures on the agreement and règlement intérieur")
         if source.read_bytes() != original:
             raise RuntimeError(f"{model}: source modified")
         print(f"OK: alternance agreement and PDF signature marker – {model}", flush=True)

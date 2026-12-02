@@ -5,10 +5,12 @@ import re
 import pytest
 from docx import Document
 from docx.oxml.ns import qn
+from docx.table import Table
 from docx.text.paragraph import Paragraph
 
 import alternance_conventions as conventions
 import app
+from convention_design import style_document
 
 
 @pytest.mark.parametrize("kind,template", [
@@ -17,6 +19,7 @@ import app
     ("SSIAP 1", "conventionssiap.docx"),
     ("SSIAP 1", "conventionssiap_parcours.docx"),
     ("SSIAP 1", "conventionssiap_maintien.docx"),
+    ("SSIAP 3", "conventionssiap_encadrement.docx"),
 ])
 def test_alternance_agreement_keeps_course_and_signature_without_personal_fees(tmp_path, kind, template):
     source = Path(app.app.root_path) / "templates_word" / template
@@ -32,10 +35,45 @@ def test_alternance_agreement_keeps_course_and_signature_without_personal_fees(t
     assert "Aucun frais pédagogique n’est dû par le stagiaire" in text
     assert "Article 11" in text
     assert "RÈGLEMENT INTÉRIEUR" in text
-    assert "{{s1|signature|160|60}}" in text
+    assert text.count("{{s1|signature|160|60}}") == 2  # Convention and règlement intérieur.
     assert not re.search(r"France Travail|Marché AFC|CPF mobilisé|Article 9 bis|tenu de payer|montant_financement_personnel|facturée :", text)
+    assert "Et le stagiaire : {{ nom_complet }}, {{ adresse }}, {{ code_postal }} {{ ville }}" in text
+    original_doc = Document(source)
+    course_headings = [p.text for p in original_doc.paragraphs if p.text.startswith(("Article 4 bis", "Article 4 ter", "Article 10 -"))]
+    assert all(heading in text for heading in course_headings)
     assert source.read_bytes() == original
     assert app._automation_document_config({"training_type": kind, "name": kind + " (Parcours Alternance)"})["slug"] != "afc"
+
+
+def _funding_tables(document):
+    body = document.element.body
+    start = next(p._p for p in document.paragraphs if p.text.startswith("Article 8 - Dispositions financières"))
+    end = next(p._p for p in document.paragraphs if p.text.startswith("Article 9 - Interruption"))
+    return [Table(node, document) for node in list(body)[body.index(start):body.index(end)] if node.tag == qn("w:tbl")]
+
+
+def test_funding_panels_match_the_afc_agreement(tmp_path):
+    models = Path(app.app.root_path) / "templates_word"
+    reference = models / "conventionafc.docx"
+    original = reference.read_bytes()
+    target = tmp_path / "convention.docx"
+    target.write_bytes((models / "conventionaps.docx").read_bytes())
+    conventions.adapt(target)
+    afc = _funding_tables(Document(reference))
+    alternance = _funding_tables(Document(target))
+    assert [(len(t.rows), len(t.columns)) for t in alternance] == [(len(t.rows), len(t.columns)) for t in afc]
+    summary, explanation, coverage, commitment = alternance
+    assert [c.text.splitlines()[0] for c in summary.rows[0].cells] == [c.text.splitlines()[0] for c in afc[0].rows[0].cells]
+    assert [c.text.splitlines()[1] for c in summary.rows[0].cells] == ["OPCO de l’employeur", "Contrat d’apprentissage", "0 €"]
+    assert "Aucun frais pédagogique n’est dû par le stagiaire" in explanation.cell(0, 0).text
+    assert [row.cells[0].text for row in coverage.rows] == [row.cells[0].text for row in afc[2].rows]
+    assert [row.cells[1].text for row in coverage.rows] == ["OPCO de l’employeur", "Non mobilisé", "0 €"]
+    assert commitment.cell(0, 0).text == afc[3].cell(0, 0).text
+    for path in (reference, target):
+        styled = style_document(Document(path))
+        assert any(p.text.startswith("La formation est prise en charge ") for p in styled.paragraphs)
+        assert any(t.cell(0, 0).text.startswith("Engagement du stagiaire") for t in styled.tables)
+    assert reference.read_bytes() == original
 
 
 @pytest.mark.parametrize("kind", ["APS", "A3P", "SSIAP 1"])

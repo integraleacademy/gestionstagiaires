@@ -556,7 +556,11 @@ def style_document(document, *, reference_key=None):
         if text.startswith(("Le prix ", "Engagement du stagiaire")):
             _panel(table, PALE if text.startswith("Le prix ") else CREAM)
             continue
-        if len(text) < 240 and len(table.cell(0, 0).paragraphs) == 1 and not text.startswith(("Contrat de formation", "Convention de formation", "Convention de mise à disposition", "RÈGLEMENT")):
+        # A funded agreement's explanatory sentence stays below the summary
+        # as body text, whatever the length of the scheme or market reference.
+        if len(text) < 240 and len(table.cell(0, 0).paragraphs) == 1 and not text.startswith((
+                "Contrat de formation", "Convention de formation", "Convention de mise à disposition",
+                "RÈGLEMENT", "La formation est prise en charge ")):
             _panel(table, CREAM, GOLD, prominent=True)
             continue
         for index, p in enumerate(table.cell(0, 0).paragraphs):
