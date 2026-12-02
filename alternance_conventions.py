@@ -1,9 +1,6 @@
-"""Trainee agreements for the security work-study pathway.
-
-Keep each course's educational model, dates, annexes and signature area. Only
-the new copy is adapted; AFC and ordinary individual agreements are untouched.
-"""
+"""Build work-study agreements from the funded AFC model and the selected course."""
 from copy import deepcopy
+from pathlib import Path
 import re
 import unicodedata
 
@@ -39,92 +36,85 @@ def _write(paragraph, text):
     (first if first is not None else paragraph.add_run()).text = text
 
 
-def _article(doc, number):
-    found = []
-    for paragraph in doc.paragraphs:
+AFC_TEMPLATE = Path(__file__).parent / "templates_word" / "conventionafc.docx"
+
+# The funded model provides the parties, financial tables, commitments, signature
+# panels and règlement intérieur. Only its scheme-specific wording changes.
+SCHEME_TERMS = {
+    "Parcours AFC - Action de formation conventionnée France Travail": "Parcours sécurité en alternance",
+    "parcours AFC": "parcours sécurité en alternance",
+    "son conseiller France Travail": "son employeur",
+    "Marché AFC": "Contrat d’apprentissage",
+    "dans le cadre d’un marché France Travail - Action de formation conventionnée (AFC). Référence du dispositif : {{ reference_marche_afc }}.":
+        "au titre du contrat d’apprentissage.",
+    "Prise en charge dans le cadre du marché AFC.": "Selon l’accord de financement du contrat d’apprentissage.",
+    "relèvent du marché France Travail": "figurent dans l’accord de financement du contrat d’apprentissage",
+    "le centre et France Travail": "le centre et l’employeur",
+    "en lien avec France Travail": "en lien avec l’employeur",
+    "avec le stagiaire et France Travail": "avec le stagiaire et son employeur",
+    "informe France Travail des absences": "informe l’employeur des absences",
+    "au dispositif AFC": "au parcours en alternance",
+    "du présent contrat": "de la présente convention",
+    "au présent contrat": "à la présente convention",
+    "le présent contrat": "la présente convention",
+    "Le présent contrat": "La présente convention",
+}
+
+
+def _article(document, number):
+    # The règlement intérieur restarts the numbering after the signature.
+    for paragraph in document.paragraphs:
         title = paragraph.text.strip()
-        if title.startswith("Signature du contrat de formation"):
-            break  # The attached règlement intérieur restarts the article numbering.
+        if title.startswith(("Signature du contrat", "Signature de la convention")):
+            break
         if re.match(rf"^Article\s+{number}\s*[-–—]", title, re.I):
-            found.append(paragraph)
-    if len(found) != 1:
-        raise ValueError(f"Modèle alternance : article {number} introuvable ou ambigu.")
-    return found[0]
+            return paragraph._p
+    raise ValueError(f"Article {number} introuvable dans le modèle de convention.")
+
+
+def _use_course_articles(agreement, course, first, following):
+    """Keep the original course paragraphs and tables up to the next heading."""
+    course_body = course.element.body
+    start = course_body.index(_article(course, first))
+    end = course_body.index(_article(course, following))
+    body = agreement.element.body
+    next_article = _article(agreement, following)
+    for node in list(body)[body.index(_article(agreement, first)):body.index(next_article)]:
+        body.remove(node)
+    for node in list(course_body)[start:end]:
+        next_article.addprevious(deepcopy(node))
 
 
 def adapt(path):
-    doc = Document(path)
-    body = doc.element.body
-    article7, article8, article10 = (_article(doc, n) for n in (7, 8, 10))
-    start, middle, end = (body.index(p._p) for p in (article7, article8, article10))
-    if not start < middle < end:
-        raise ValueError("Modèle alternance : structure financière inattendue.")
-    # Replace the entire paid-contract block, including its tables, the
-    # embedded Article 9 heading in APS, and the CPF cancellation appendix.
-    prototype = next((p for p in doc.paragraphs
-                      if start < body.index(p._p) < middle and p.text.strip()), None)
-    if prototype is None:
-        raise ValueError("Modèle alternance : paragraphe de référence manquant.")
-    for node in list(body)[start:end]:
-        body.remove(node)
+    course = Document(path)
+    agreement = Document(AFC_TEMPLATE)
+    _use_course_articles(agreement, course, 1, 7)    # Programme, dates, assessment and award
+    _use_course_articles(agreement, course, 10, 11)  # Course-specific resits or attendance validation
 
-    def add(source, value, heading=False):
-        node = deepcopy(source._p)
-        article10._p.addprevious(node)
-        p = Paragraph(node, doc)
-        _write(p, value)
-        p.paragraph_format.page_break_before = False
-        p.paragraph_format.keep_with_next = heading
-        return p
-
-    add(article7, "Article 7 - Admission et renoncement", True)
-    add(prototype, "L’entrée en formation est organisée dans le cadre du parcours sécurité en alternance. En cas de renoncement, le stagiaire en informe sans délai Intégrale Academy afin d’examiner les suites de son parcours.")
-    add(article8, "Article 8 - Dispositions financières", True)
-    table = doc.add_table(rows=2, cols=2)
-    for row, values in zip(table.rows, (("DISPOSITIF", "RESTE À CHARGE STAGIAIRE"),
-                                       ("Parcours sécurité en alternance", "0 €"))):
-        for cell, value in zip(row.cells, values):
-            cell.text = value
-    article10._p.addprevious(table._tbl)
-    add(prototype, "La formation est prise en charge dans le cadre du parcours sécurité en alternance. Aucun frais pédagogique n’est dû par le stagiaire. Aucun montant n’est prélevé sur son compte personnel de formation au titre de cette convention.")
-    add(prototype, "Les conditions de financement et de règlement relèvent des accords conclus entre les organismes concernés. Une modification ou un refus de prise en charge ne crée pas de dette de frais pédagogiques à la charge du stagiaire. Aucun acompte, échéancier ou paiement de frais pédagogiques n’est demandé.")
-    add(prototype, "Le stagiaire s’engage à suivre les enseignements, respecter le planning et le règlement intérieur, signer les émargements et participer aux évaluations prévues.")
-    add(article8, "Article 9 - Interruption de stage", True)
-    add(prototype, "En cas d’absence, d’interruption, d’abandon ou de force majeure, le stagiaire prévient sans délai Intégrale Academy. Les possibilités de poursuite, de report ou d’interruption sont examinées avec les organismes concernés. Aucune pénalité ni facturation de frais pédagogiques n’est due par le stagiaire.")
-    add(prototype, "En cas d’annulation ou d’interruption du fait de l’organisme de formation, le stagiaire est informé des suites proposées. Lorsque l’autorisation préalable CNAPS est nécessaire et n’a pas été obtenue avant l’entrée en formation, les possibilités de report ou d’annulation sont examinées avec le stagiaire.")
-
-    # Remove financial liability also found in the pedagogical completion
-    # clauses and fixed re-examination fees, outside Articles 7–9.
+    body = agreement.element.body
     for node in list(body.iter(qn("w:p"))):
-        p = Paragraph(node, doc)
-        value = p.text.strip()
-        if value == "Contrat de formation professionnelle":
-            _write(p, "Convention de formation professionnelle")
-        elif re.search(r"(?i)articles?\s+L\.?\s*6353[-– ]", value) and value.startswith("("):
-            _write(p, "Parcours sécurité en alternance")
-        elif value.startswith(("En conséquence, les dispositions financières prévues", "Lorsque le défaut d’assiduité")):
-            _write(p, "Les conséquences d’un défaut d’assiduité sont examinées dans le cadre du parcours, sans frais pédagogiques à la charge du stagiaire.")
-        elif re.match(r"^(La représentation à l.examen|La journée de rattrapage).*factur", value, re.I):
-            _write(p, "Les modalités de nouvelle présentation ou de rattrapage sont examinées avec l’équipe pédagogique dans le cadre du parcours.")
-        elif value.startswith("Signature du contrat de formation"):
-            _write(p, "Signature de la convention de formation")
-        elif "présent contrat" in value or "Présent contrat" in value:
-            new = value
-            for old, replacement in (("du présent contrat", "de la présente convention"),
-                                     ("au présent contrat", "à la présente convention"),
-                                     ("le présent contrat", "la présente convention"),
-                                     ("Le présent contrat", "La présente convention"),
-                                     ("présent contrat", "présente convention")):
-                new = new.replace(old, replacement)
-            _write(p, new)
+        paragraph = Paragraph(node, agreement)
+        value = paragraph.text.strip()
+        if value == "France Travail":  # Payer cells in both financial tables.
+            _write(paragraph, "OPCO de l’employeur")
+        elif value.startswith("En conséquence, les dispositions financières prévues"):
+            _write(paragraph, "Les conséquences d’un défaut d’assiduité sont examinées avec l’équipe pédagogique et l’employeur. Aucun frais pédagogique n’est dû par le stagiaire.")
+        elif (value.startswith(("Lorsque le défaut d’assiduité", "De plus, conformément à l’article R6341-45"))
+              or re.match(r"^(La représentation à l.examen|La journée de rattrapage).*factur", value, re.I)):
+            node.getparent().remove(node)
+        else:
+            updated = value
+            for original, replacement in SCHEME_TERMS.items():
+                updated = updated.replace(original, replacement)
+            if updated != value:
+                _write(paragraph, updated)
 
-    # Fail closed if a subsequent edit of a standard model reintroduces
-    # the usual personal-liability clauses outside the replaced articles.
-    text = "\n".join(Paragraph(n, doc).text for n in body.iter(qn("w:p")))
+    text = "\n".join(Paragraph(n, agreement).text for n in body.iter(qn("w:p")))
     if "0 €" not in text or re.search(
-        r"tenu de payer|part non financée devra être réglée|sommes non prises en charge restent dues|"
+        r"\bAFC\b|France Travail|\{\{\s*(?:afc_|reference_marche)|tenu de payer|"
+        r"part non financée devra être réglée|sommes non prises en charge restent dues|"
         r"prestations effectivement dispensées sont dues|sommes restant dus.*demeurent exigibles|"
         r"stagiaire s.engage à régler|solde restant dû|(?:est|sont) facturée?s?\s*:", text, re.I
     ):
-        raise ValueError("Modèle alternance : clause financière individuelle résiduelle.")
-    doc.save(path)
+        raise ValueError("Modèle alternance : vérifiez les clauses de financement de la convention.")
+    agreement.save(path)

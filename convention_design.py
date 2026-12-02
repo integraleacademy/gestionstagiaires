@@ -458,12 +458,16 @@ def _content(document):
 def _article_flow(document):
     """Keep articles that fit a page together; long articles break between paragraphs."""
     children = list(document.element.body)
+    funded = any(t.cell(0, 0).text.startswith("FINANCEUR\n") for t in document.tables)
     first_article = True
     for i, node in enumerate(children):
-        if node.tag != qn("w:p") or not ARTICLE.match(Paragraph(node, document).text):
+        if node.tag != qn("w:p"):
             continue
-        if first_article:
-            Paragraph(node, document).paragraph_format.page_break_before = True
+        heading = Paragraph(node, document)
+        if not ARTICLE.match(heading.text):
+            continue
+        if first_article or (funded and heading.text.startswith("Article 9 - Interruption de stage")):
+            heading.paragraph_format.page_break_before = True
             first_article = False
         paragraphs = []
         estimated_height = 0
@@ -489,16 +493,16 @@ def _article_flow(document):
                         heights.append(sum((max(1, math.ceil(len(Paragraph(p, document).text) / (92 / len(cells))))) * 15 + 5
                                            for p in cell.xpath(".//w:p")) + 18)
                     estimated_height += max(heights, default=0)
-        financial = "dispositions financières" in Paragraph(node, document).text.lower()
+        financial = "dispositions financières" in heading.text.lower()
         if financial:
-            Paragraph(node, document).paragraph_format.page_break_before = True
+            heading.paragraph_format.page_break_before = True
         compact = estimated_height <= 560 or financial
         for p in paragraphs:
             fmt = Paragraph(p, document).paragraph_format
             fmt.keep_together = True
             # Fit a compact course description alongside Article 1, instead of
             # stranding the short object clause alone on an almost empty page.
-            if compact and re.match(r"^Article\s+2\s*[-–]", Paragraph(node, document).text, re.I) and p is not node:
+            if compact and re.match(r"^Article\s+2\s*[-–]", heading.text, re.I) and p is not node:
                 fmt.line_spacing = 1.25
                 fmt.space_after = Pt(5)
             if compact:
@@ -556,7 +560,11 @@ def style_document(document, *, reference_key=None):
         if text.startswith(("Le prix ", "Engagement du stagiaire")):
             _panel(table, PALE if text.startswith("Le prix ") else CREAM)
             continue
-        if len(text) < 240 and len(table.cell(0, 0).paragraphs) == 1 and not text.startswith(("Contrat de formation", "Convention de formation", "Convention de mise à disposition", "RÈGLEMENT")):
+        # A funded agreement's explanatory sentence stays below the summary
+        # as body text, whatever the length of the scheme or market reference.
+        if len(text) < 240 and len(table.cell(0, 0).paragraphs) == 1 and not text.startswith((
+                "Contrat de formation", "Convention de formation", "Convention de mise à disposition",
+                "RÈGLEMENT", "La formation est prise en charge ")):
             _panel(table, CREAM, GOLD, prominent=True)
             continue
         for index, p in enumerate(table.cell(0, 0).paragraphs):
