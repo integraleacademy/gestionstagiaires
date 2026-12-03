@@ -41,6 +41,8 @@ def post_worker_init(worker):
     session_catalogue.start_worker(legacy_app)
     from vtc_elearning_activation import start_worker
     start_worker(legacy_app)
+    import room_rental
+    room_rental.retry_worker(legacy_app)
     import parcours_alternance
     parcours_alternance.start_worker(legacy_app)
     import exam_retakes
@@ -52,7 +54,7 @@ def post_worker_init(worker):
 
 def worker_exit(server, worker):
     import app as legacy_app
-    for name in ("session_catalogue_worker", "campus_directory", "qonto_webhook_worker", "vtc_elearning_worker", "parcours_alternance_worker", "exam_retakes_worker", "afc_training_mail_worker", "convocation_jobs"):
+    for name in ("session_catalogue_worker", "campus_directory", "qonto_webhook_worker", "vtc_elearning_worker", "parcours_alternance_worker", "room_rental_worker", "exam_retakes_worker", "afc_training_mail_worker", "convocation_jobs"):
         state = legacy_app.app.extensions.get(name)
         if state:
             state["stop"].set()
