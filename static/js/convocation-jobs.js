@@ -21,15 +21,15 @@
     if (!result) throw new Error("Suivi interrompu. Réessayez pour vérifier cette même demande.");
     if (!response.ok || result.ok !== true) {
       const finished = response.headers.get("X-Convocation-Job-State") === "finished";
-      if (finished || (response.status < 500 && response.status !== 429)) forget(storageKey);
-      throw new Error(result.error || "Le traitement de la convocation a échoué.");
+      if (!result.uncertain && (finished || (response.status < 500 && response.status !== 429))) forget(storageKey);
+      throw new Error(result.error || "Le traitement du document a échoué.");
     }
     if (response.status !== 202) forget(storageKey);
     return result;
   }
 
   async function submit(url, payload = {}) {
-    const storageKey = "convocation-job:" + new URL(url, location.href).pathname;
+    const storageKey = "convocation-job:" + new URL(url, location.href).pathname + (payload.force_new ? ":renew" : "");
     const response = await fetch(url, {
       method: "POST",
       headers: {
@@ -42,7 +42,7 @@
     const result = await read(response, storageKey);
     if (response.status !== 202) return { result };
     const statusUrl = result.status_url && new URL(result.status_url, location.href);
-    if (!statusUrl || statusUrl.origin !== location.origin) throw new Error("Le suivi de la convocation est indisponible.");
+    if (!statusUrl || statusUrl.origin !== location.origin) throw new Error("Le suivi du document est indisponible.");
     return { storageKey, statusUrl, result };
   }
 
@@ -67,5 +67,22 @@
     }
   }
 
-  window.convocationJobs = { submit, wait };
+  async function sendConvention(url, payload, workStudy) {
+    if (workStudy) {
+      try {
+        return await wait(await submit(url, payload));
+      } catch (error) {
+        return {ok: false, error: error.message};
+      }
+    }
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Accept": "application/json"},
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json().catch(() => ({}));
+    return response.ok ? result : {...result, ok: false};
+  }
+
+  window.convocationJobs = { submit, wait, sendConvention };
 })();

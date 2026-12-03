@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+<script src="{{ url_for('static', filename='js/convocation-jobs.js', v='20261203-conventions') }}"></script>
 <script src="{{ url_for('static', filename='js/cnaps-card.js', v='20261126-nub') }}"></script>
 <style>
 #despKickoffDialog {width:min(680px,calc(100vw - 24px))}
@@ -3952,13 +3953,10 @@ document.querySelectorAll("select.sel").forEach(sel=>{
     if(conventionPayload.send_convention === false || !result.convention_signature_url){ continueAfterConvention(); return; }
     window.showConventionTransmissionProgress?.();
     try{
-      const response = await fetch(result.convention_signature_url, {
-        method: "POST", headers: {"Content-Type":"application/json", "Accept":"application/json"},
-        body: JSON.stringify(conventionPayload)
-      });
-      const payload = await response.json().catch(()=> ({}));
+      const payload = await window.convocationJobs.sendConvention(
+        result.convention_signature_url, conventionPayload, result.alternance_convention === true);
       window.hideConventionTransmissionProgress?.();
-      if(response.ok && payload.ok){
+      if(payload.ok){
         await (window.showConventionResult?.({
           type: payload.email_ok ? "success" : "warning",
           title: payload.email_ok ? "Convention envoyée" : "Demande créée",

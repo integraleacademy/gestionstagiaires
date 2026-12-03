@@ -107,3 +107,22 @@ test('a confirmed terminal PDF generation failure can be retried after correctin
   await retry.jobs.submit(send);
   assert.notEqual(retry.calls[0].headers['Idempotency-Key'], first.calls[0].headers['Idempotency-Key']);
 });
+
+test('work-study signature waits for final email result and keeps the key after an uncertain delivery', async () => {
+  const url = '/api/sessions/s/stagiaires/t/convention/signature/create';
+  const storage = new Map();
+  const uncertain = [409, { ok:false, uncertain:true, error:'Vérifiez dans Yousign.' }, {'X-Convocation-Job-State':'finished'}];
+  const initial = fixture([queued, uncertain], storage);
+  assert.equal((await initial.jobs.sendConvention(url, {}, true)).error, 'Vérifiez dans Yousign.');
+  const retry = fixture([uncertain], storage);
+  await retry.jobs.sendConvention(url, {}, true);
+  assert.equal(retry.calls[0].headers['Idempotency-Key'], initial.calls[0].headers['Idempotency-Key']);
+  const delivered = [200, {ok:true, email_ok:true, status:'ongoing'}];
+  const renewed = fixture([queued, delivered], storage);
+  assert.equal((await renewed.jobs.sendConvention(url, {force_new:true}, true)).email_ok, true);
+  assert.notEqual(renewed.calls[0].headers['Idempotency-Key'], initial.calls[0].headers['Idempotency-Key']);
+  const personal = fixture([delivered]);
+  assert.equal((await personal.jobs.sendConvention(url, {training_price:'1700'}, false)).email_ok, true);
+  assert.equal(personal.calls.length, 1);
+  assert.equal(personal.calls[0].headers.Prefer, undefined);
+});

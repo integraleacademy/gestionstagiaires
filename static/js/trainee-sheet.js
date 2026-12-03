@@ -1392,15 +1392,8 @@ function updateDocsRelanceState(status, plannedDateIso){
     try{
       await saveVaeConventionFinancing(payload);
       window.showConventionTransmissionProgress?.();
-      const response = await fetch(vaeConventionConfig.signatureUrl, {
-        method: "POST",
-        headers: {"Content-Type":"application/json", "Accept":"application/json"},
-        body: JSON.stringify({...payload, force_new: !!options.forceNew})
-      });
-      const data = await response.json().catch(()=>({}));
-      if(!response.ok || data.ok === false){
-        throw new Error(data.error || "Envoi Yousign impossible.");
-      }
+      const data = await window.convocationJobs.sendConvention(
+        vaeConventionConfig.signatureUrl, {...payload, force_new: !!options.forceNew}, sheetContext.alternanceConvention === true);
       window.hideConventionTransmissionProgress?.();
       await (window.showConventionResult?.({
         title: vaeConventionConfig.isVae ? "Convention VAE envoyée" : "Convention envoyée",
