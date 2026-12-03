@@ -79,6 +79,20 @@ def test_availability_subtracts_existing_qonto_installments(additional):
     assert additional.create.call_count == 1
 
 
+def test_copied_bank_reference_counts_towards_coverage_before_scheduling(additional):
+    additional.subscriptions.append({
+        **additional.subscriptions[0], "id": "bank-replacement", "status": "scheduled",
+        "initial_collection_date": additional.schedule[1]["date"],
+        "reference": f"Client test Référence RUM-TEST Référence transaction {additional.line_id} - échéance 2/2",
+    })
+    result = availability(additional)
+    assert result.status_code == 200, result.json
+    assert result.json["covered"] and result.json["availableCents"] == 0
+    assert result.json["scheduledCents"] == 95000
+    assert preview(additional).status_code == 409
+    assert additional.create.call_count == 1
+
+
 def test_confirm_appends_one_installment_and_preserves_original_subscription(additional):
     initial_line = copy.deepcopy(stored_line(additional))
     original_id = additional.subscriptions[0]["id"]
