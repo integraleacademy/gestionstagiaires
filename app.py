@@ -43248,6 +43248,15 @@ def _qonto_subscription_reference(subscription: Dict[str, Any]) -> str:
     ).strip()
 
 
+def _qonto_billing_reference_key(reference: str) -> str:
+    """Extract the exact billing reference preceding Qonto's installment details."""
+    header = reference.partition(' - ')[0].strip().casefold()
+    # Manually copied labels can include the debtor and mandate before the
+    # transaction field. Some copies spell that field « Référence ransaction ».
+    field = re.search(r'(?:^|\s)r[ée]f[ée]rence\s+t?ransaction[\s:]+(\S+)$', header)
+    return field.group(1) if field else header
+
+
 def _qonto_reference_schedule_position(reference: Any) -> Tuple[int, int, bool]:
     raw = unicodedata.normalize('NFKD', str(reference or ''))
     normalized = ''.join(character for character in raw if not unicodedata.combining(character)).lower()
@@ -43508,7 +43517,7 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
         str(subscription.get('id') or '')
         for subscription in subscriptions
         if str(subscription.get('id') or '')
-        and str(_qonto_subscription_reference(subscription)).split(' - ', 1)[0].strip().casefold()
+        and _qonto_billing_reference_key(_qonto_subscription_reference(subscription))
         in line_reference_tokens
     }
     if matching_reference_ids:
@@ -46801,7 +46810,7 @@ def _manual_bank_debit_totals(line):
         for sub in _bank_view_pages(list_qonto_direct_debit_subscriptions,
                                     ('direct_debit_subscriptions', 'subscriptions', 'items')):
             sid = sub.get('id')
-            reference = _qonto_subscription_reference(sub).split(' - ', 1)[0].strip().casefold()
+            reference = _qonto_billing_reference_key(_qonto_subscription_reference(sub))
             if sid and (sid in owned or (_qonto_subscription_mandate_id(sub) == mandate and reference in references)):
                 owned.add(sid)
                 subscriptions[sid] = sub
@@ -47652,7 +47661,7 @@ def _trainee_bank_schedule(lines, *, verify_returns=False):
     for sub in _bank_view_pages(list_qonto_direct_debit_subscriptions, ('direct_debit_subscriptions', 'subscriptions', 'items')):
         sid = sub.get('id')
         reference = _qonto_subscription_reference(sub)
-        invoice = reference.split(' - ', 1)[0].strip().casefold()
+        invoice = _qonto_billing_reference_key(reference)
         if not sid or (sid not in known_subscriptions and (_qonto_subscription_mandate_id(sub), invoice) not in references):
             continue
         bank_accounts[sid] = sub.get('bank_account_id')
@@ -51496,7 +51505,7 @@ def _additional_debit_bank_cover(line, remote, upcoming, history):
             continue
         if str(sub.get('status') or '').lower() in {'canceled', 'cancelled', 'completed'}:
             continue
-        reference = _qonto_subscription_reference(sub).split(' - ', 1)[0].strip().removesuffix('-PROFORMA').casefold()
+        reference = _qonto_billing_reference_key(_qonto_subscription_reference(sub)).removesuffix('-proforma')
         if str(sub.get('id') or '') not in ids and reference not in tokens:
             raise ValueError('Un autre prélèvement utilise ce mandat sans être rattaché à la facture. Vérifiez Qonto.')
     proof = hashlib.sha256(json.dumps(

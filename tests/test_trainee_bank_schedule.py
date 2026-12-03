@@ -44,6 +44,50 @@ def test_incomplete_pages_do_not_return_zero_or_partial_history():
             gestion._trainee_bank_schedule([{'qonto_direct_debit_subscription_id': 'sub'}])
 
 
+def test_refresh_finds_replacements_with_copied_transaction_references(monkeypatch):
+    line = {'id': gestion._billing_line_id('S', 'T', 'PERSONNEL'), 'qontoInvoiceNumber': 'F-123',
+            'qonto_direct_debit_mandate_id': 'mandat', 'financingType': 'PERSONNEL'}
+    old = subscription('old', None, f"{line['id']} - échéance 1/3", status='canceled')
+    prefix = 'Client test Référence RUM-TEST '
+    plans = []
+    for index, (amount, label, key) in enumerate([
+        ('100.00', 'Référence transaction', line['id']),
+        ('150.00', 'Référence transaction', line['qontoInvoiceNumber']),
+        ('75.00', 'Référence ransaction', line['id']),
+    ], start=1):
+        day = f'2999-0{index}-15'
+        plans.append(subscription(f'new-{index}', day, f'{prefix}{label} {key} - échéance {index}/3',
+                                  initial_collection_date=day, amount={'value': amount, 'currency': 'EUR'}))
+    foreign = [
+        dict(plans[0], id='other-mandate', direct_debit_mandate_id='other'),
+        dict(plans[1], id='other-invoice', reference=f'{prefix}Référence transaction F-1230 - échéance 1/3'),
+        dict(plans[2], id='mandate-only', reference=prefix.strip()),
+    ]
+    monkeypatch.setattr(gestion, 'list_qonto_direct_debit_subscriptions',
+                        lambda *args, **kwargs: {'items': [old, *plans, *foreign]})
+    monkeypatch.setattr(gestion, 'list_qonto_direct_debit_collections', lambda **kwargs: {'items': []})
+    monkeypatch.setattr(gestion, 'load_data', lambda: {})
+    monkeypatch.setattr(gestion, '_billing_lines_for_trainee_session', lambda *_: [line])
+    monkeypatch.setattr(gestion, '_financing_partner_module_enabled', lambda: True)
+    client = gestion.app.test_client()
+    with client.session_transaction() as auth:
+        auth.update(admin_logged_in=True, admin_role='admin')
+    with patch.object(gestion, '_qonto_request') as remote, patch.object(gestion, 'save_data') as save:
+        for _ in range(2):
+            response = client.get('/api/billing/trainee/T/session/S/bank-schedule')
+            assert response.status_code == 200
+            assert [(r['id'], r['date'], r['remaining_cents']) for r in response.json['upcoming']] == [
+                ('new-1', '2999-01-15', 10000), ('new-2', '2999-02-15', 15000), ('new-3', '2999-03-15', 7500)]
+            assert [r['id'] for r in response.json['changes']] == ['old']
+            assert response.json['history'] == []
+        assert gestion._manual_bank_debit_totals(line) == (32500, 0)
+        assert gestion._recover_qonto_installments_for_mandate(line, 'mandat') == 4
+        assert {r['qonto_direct_debit_subscription_id'] for r in line['directDebitInstallments']} == {
+            'old', 'new-1', 'new-2', 'new-3'}
+        remote.assert_not_called()
+        save.assert_not_called()
+
+
 def test_bank_route_forbids_partner_and_does_not_call_qonto():
     client = gestion.app.test_client()
     url = '/api/billing/trainee/T/session/S/bank-schedule'
