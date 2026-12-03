@@ -23,6 +23,7 @@
     <dl class="vtc-facts">
       <div><dt>Adresse e-mail</dt><dd><a href="mailto:{{ row.person.email }}">{{ row.person.email }}</a>{% if not row.verified_at %}<small>Confirmation en attente</small>{% endif %}</dd></div>
       <div><dt>Téléphone</dt><dd><a href="tel:{{ row.person.phone }}">{{ row.person.phone }}</a></dd></div>
+      <div><dt>Origine de la demande</dt><dd>{{ row.get('discovery_source') or 'Non renseignée' }}</dd></div>
       <div><dt>Centre d’examen</dt><dd>{{ centres.get(row.exam_centre, 'À préciser') }}</dd></div>
       <div><dt>Date d’examen</dt><dd>{{ row.exam_date|vtc_date if row.exam_date else 'À confirmer par la CMA' }}</dd></div>
       {% if row.slot %}<div><dt>Formation à Puget-sur-Argens</dt><dd>{{ row.slot.day|vtc_date }} · {{ row.slot.start }} – {{ row.slot.end }}<small>{{ row.slot.trainer }}</small></dd></div>{% endif %}

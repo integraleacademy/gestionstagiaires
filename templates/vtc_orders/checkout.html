@@ -16,6 +16,8 @@
 <div class="fields">
 {% for key,label,ac,type,maximum in [('first_name','Prénom','given-name','text',80),('last_name','Nom','family-name','text',80),('email','Adresse e-mail','email','email',254),('phone','Téléphone mobile','tel','tel',30),('address','Adresse','street-address','text',160),('city','Ville','address-level2','text',90),('zip_code','Code postal','postal-code','text',12),('country_code','Code pays (FR pour France)','country','text',2)] %}
 {% if offer!='cpf' or key in ['first_name','last_name','email','phone'] %}<label>{{label}}<input required type="{{type}}" name="{{key}}" autocomplete="{{ac}}" maxlength="{{maximum}}" value="{{request.form.get(key,'FR' if key=='country_code' else '')}}"></label>{% endif %}{% endfor %}
+<label>Comment avez-vous connu Intégrale Academy ? <small>(facultatif)</small>
+<select name="discovery_source"><option value="">Choisir une réponse</option>{% for source in discovery_sources %}<option value="{{ source }}" {% if request.form.get('discovery_source') == source %}selected{% endif %}>{{ source }}</option>{% endfor %}</select></label>
 </div><div class="section-heading"><span>02</span><div><h2>Votre examen</h2><p>Le véhicule est proposé exclusivement dans les deux centres ci-dessous.</p></div></div><div class="fields">
 <label>Centre de votre examen pratique
 <select required name="exam_centre"><option value="">Choisissez votre centre</option>{% for code, name in centres.items() %}<option value="{{code}}" {{'selected' if request.form.get('exam_centre')==code}}>{{name}}</option>{% endfor %}</select></label>

@@ -18,6 +18,11 @@ from vtc_order_store import Store
 
 PARIS = ZoneInfo("Europe/Paris")
 ORIGIN = "https://admissions.integraleconnect.com"
+DISCOVERY_SOURCES = (
+    "Parcoursup", "Google", "Instagram", "TikTok", "Facebook", "LinkedIn",
+    "Salon ou forum", "Bouche-à-oreille", "Lycée ou conseiller d’orientation",
+    "France Travail", "Autre",
+)
 STAGES = {"verify":"Adresse e-mail à confirmer", "calendar":"Rendez-vous CPF avec Cassandre",
           "planning":"Créneau de formation à fixer", "availability":"Créneau d’examen à confirmer",
           "contract":"Contrat à signer", "delivery":"Prestations à réaliser", "billing":"Règlement à suivre",
@@ -209,6 +214,9 @@ def clean_person(form, host, offer):
 
 def new_order(host, form, offer, oid):
     person = clean_person(form, host, offer)
+    discovery_source = form.get("discovery_source", "").strip()
+    if discovery_source and discovery_source not in DISCOVERY_SOURCES:
+        raise ValueError("Choisissez une réponse dans la liste des canaux de découverte.")
     if form.get("accepted") != "yes":
         raise ValueError("Veuillez prendre connaissance des modalités de votre formule et de la consigne CMA.")
     centre = form.get("exam_centre", "")
@@ -222,7 +230,7 @@ def new_order(host, form, offer, oid):
     total = 15000 if offer=="vehicule" else 60000
     return {"id":oid, "access_key":secrets.token_urlsafe(32), "created":time.time(), "submitted_at":exam_retakes.now(), "offer":offer, "kind":"VTC pratique",
             "stage":"verify","status":"queued","person":person,"exam_centre":centre,"exam_date":day,"days":[],"accepted_at":exam_retakes.now(),
-            "selected_slot":form.get("slot_id","")[:64] if offer=="formation" else "",
+            "discovery_source":discovery_source, "selected_slot":form.get("slot_id","")[:64] if offer=="formation" else "",
             "total_cents":total, "purchase_order":"VTC-"+oid, "invoice_title":OFFERS[offer],
             "billing_lines":[{"label":OFFERS[offer]+" – examen VTC","unit_cents":total,"total_cents":total,"quantity":1}],
             "vat_rate":"0", "vat_exemption":"" if offer=="vehicule" else "S261",
@@ -281,7 +289,7 @@ def register(app, host):
         return (dt.date.fromisoformat(exam_retakes.today()) + dt.timedelta(days=15)).isoformat()
 
     def render(template, **values):
-        return render_template("vtc_orders/"+template+".html", csrf=csrf_token(), offers=OFFERS, stages=STAGES,
+        return render_template("vtc_orders/"+template+".html", csrf=csrf_token(), offers=OFFERS, stages=STAGES, discovery_sources=DISCOVERY_SOURCES,
                                centres=CENTRES, area=AREA, cma=CMA, booking=BOOKING, today=exam_retakes.today(),
                                payment_method=finance.method, methods=finance.METHODS, money=exam_retakes.money,
                                agreement_state=agreements.state, agreement_labels=agreements.LABELS, **values)
