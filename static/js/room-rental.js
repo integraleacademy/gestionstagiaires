@@ -11,7 +11,7 @@
   function heroSlide(index) {
     heroIndex = wrapIndex(index);
     const photo = photos[heroIndex];
-    hero.srcset = `${photo.small} 820w, ${photo.src} ${heroIndex === 0 ? 1920 : 1500}w`;
+    hero.srcset = `${photo.small} 820w, ${photo.src} ${photo.width}w`;
     hero.src = photo.src;
     hero.alt = photo.alt;
     byId('hero-count').textContent =
@@ -68,6 +68,7 @@
     url
   } = calendar.dataset;
   const selection = new Set(Array.from(fields.querySelectorAll('input'), el => el.value));
+  const knownAvailability = new Map();
   const returnedDate = form.elements.first.value;
   if (!selection.size && returnedDate) selection.add(returnedDate);
   const initial = [...selection].sort()[0]?.slice(0, 7);
@@ -76,11 +77,40 @@
   let failed = false;
   let loading = false;
   let requestNumber = 0;
-  const hours = {
-    day: '9 h – 17 h',
-    am: '9 h – 13 h',
-    pm: '13 h – 17 h'
-  };
+  const pricing = JSON.parse(form.dataset.pricing);
+  const catering = Array.from(form.querySelectorAll('input[name="catering"]'));
+  function updateCatering() {
+    const eligible = Number(form.elements.people.value) >= Number(form.dataset.cateringMinimum);
+    for (const option of catering) {
+      option.disabled = !eligible;
+      if (!eligible) option.checked = false;
+    }
+  }
+  form.elements.people.addEventListener('input', updateCatering);
+  updateCatering();
+
+  function showPrice(slot) {
+    const count = selection.size;
+    byId('price-summary').hidden = !count;
+    if (!count) return;
+    const rate = pricing.cents[slot === 'day' ? 'day' : 'half'];
+    const units = count * pricing.halfDays[slot];
+    let discount = 0;
+    for (const [days, percent] of pricing.discounts) {
+      if (units >= days * 2) discount = percent;
+    }
+    const total = Math.round(rate * count * (100 - discount) / 100);
+    const amount = new Intl.NumberFormat('fr-FR', {
+      minimumFractionDigits: total % 100 ? 2 : 0,
+      maximumFractionDigits: 2
+    });
+    const duration = slot === 'day' ? 'journée' : 'demi-journée';
+    const detail = [`${count} ${duration}${count > 1 ? 's' : ''}`];
+    if (discount) detail.push(`remise de ${discount} % incluse`);
+    detail.push('hors restauration');
+    byId('rent-total').textContent = amount.format(total / 100) + ' € HT';
+    byId('rent-detail').textContent = detail.join(' · ');
+  }
   const statusLabels = {
     free: 'disponible',
     busy: 'occupé',
@@ -128,7 +158,8 @@
     byId('month-name').textContent = monthLabel.format(firstDate);
     byId('month-prev').disabled = month <= first;
     byId('month-next').disabled = month >= last;
-    byId('slot-hours').textContent = hours[slot] + ' · heure de Paris';
+    byId('slot-hours').textContent = form.querySelector('[name="slot"]:checked').dataset.hours + ' · heure de Paris';
+    showPrice(slot);
     for (let i = 0; i < (firstDate.getUTCDay() + 6) % 7; i++) grid.append(document.createElement('span'));
     let unknown = false;
     for (let d = 1; d <= count; d++) {
@@ -185,7 +216,10 @@
       if (!reply.ok) throw Error();
       const result = await reply.json();
       if (!result.days) throw Error();
-      if (number === requestNumber) data = result.days;
+      if (number === requestNumber) {
+        data = result.days;
+        for (const [date, availability] of Object.entries(data)) knownAvailability.set(date, availability);
+      }
     } catch {
       if (number === requestNumber) failed = true;
     } finally {
@@ -208,7 +242,7 @@
   byId('month-prev').addEventListener('click', () => navigate(-1));
   byId('month-next').addEventListener('click', () => navigate(1));
   form.querySelectorAll('[name="slot"]').forEach(el => el.addEventListener('change', () => {
-    const invalid = [...selection].filter(d => data?.[d]?.[el.value] === 'busy');
+    const invalid = [...selection].filter(d => knownAvailability.get(d)?.[el.value] === 'busy');
     invalid.forEach(d => selection.delete(d));
     draw();
     if (invalid.length) byId('cal-notice').textContent =
