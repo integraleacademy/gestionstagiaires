@@ -305,3 +305,26 @@ def test_existing_invoice_keeps_its_original_link(host):
     assert store.get(oid)["billing_flow"] == "invoice_first"
     assert store.get(oid)["payment_url"] == host.payment_link["url"]
     assert not creations(host, "/v2/payment_links") and not creations(host, "/v2/client_invoices")
+
+
+@pytest.mark.parametrize("offer,source", [("vehicule","Google"), ("formation","Bouche-à-oreille"), ("cpf","")])
+def test_discovery_source_from_checkout_to_order_file(host, offer, source):
+    from jinja2 import ChoiceLoader, DictLoader
+    host.app.jinja_loader = ChoiceLoader([DictLoader({"base.html":"{% block content %}{% endblock %}"}), host.app.jinja_loader])
+    host._is_external_partner_session = lambda: False
+    host._current_partner_id = lambda: ""
+    client = host.app.test_client()
+    path = "/vtc/commande/" + offer
+    form = html.fromstring(client.get(path).data)
+    assert "Instagram" in form.xpath('//select[@name="discovery_source"]/option/text()')
+    fields = dict(first_name="Lou", last_name="TEST", email="test@example.test", phone="0600000000",
+                  address="Rue Test", zip_code="83480", city="Puget", accepted="yes", admissible="yes", exam_centre="06",
+                  csrf_token=form.xpath('//input[@name="csrf_token"]/@value')[0], draft=form.xpath('//input[@name="draft"]/@value')[0])
+    assert client.post(path, data={**fields, "discovery_source":"inconnue"}).status_code == 400
+    assert client.post(path, data={**fields, "discovery_source":source}).status_code == 303
+    row = Store(host).get(fields["draft"])
+    assert row["discovery_source"] == source
+    with client.session_transaction() as state:
+        state["admin_logged_in"] = True
+    detail = client.get("/admin/commandes-vtc/" + row["id"])
+    assert detail.status_code == 200 and (source or "Non renseignée") in detail.text
