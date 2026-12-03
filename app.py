@@ -60,6 +60,7 @@ import exam_retakes
 import qonto_webhook_inbox
 import sqlite3
 import convocation_preview
+import convention_preparation
 import training_convocations
 import academy_convocations
 from training_days import is_aps_working_day as _is_aps_working_day
@@ -37680,8 +37681,6 @@ def create_yousign_convention_signature(session_obj: Dict[str, Any], trainee: Di
     existing_status = _normalize_yousign_status(existing_state.get("status"))
     if has_existing_request and has_active_link and existing_status in {"ongoing", "activated"} and not force_new:
         return existing_state
-    if force_new and has_existing_request:
-        _cancel_yousign_convention_signature(trainee, "other")
     if not _yousign_is_configured():
         raise RuntimeError("Yousign Sandbox n’est pas configuré : vérifiez YOUSIGN_API_KEY et YOUSIGN_WEBHOOK_SECRET dans Render.")
     email = str(trainee.get("email") or "").strip()
@@ -37695,10 +37694,14 @@ def create_yousign_convention_signature(session_obj: Dict[str, Any], trainee: Di
     if not sms_phone:
         raise RuntimeError(YOUSIGN_SMS_PHONE_ERROR_MESSAGE)
 
-    docx_path, pdf_path = _generate_aps_convention_files(session_obj, trainee, session_id, trainee_id)
-    if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) <= 0:
-        raise RuntimeError("Le PDF de convention de formation n’a pas été généré.")
-    yousign_pdf_path, pdf_anchors = _prepare_yousign_pdf_and_fields(pdf_path, signer_index=1)
+    if _is_alternance_convention(session_obj):
+        prepared = convention_preparation.prepared(sys.modules[__name__], session_obj, trainee, session_id, trainee_id)
+        docx_path, pdf_path, yousign_pdf_path, pdf_anchors = prepared.save_for_signature(YOUSIGN_CONVENTION_DIR)
+    else:
+        docx_path, pdf_path = _generate_aps_convention_files(session_obj, trainee, session_id, trainee_id)
+        if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) <= 0:
+            raise RuntimeError("Le PDF de convention de formation n’a pas été généré.")
+        yousign_pdf_path, pdf_anchors = _prepare_yousign_pdf_and_fields(pdf_path, signer_index=1)
     if not os.path.exists(yousign_pdf_path) or os.path.getsize(yousign_pdf_path) <= 0:
         raise RuntimeError("Le PDF nettoyé pour Yousign n’a pas été généré.")
 
@@ -37708,6 +37711,9 @@ def create_yousign_convention_signature(session_obj: Dict[str, Any], trainee: Di
     request_name = f"Convention formation - {training_label} - {first_name} {last_name}".strip()
     external_id = make_yousign_external_id(session_id, trainee_id)
     yousign_environment = _yousign_environment()
+    convocation_jobs.begin_signature_delivery()
+    if force_new and has_existing_request:
+        _cancel_yousign_convention_signature(trainee, "other")
     app.logger.info("[YOUSIGN] create signature request trainee_id=%s environment=%s", trainee_id, yousign_environment)
     signature_request = _yousign_json("POST", "/signature_requests", json={
         "name": request_name,
@@ -41068,7 +41074,7 @@ def _replace_docx_xml_placeholders(docx_path: str, replacements: Dict[str, str],
             _docx_replace_in_paragraph(paragraph, replacements)
     document.save(docx_path)
 
-def _generate_aps_convention_files(session_obj: Dict[str, Any], trainee: Dict[str, Any], session_id: str = "", trainee_id: str = "", *, output_dir: Optional[str] = None) -> Tuple[str, str]:
+def _generate_aps_convention_files(session_obj: Dict[str, Any], trainee: Dict[str, Any], session_id: str = "", trainee_id: str = "", *, output_dir: Optional[str] = None, replacements=None) -> Tuple[str, str]:
     """Generate the convention selected for this person, including reduced VTC offers."""
     if vtc_individual_offers.is_vtc(session_obj) and vtc_individual_offers.reduced(trainee):
         return vtc_individual_offers.convention(
@@ -41093,7 +41099,8 @@ def _generate_aps_convention_files(session_obj: Dict[str, Any], trainee: Dict[st
     shutil.copyfile(template_path, final_docx_path)
     if _is_alternance_convention(session_obj):
         alternance_conventions.adapt(final_docx_path)
-    replacements = _aps_convention_replacements(session_obj, trainee)
+    if replacements is None:
+        replacements = _aps_convention_replacements(session_obj, trainee)
     app.logger.info("Variables convention APS attendues : %s", APS_CONVENTION_VARIABLES)
     app.logger.info("Variables convention APS remplacées : %s", sorted([key for key in APS_CONVENTION_VARIABLES if replacements.get(key)]))
     app.logger.info("Variables convention APS sans valeur : %s", sorted([key for key in APS_CONVENTION_VARIABLES if not replacements.get(key)]))
@@ -53735,6 +53742,7 @@ def _company_convention_form(session_id, trainee_id):
 
 @app.get("/admin/sessions/<session_id>/stagiaires/<trainee_id>/convention/preview")
 @admin_login_required
+@convocation_preview.pollable
 def admin_preview_convention(session_id: str, trainee_id: str):
     data = load_data(run_background_tasks=False)
     s, _, t = _find_session_trainee(data, session_id, trainee_id)
@@ -53747,6 +53755,16 @@ def admin_preview_convention(session_id: str, trainee_id: str):
     if t.get("company_convention"):
         return redirect(url_for("admin_view_original_convention", session_id=session_id, trainee_id=trainee_id))
     try:
+        if _is_alternance_convention(s):
+            prepared = convention_preparation.prepared(
+                sys.modules[__name__], s, t, session_id, trainee_id,
+                cached_only=convocation_preview.browser_request(), wait=bool(g.get("preparing_convocation")))
+            if prepared is None:
+                return convocation_preview.wait_page(document="convention")
+            response = send_file(BytesIO(prepared.files[prepared.signature_name]), mimetype="application/pdf",
+                                 download_name=prepared.signature_name, max_age=0)
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
         with tempfile.TemporaryDirectory(prefix="convention-preview-") as preview_dir:
             _, pdf_path = _generate_aps_convention_files(s, t, session_id, trainee_id, output_dir=preview_dir)
             clean_path, _ = _prepare_yousign_pdf_and_fields(pdf_path)
@@ -53798,6 +53816,9 @@ def api_update_convention_financing(session_id: str, trainee_id: str):
 @admin_login_required
 @admin_write_required
 def api_create_convention_signature(session_id: str, trainee_id: str):
+    host = sys.modules[__name__]
+    if "respond-async" in request.headers.get("Prefer", "").lower():
+        return convocation_jobs.defer(host, "convention_signature", session_id, trainee_id)
     data = load_data()
     s, trainees, t = _find_session_trainee(data, session_id, trainee_id)
     if not s or not t:
@@ -53809,15 +53830,21 @@ def api_create_convention_signature(session_id: str, trainee_id: str):
     if not _automation_is_enabled(s, t):
         return jsonify({"ok": False, "error": "module_locked", "module": "automations"}), 403
     payload = request.get_json(silent=True) or {}
+    if g.get("signature_job") and not _is_alternance_convention(s):
+        return jsonify(ok=False, error="Le parcours de ce dossier a changé. Rouvrez sa fiche."), 409
+    convocation_jobs.remember_fields(t)
     _apply_convention_financing_payload(t, payload, s)
     try:
         force_new = str(payload.get("force_new") or "").lower() in {"1", "true", "yes", "on"}
         state = create_yousign_convention_signature(s, t, session_id, trainee_id, force_new=force_new)
         signature_link = str(state.get("signature_link") or "").strip()
+        if g.get("signature_job") and not force_new and state.get("signature_email_sent_at"):
+            return jsonify(ok=True, email_ok=True, status=state.get("status"))
+        convocation_jobs.begin_signature_delivery()
         email_ok = send_yousign_signature_link_email(s, t, signature_link)
         s["trainees"] = trainees
         s.pop("stagiaires", None)
-        save_data(data)
+        convocation_jobs.save_result(host, data, s, t)
         return jsonify({"ok": True, "email_ok": bool(email_ok), "status": state.get("status")})
     except Exception as exc:
         message = _sanitize_yousign_error(str(exc))
@@ -53827,7 +53854,7 @@ def api_create_convention_signature(session_id: str, trainee_id: str):
         t["updated_at"] = _now_iso()
         s["trainees"] = trainees
         s.pop("stagiaires", None)
-        save_data(data)
+        convocation_jobs.save_result(host, data, s, t)
         return jsonify({"ok": False, "error": message}), 400
 
 

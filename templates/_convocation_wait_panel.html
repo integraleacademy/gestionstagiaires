@@ -1,4 +1,4 @@
-<section class="conv-wait" role="dialog" aria-modal="true" aria-label="Préparation de votre convocation">
+<section class="conv-wait" data-document-label="{{ document_label|default('convocation') }}" role="dialog" aria-modal="true" aria-label="Préparation de votre {{ document_label|default('convocation') }}">
   <div class="conv-wait__wrap">
     <div class="conv-wait__brand"><img src="{{ url_for('static', filename='logo-integrale.png') }}" alt="Intégrale Academy" width="68" height="68"></div>
     <div class="conv-wait__card">
@@ -7,7 +7,7 @@
         <div class="conv-wait__paper"><i></i><b></b><span></span><span></span><em></em></div>
       </div>
       <div class="conv-wait__body">
-        <h1 class="conv-wait__title" tabindex="-1">{% if preparation_error %}Préparation interrompue{% else %}Préparation de votre convocation{% endif %}</h1>
+        <h1 class="conv-wait__title" tabindex="-1">{% if preparation_error %}Préparation interrompue{% else %}Préparation de votre {{ document_label|default('convocation') }}{% endif %}</h1>
         <p class="conv-wait__status" role="status" aria-live="polite"
            {% if job %}id="preparation" data-job-id="{{ job.job_id }}"{% endif %}>{{ preparation_error or "Votre PDF s’ouvrira automatiquement dès qu’il sera prêt." }}</p>
         <div class="conv-wait__progress" aria-hidden="true" {% if preparation_error %}hidden{% endif %}><span></span></div>

@@ -34,14 +34,14 @@ def pollable(view):
         job = runner.get(job_id, _scope()) if runner else None
         headers = {"Cache-Control": "private, no-store"}
         if not job:
-            return jsonify(ok=False, error="Veuillez rouvrir la convocation pour relancer la préparation."), 404, headers
+            return jsonify(ok=False, error="Veuillez rouvrir le document pour relancer sa préparation."), 404, headers
         if job["status"] == "finished":
             return jsonify(job["result"]), job["status_code"], headers
         return jsonify(ok=True, status=job["status"]), 202, headers
     return handle
 
 
-def wait_page():
+def wait_page(document="convocation"):
     app = current_app._get_current_object()
     runner = app.extensions.get("convocation_previews")
     if runner is None:
@@ -57,7 +57,7 @@ def wait_page():
         try:
             if response.status_code == 200 and response.mimetype == "application/pdf":
                 return {"ok": True}, 200
-            return {"ok": False, "error": "Impossible de préparer cette convocation. Rouvrez le document."}, 400
+            return {"ok": False, "error": f"Impossible de préparer cette {document}. Rouvrez le document."}, 400
         finally:
             response.close()
 
@@ -65,7 +65,7 @@ def wait_page():
     return_url = url_for("admin_sessions") if request.path.startswith("/admin/") else PORTAL_URL
     headers = {"Cache-Control": "private, no-store"}
     if job is None:
-        message = "D’autres convocations sont en cours de préparation. Vous pouvez réessayer dans quelques instants."
+        message = "D’autres documents sont en cours de préparation. Vous pouvez réessayer dans quelques instants."
         return render_template("convocation_preparation.html", job=None, preparation_error=message,
-                               return_url=return_url), 429, {**headers, "Retry-After": "3"}
-    return render_template("convocation_preparation.html", job=job, return_url=return_url), 202, headers
+                               return_url=return_url, document_label=document), 429, {**headers, "Retry-After": "3"}
+    return render_template("convocation_preparation.html", job=job, return_url=return_url, document_label=document), 202, headers

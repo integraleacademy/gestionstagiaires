@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Préparation de votre convocation · Intégrale Academy</title>
+  <title>Préparation de votre {{ document_label|default('convocation') }} · Intégrale Academy</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/convocation-preparation.css') }}">
-  <script defer src="{{ url_for('static', filename='js/convocation-jobs.js') }}"></script>
-  <script defer src="{{ url_for('static', filename='js/convocation-preview.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/convocation-jobs.js', v='20261203-conventions') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/convocation-preview.js', v='20261203-conventions') }}"></script>
 </head>
 <body>
   {% include '_convocation_wait_panel.html' %}

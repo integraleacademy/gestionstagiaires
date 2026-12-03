@@ -828,7 +828,7 @@
       modal.classList.toggle("is-convocation-preparing", convocation);
       initialWait.hidden = !convocation;
       const handlePreparation = event => {
-        if (!convocation || event.origin !== location.origin || event.source !== frame.contentWindow) return;
+        if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
         if (event.data?.convocationPreview === "close") { finish(); return; }
         if (event.data?.convocationPreview === "waiting") {
           modal.classList.add("is-convocation-preparing");
@@ -882,8 +882,8 @@
       closeButton.addEventListener("click", finish, {once:true});
       closeIcon.addEventListener("click", finish, {once:true});
       frame.addEventListener("load", onFrameLoad);
+      window.addEventListener("message", handlePreparation);
       if (convocation) {
-        window.addEventListener("message", handlePreparation);
         waitClose.addEventListener("click", finish, {once:true});
       }
       frame.src = url;

@@ -25,7 +25,7 @@
   statusUrl.searchParams.set("preparation", status.dataset.jobId);
   window.convocationJobs.wait({ statusUrl, result: { status: "queued" } })
     .then(() => {
-      title.textContent = "Votre convocation est prête";
+      title.textContent = "Votre " + (panel.dataset.documentLabel || "convocation") + " est prête";
       status.textContent = "Ouverture du document PDF…";
       progress.hidden = true;
       retry.textContent = "Ouvrir le PDF";
