@@ -27,7 +27,7 @@ PUBLIC_ENDPOINTS = {
     'manuals_shop.edof_home', 'manuals_shop.edof_privacy',
     'manuals_shop.robots', 'manuals_shop.sitemap', 'manuals_shop.favicon',
 }
-CACHEABLE = PUBLIC_ENDPOINTS | {'home', 'manuals_shop.public_presentation', 'manuals_shop.public_manual_detail'}
+CACHEABLE = PUBLIC_ENDPOINTS | {'room_rental.landing', 'home', 'manuals_shop.public_presentation', 'manuals_shop.public_manual_detail'}
 
 
 def acceptance(host):
@@ -95,7 +95,7 @@ def register_routes(host, bp, *, page):
         if request.endpoint in CACHEABLE and request.method in {'GET','HEAD'} and response.status_code == 200:
             response.headers['Cache-Control'] = 'private, max-age=120' if not session.get('admin_logged_in') else 'no-store'
             response.vary.add('Cookie')
-        if request.endpoint in {'home', 'manuals_shop.public_elearning', 'manuals_shop.public_course'}:
+        if request.endpoint in {'home', 'room_rental.landing', 'manuals_shop.public_elearning', 'manuals_shop.public_course'}:
             # A sales pause must be visible on the next request, without a stale catalogue.
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -158,7 +158,7 @@ def register_routes(host, bp, *, page):
 
     @bp.get('/sitemap.xml')
     def sitemap():
-        paths = ['/', '/manuels', '/supports-formateurs', '/e-learning', '/personnalisation-livraison', '/mentions-legales', '/confidentialite', '/conditions-de-vente']
+        paths = ['/', '/34poissonniere', '/manuels', '/supports-formateurs', '/e-learning', '/personnalisation-livraison', '/mentions-legales', '/confidentialite', '/conditions-de-vente']
         paths.extend([url_for('manuals_shop.edof_home'), url_for('manuals_shop.edof_privacy')])
         paths += ['/manuels/' + b['code'] for b in CATALOGUE]
         paths += ['/supports-formateurs/' + b['code'] for b in CATALOGUE if b['usb_price']]

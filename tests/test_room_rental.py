@@ -1,0 +1,105 @@
+"""Paris rentals use the real room schedule, durable mail and a private staff inbox."""
+from datetime import date
+import os
+import re
+import tempfile
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+os.environ.setdefault('PERSIST_DIR', tempfile.mkdtemp(prefix='room-rental-tests-'))
+os.environ.setdefault('NATIVE_ELEARNING_ENABLED', '0')
+import app as host
+import room_rental as rental
+
+
+@pytest.fixture
+def office(monkeypatch, tmp_path):
+    monkeypatch.setattr(host, 'PERSIST_DIR', str(tmp_path))
+    monkeypatch.setattr(rental, 'today', lambda: date(2026, 12, 3))
+    monkeypatch.setattr(host, 'load_data', lambda *args, **kwargs: {'partners': [], 'sessions': [], 'users': []})
+    send = Mock(return_value={'ok': True})
+    monkeypatch.setattr(host, 'brevo_send_email', send)
+    host.app.config.update(TESTING=True, SESSION_COOKIE_SECURE=False)
+    return host.app.test_client(), send
+
+
+def test_calendar_distinguishes_partial_dates_and_offline_planning(office, monkeypatch):
+    def fetch(url, params, timeout):
+        month = params['mois']
+        days = {d.isoformat(): [['00:00', '24:00']] for d in rental.month_dates(month)}
+        days[month + '-04'] = [['00:00', '09:00'], ['13:00', '24:00']]
+        days[month + '-05'] = []
+        days[month + '-06'] = None
+        return Mock(json=lambda: {'month': month, 'days': days})
+    monkeypatch.setattr(rental.requests, 'get', fetch)
+    calendar = rental.Availability()
+    states = calendar.month('2027-01')
+    assert states['2027-01-04'] == {'am': 'busy', 'day': 'busy', 'pm': 'free'}
+    assert set(states['2027-01-05'].values()) == {'busy'}
+    assert set(states['2027-01-06'].values()) == {'unknown'}
+    monkeypatch.setattr(rental.requests, 'get', Mock(side_effect=requests.Timeout))
+    assert set(calendar.month('2027-02')['2027-02-01'].values()) == {'unknown'}
+    calendar.cache['2027-01'] = (0, calendar.cache['2027-01'][1], True)
+    assert calendar.month('2027-01')['2027-01-04'] == {'am': 'busy', 'day': 'busy', 'pm': 'unknown'}
+
+
+def test_public_submission_and_retries(office, monkeypatch):
+    client, send = office
+    monkeypatch.setattr(rental.Availability, 'month', lambda self, month: {
+        d.isoformat(): dict(day='busy' if d.day == 6 else 'free', am='free', pm='free') for d in rental.month_dates(month)})
+    page = client.get(rental.PATH)
+    assert page.status_code == 200 and 'no-store' in page.headers['Cache-Control']
+    assert '24 h maximum' in page.text and 'plan-salle.pdf' in page.text
+    assert '220 €' in page.text and '350 €' in page.text and 'Plusieurs jours' in page.text
+    token = lambda name: re.search(r'name="' + name + r'" value="([^"]+)"', page.text)[1]
+    form = dict(csrf=token('csrf'), ticket=token('ticket'), slot='day', days=['2027-01-04', '2027-01-07'],
+                name='Test <Client>', company='Exemple', email='contact@example.test', phone='06 00 00 00 00',
+                purpose='Formation', people='13', message='Écran & Wi-Fi')
+    endpoint = rental.PATH + '/demande'
+    for change, code in (({'csrf':''},400), ({'ticket':'invalid'},400), ({'days':'2027-01-06'},422),
+                         ({'days':'2026-01-01'},422), ({'days':'2027-02-31'},422), ({'people':'14'},422),
+                         ({'website':'spam'},400), ({'email':'a@b'},422)):
+        assert client.post(endpoint, data={**form, **change}).status_code == code
+    send.assert_not_called()
+    send.return_value = {'ok': False}
+    response = client.post(endpoint, data=form, follow_redirects=True)
+    assert response.status_code == 200 and 'Votre demande est bien reçue' in response.text
+    reference = re.search(r'P34-[0-9A-F]{10}', response.text)[0]
+    args, kwargs = send.call_args
+    assert args[0] == rental.RECIPIENT and kwargs['reply_to']['email'] == form['email']
+    assert all(v in args[2] for v in ('04/01/2027','07/01/2027','Test &lt;Client&gt;','Écran &amp; Wi-Fi'))
+    assert client.post(endpoint, data=form).status_code == 303 and send.call_count == 1
+    with rental.database(host) as db:
+        db.execute('UPDATE inquiries SET next_attempt=0')
+    send.return_value = {'ok': True}
+    with host.app.app_context():
+        rental.deliver(host, reference)
+        rental.deliver(host, reference)
+    assert send.call_count == 2 and send.call_args.kwargs['metadata']['idempotency_key'] == reference
+    with rental.database(host) as db:
+        assert db.execute('SELECT count(*) FROM inquiries WHERE sent=1').fetchone()[0] == 1
+    assert client.get('/admin/location-poissonniere').status_code in (302, 403)
+    with client.session_transaction() as state:
+        state.update(admin_logged_in=True, admin_role='admin', assist_partner_id='external')
+    assert client.get('/admin/location-poissonniere').status_code == 403
+    with client.session_transaction() as state:
+        state.pop('assist_partner_id',None)
+    response = client.get('/admin/location-poissonniere')
+    assert response.status_code == 200 and reference in response.text and 'contact@example.test' in response.text
+
+
+def test_tariff_publication_is_private_and_existing_edits_are_preserved(office):
+    client, _ = office
+    url = '/admin/location-poissonniere'
+    with client.session_transaction() as state:
+        state.update(admin_logged_in=True, admin_role='admin')
+    editor = client.get(url)
+    token = re.search(r'name="csrf" value="([^"]+)"', editor.text)[1]
+    form = {'csrf': token, 'revision':'0', 'half':'199,50', 'day':'300', 'five':'1250'}
+    assert client.post(url, data={**form, 'day':'-1'}).status_code == 400
+    assert client.post(url, data=form).status_code == 303
+    assert client.post(url, data={**form, 'day':'500'}).status_code == 409
+    page = host.app.test_client().get(rental.PATH).text
+    assert '199,50 €' in page and '300 €' in page and '1\u202f250 €' in page

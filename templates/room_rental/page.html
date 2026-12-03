@@ -1,0 +1,297 @@
+{% macro asset(name) %}{{ url_for('static', filename='images/34-poissonniere/' ~ name) }}{% endmacro %}
+{% macro icon(id) %}
+  <svg class="ic"
+       width="22"
+       height="22"
+       aria-hidden="true"
+       focusable="false">
+    <use href="#i-{{ id }}" />
+  </svg>
+{% endmacro %}
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Location de salle à Paris 2ᵉ · 34 rue Poissonnière | Intégrale Academy</title>
+    <meta name="description"
+          content="Privatisez une salle de réunion et de formation pour 12 participants et un intervenant à Paris, près du Grand Rex. Photos, tarifs, disponibilités et réponse sous 24 h.">
+    <link rel="canonical" href="{{ canonical }}">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="fr_FR">
+    <meta property="og:title"
+          content="34 rue Poissonnière · Votre salle à Paris">
+    <meta property="og:description"
+          content="Une salle privée dans le Sentier pour vos réunions, ateliers et formations. Demandez vos dates, réponse sous 24 h maximum.">
+    <meta property="og:url" content="{{ canonical }}">
+    <meta property="og:image"
+          content="{{ canonical.rsplit('/', 1)[0] }}{{ asset('salle.webp') }}">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="{{ url_for('static', filename='icone.png') }}">
+    <link rel="preload"
+          as="font"
+          type="font/woff2"
+          href="{{ url_for('static', filename='fonts/poissonniere/italic.woff2') }}"
+          crossorigin>
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='css/room-rental.css') }}">
+    <script defer src="{{ url_for('static', filename='js/room-rental.js') }}"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+      <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol><symbol id="i-out" viewBox="0 0 24 24">
+      <path d="M6 18 18 6M7 6h11v11" />
+      </symbol>
+      <symbol id="i-left" viewBox="0 0 24 24">
+      <path d="m14.5 5.5-6.5 6.5 6.5 6.5" />
+      </symbol><symbol id="i-right" viewBox="0 0 24 24">
+      <path d="m9.5 5.5 6.5 6.5-6.5 6.5" />
+      </symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24">
+      <path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z" />
+      <circle cx="12" cy="10" r="2.5" /></symbol>
+      <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" />
+      <path d="M2 20v-1a7 7 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1" />
+      </symbol>
+      <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2" />
+      <path d="M8 21h8m-4-3v3" />
+      </symbol>
+      <symbol id="i-wifi" viewBox="0 0 24 24">
+      <path d="M2 8a16 16 0 0 1 20 0M5.5 12a11 11 0 0 1 13 0m-9.5 4a5 5 0 0 1 6 0" />
+      <circle cx="12" cy="20" r=".8" /></symbol>
+      <symbol id="i-coffee" viewBox="0 0 24 24">
+      <path d="M3 9h14v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6ZM17 10h1a3 3 0 1 1 0 6h-1M2 22h18M6 6c2-2-1-2 1-4m4 4c2-2-1-2 1-4" />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 3v4m10-4v4M3 10h18m-14 5h3m4 0h3" />
+      </symbol><symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24">
+      <path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" />
+      </symbol><symbol id="i-close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M18 6 6 18" />
+      </symbol><symbol id="i-check" viewBox="0 0 24 24">
+      <path d="m4 12 5 5 11-11" />
+      </symbol>
+      </defs>
+    </svg>
+    <a class="skip" href="#contenu">Aller au contenu</a>
+    <header class="top wrap">
+      <a class="wordmark"
+         href="{{ url_for('home') }}"
+         aria-label="Intégrale Connect, accueil"><span class="brand-symbol"
+                                                       aria-hidden="true">
+      <img src="{{ url_for('static', filename='logoic.webp') }}"
+           alt=""
+           width="384"
+           height="144"></span><span>Intégrale <b>Connect</b></span></a>
+      <nav aria-label="Navigation de la salle">
+        <a href="#salle">La salle</a><a href="#tarifs">Tarifs</a><a href="#acces">Accès</a>
+      </nav>
+      <a class="button top-cta" href="#reservation"><span class="cta-long">Demander une réservation</span><span class="cta-short">Réserver</span> {{ icon("out") }}</a>
+    </header>
+    <main id="contenu">
+      <section class="hero" aria-labelledby="hero-title">
+        <img class="hero-photo"
+             id="hero-photo"
+             src="{{ asset('salle.webp') }}"
+             srcset="{{ asset('salle-820.webp') }} 820w,
+                     {{ asset('salle.webp') }} 1920w"
+             sizes="100vw"
+             width="1920"
+             height="1440"
+             fetchpriority="high"
+             alt="{{ photos[0][2] }}">
+        <div class="hero-shade"></div><div class="hero-inner wrap"><div class="hero-copy"><p class="hero-label"><span></span> Salle à louer · Paris 2<sup>e</sup></p><h1 id="hero-title">34 rue<br><em>Poissonnière</em></h1><p class="hero-intro">Réunissez votre équipe autour d’une grande table, à deux pas du Grand Rex.</p><div class="hero-actions"><a class="button gold" href="#reservation">Voir les disponibilités {{ icon("arrow") }}</a>{% if prices[0][2] %}<a class="hero-price" href="#tarifs"><strong>{{ prices[0][1] }} {{ prices[0][2] }}</strong> la demi-journée</a>{% endif %}</div></div>
+          <div class="hero-base">
+            <span class="hero-place">{{ icon("pin") }} Paris 2<sup>e</sup> <i></i> Quartier du Sentier</span>
+            <div class="slide-controls" data-hero-controls hidden>
+              <span id="hero-count" aria-live="polite">01 <b>/</b> 05</span><button type="button"
+                                                                                    class="circle glass"
+                                                                                    data-prev
+                                                                                    aria-label="Photo précédente">{{ icon("left") }}</button><button type="button"
+                                                                                                                                                     class="circle glass"
+                                                                                                                                                     data-next
+                                                                                                                                                     aria-label="Photo suivante">{{ icon("right") }}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="facts">
+        <div class="facts-inner wrap">
+          {% for id,title,desc in [('people','12 participants','+ 1 intervenant'),('screen','Écran 75 pouces','Pour vos présentations'),('wifi','Wi-Fi fibre','Connexion sur place'),('coffee','Espace café','Kitchenette privative')] %}<div class="fact">{{ icon(id) }}<div><strong>{{ title }}</strong><span>{{ desc }}</span></div></div>{% endfor %}
+        </div>
+      </div>
+      <section id="salle" class="section wrap">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">La salle</p>
+            <h2>Prenez place <em>au 34.</em></h2>
+          </div>
+          <p>Une salle privative et lumineuse pour vos formations, réunions et ateliers. La grande table accueille votre groupe, le coin salon et la kitchenette prolongent les échanges pendant les pauses.</p>
+        </div>
+        <div class="photo-grid">
+          {% for i in [1,2,3] %}{% set photo = photos[i] %}<a class="photo-tile tile-{{ loop.index }}"
+                                                            data-open-photo="{{ i }}"
+                                                            href="{{ asset(photo[0] ~ '.webp') }}"
+                                                            aria-label="Agrandir la photo · {{ photo[1] }}"><img src="{{ asset(photo[0] ~ '-820.webp') }}"
+                                                                                                                 srcset="{{ asset(photo[0] ~ '-820.webp') }} 820w,
+                                                                                                                         {{ asset(photo[0] ~ '.webp') }} 1448w"
+                                                                                                                 sizes="(max-width:680px) 100vw,
+                                                                                                                        55vw"
+                                                                                                                 width="820"
+                                                                                                                 height="615"
+                                                                                                                 loading="lazy"
+                                                                                                                 alt="{{ photo[2] }}"><span class="photo-caption">{{ photo[1] }} {{ icon("expand") }}</span></a>{% endfor %}
+        </div>
+        <div class="gallery-links"><a class="text-link"
+                                      href="{{ asset('salle.webp') }}"
+                                      data-open-photo="0">{{ icon("grid") }} Voir les 5 photos</a><a class="text-link"
+                                                                                                     href="{{ asset('plan-salle.pdf') }}"
+                                                                                                     target="_blank"
+                                                                                                     rel="noopener">Voir le plan de la salle <small>PDF</small> {{ icon("out") }}</a></div>
+        <div class="equipment"><h3>À votre disposition</h3><ul>{% for service in ['Écran de présentation mobile', 'Wi-Fi fibre', 'Paperboard', 'Machine Nespresso Pro', 'Fontaine à eau', 'Imprimante multifonction', 'Climatisation réversible', 'Kitchenette et sanitaires'] %}<li>{{ icon("check") }}{{ service }}</li>{% endfor %}</ul></div>
+      </section>
+      <section id="tarifs" class="rates-section"><div class="wrap rates-inner"><div><p class="eyebrow">Tarifs de location</p><h2>Pour une journée<br> <em>ou plusieurs.</em></h2><p>Privatisez la salle pour quelques heures, une journée de travail ou une série de formations. Vous pouvez choisir des dates consécutives ou espacées.</p><a class="text-link" href="#reservation">Demander un devis {{ icon("arrow") }}</a></div><div class="rate-list">{% for name,amount,unit in prices %}<div class="rate"><span>{{ name }}</span><strong>{{ amount }}{% if unit %} <small>{{ unit }}</small>{% endif %}</strong></div>{% endfor %}<p class="rates-note">{{ price_note }}</p></div></div></section>
+      <section class="section wrap booking"
+               id="reservation"
+               aria-labelledby="booking-title">
+        <p class="eyebrow">Demande de réservation</p>
+        <h2 id="booking-title">Quelles sont <em>vos dates ?</em></h2>
+        <p class="book-intro">Choisissez votre créneau et vos dates. Nous vous répondons par e-mail sous <strong>24 h maximum.</strong></p>
+        {% if receipt %}<div class="receipt" role="status" tabindex="-1"><span>{{ icon("check") }}</span><div><h3>Votre demande est bien reçue.</h3><p>Référence <strong>{{ receipt }}</strong>. Nous vous répondons sous 24 h maximum pour confirmer les disponibilités et le tarif.</p></div></div>{% else %}
+          <form action="{{ url_for('room_rental.submit', _anchor='reservation') }}"
+                method="post"
+                id="booking-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ticket" value="{{ ticket }}">
+            <div class="honey" aria-hidden="true">
+              <label>
+                Site internet<input name="website" tabindex="-1" autocomplete="off">
+              </label>
+            </div>
+            {% if error %}<p class="form-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+            <div class="booking-grid"><div class="dates-panel"><fieldset class="slot-group"><legend>Votre créneau</legend><div class="choices">{% for key,(title,start,end) in slots.items() %}<label><input type="radio"
+                                                                                                                                                                                                             name="slot"
+                                                                                                                                                                                                             value="{{ key }}"
+                                                                                                                                                                                                             {% if values.get('slot','day')==key %}checked{% endif %}><span>{{ title }}</span></label>{% endfor %}</div><p class="field-note" id="slot-hours">{% set choice = slots.get(values.get('slot'), slots.day) %}{{ choice[1]|replace(':', ' h ') }} – {{ choice[2]|replace(':', ' h ') }}</p></fieldset>
+              <div id="calendar"
+                   hidden
+                   data-url="{{ url_for('room_rental.calendar') }}"
+                   data-start="{{ start_month }}"
+                   data-first="{{ first_month }}"
+                   data-last="{{ last_month }}"
+                   data-today="{{ today }}"
+                   data-end="{{ end_day }}"><div class="cal-heading"><h3 id="month-name" aria-live="polite">Calendrier des disponibilités</h3><div><button type="button"
+                                                                                                                                                           class="circle light"
+                                                                                                                                                           id="month-prev"
+                                                                                                                                                           aria-label="Mois précédent">{{ icon("left") }}</button><button type="button"
+                                                                                                                                                                                                                          class="circle light"
+                                                                                                                                                                                                                          id="month-next"
+                                                                                                                                                                                                                          aria-label="Mois suivant">{{ icon("right") }}</button></div></div><div class="cal-week" aria-hidden="true">{% for w in ['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'] %}<span>{{ w }}</span>{% endfor %}</div><div class="cal-days" id="cal-days" aria-label="Dates du mois"></div><div class="cal-legend"><span><i class="free"></i>Disponible</span><span><i class="busy"></i>Occupé</span><span><i class="unknown"></i>À vérifier</span></div><p id="cal-notice" class="field-note" role="status"></p><button class="retry-calendar" id="retry-calendar" type="button" hidden>Actualiser les disponibilités</button><div id="selected-days" class="selection" aria-label="Dates sélectionnées"></div></div>
+              <div id="fallback-dates"><label>Première date<input type="date"
+                                                                  name="first"
+                                                                  min="{{ today }}"
+                                                                  max="{{ end_day }}"
+                                                                  value="{{ values.get('first', '') }}"
+                                                                  required></label><label>Dernière date <small>(si plusieurs jours)</small><input type="date"
+                                                                                                                                                  name="last"
+                                                                                                                                                  min="{{ today }}"
+                                                                                                                                                  max="{{ end_day }}"
+                                                                                                                                                  value="{{ values.get('last', '') }}"></label></div><div id="day-fields">{% if values.getlist %}{% for d in values.getlist('days') %}<input type="hidden" name="days" value="{{ d }}">{% endfor %}{% endif %}</div></div>
+              <div class="contact-panel"><h3>Votre demande</h3><div class="fields"><label>Nom et prénom<input name="name"
+                                                                                                              autocomplete="name"
+                                                                                                              value="{{ values.get('name', '') }}"
+                                                                                                              maxlength="110"
+                                                                                                              required></label><label>Entreprise <small>(facultatif)</small><input name="company"
+                                                                                                                                                                                   autocomplete="organization"
+                                                                                                                                                                                   maxlength="160"
+                                                                                                                                                                                   value="{{ values.get('company', '') }}"></label><label>E-mail<input type="email"
+                                                                                                                                                                                                                                                      name="email"
+                                                                                                                                                                                                                                                      autocomplete="email"
+                                                                                                                                                                                                                                                      maxlength="254"
+                                                                                                                                                                                                                                                      value="{{ values.get('email', '') }}"
+                                                                                                                                                                                                                                                      required></label><label>Téléphone <small>(facultatif)</small><input type="tel"
+                                                                                                                                                                                                                                                                                                                          name="phone"
+                                                                                                                                                                                                                                                                                                                          autocomplete="tel"
+                                                                                                                                                                                                                                                                                                                          maxlength="32"
+                                                                                                                                                                                                                                                                                                                          value="{{ values.get('phone', '') }}"></label><label>Type d’événement<select name="purpose" required><option value="">Sélectionner</option>{% for purpose in ['Réunion','Formation','Atelier','Journée d’étude','Autre événement professionnel'] %}<option {% if values.get('purpose')==purpose %}selected{% endif %}>{{ purpose }}</option>{% endfor %}</select></label><label>Nombre de personnes<input type="number"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   name="people"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   inputmode="numeric"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   min="1"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   max="13"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   placeholder="Intervenant compris"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   value="{{ values.get('people', '') }}"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   required></label><label class="wide">Précisions <small>(facultatif)</small><textarea name="message"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        rows="3"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        maxlength="2000"
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        placeholder="Horaires souhaités, équipement, dates complémentaires…">{{ values.get('message','') }}</textarea></label></div><p class="privacy">Vos coordonnées servent à traiter cette demande. <a href="/confidentialite">Confidentialité</a></p><button class="button submit" type="submit">Envoyer ma demande {{ icon("arrow") }}</button><p class="form-foot">Sans paiement en ligne. Réservation après confirmation écrite.</p></div></div></form>{% endif %}</section>
+          <section class="access-section" id="acces">
+            <div class="wrap access-inner">
+              <div class="access-copy">
+                <p class="eyebrow">Accès & transports</p>
+                <h2>Rendez-vous <em>dans le Sentier.</em></h2>
+                <address>34 rue Poissonnière
+                  <br>
+                  <strong>75002 Paris</strong> · 1<sup>er</sup> étage</address>
+                <div class="transit">
+                  <p><b class="metro m8">8</b><b class="metro m9">9</b><span><strong>Bonne Nouvelle</strong><small>Sortie 1, rue du Sentier. Longez le Grand Rex, puis prenez la rue Poissonnière.</small></span></p>
+                  <p><b class="metro m3">3</b><span><strong>Sentier</strong><small>Accès par la rue du Sentier.</small></span></p>
+                  <p><b class="bus">Bus</b><span><strong>Poissonnière – Bonne Nouvelle</strong><small>Lignes 20, 32 et 39.</small></span></p>
+                </div>
+              </div>
+              <div class="map">
+                <a href="{{ url_for('static', filename=venue.MAP_FILE) }}"
+                   target="_blank"
+                   rel="noopener"
+                   aria-label="Agrandir le plan d’accès">
+                  <img src="{{ url_for('static', filename=venue.MAP_FILE) }}"
+                       loading="lazy"
+                       width="1800"
+                       height="956"
+                       alt="Plan du quartier avec l’itinéraire à pied du métro Bonne Nouvelle à Intégrale Academy, à côté du Grand Rex."></a><a class="button"
+                                                                                                                                                href="{{ venue.DIRECTIONS_URL }}"
+                                                                                                                                                target="_blank"
+                                                                                                                                                rel="noopener">Calculer mon itinéraire {{ icon("out") }}</a>
+              </div>
+            </div>
+          </section>
+          <section class="section wrap conditions" id="conditions">
+            <div>
+              <p class="eyebrow">Avant de réserver</p>
+              <h2>Les infos <em>pratiques.</em></h2>
+            </div>
+            <div class="faq">
+              {% for q,a in [('Que comprend la privatisation ?', 'La salle principale, son coin salon, la kitchenette et les sanitaires vous sont réservés. Le bureau indépendant est exclu de la location.'),('Combien de personnes peuvent venir ?', 'La configuration accueille jusqu’à 12 participants et un intervenant, soit 13 personnes au total.'),('Comment ma réservation est-elle confirmée ?', 'Envoyez vos dates et votre effectif. Sous 24 h maximum, notre équipe vous répond avec les disponibilités et le devis. La réservation devient définitive après accord écrit. Une assurance couvrant votre occupation de la salle vous sera demandée.'),('Quelles sont les conditions de paiement et d’annulation ?', 'Les échéances de paiement et les conditions de modification ou d’annulation sont précisées dans le devis avant votre engagement.'),('Comment se fait l’accès à la salle ?', 'La salle est au premier étage, accessible par un escalier, sans ascenseur. Les consignes d’entrée vous sont envoyées avant votre venue. Pour un besoin d’accessibilité particulier, contactez-nous avant la réservation.')] %}<details><summary>{{ q }}<span aria-hidden="true"></span></summary><p>{{ a }}</p></details>{% endfor %}
+            </div>
+          </section>
+        </main>
+        <footer>
+          <div class="wrap"><strong>Intégrale Academy</strong><span>34 rue Poissonnière · 75002 Paris</span><a href="tel:+33422470768">04 22 47 07 68</a><a href="/mentions-legales">Mentions légales</a></div>
+        </footer>
+        <dialog id="gallery" aria-label="Photos de la salle">
+          <div class="viewer">
+            <button type="button"
+                    class="circle viewer-close"
+                    data-close
+                    aria-label="Fermer la galerie">{{ icon("close") }}</button><button type="button"
+                                                                                       class="circle viewer-back"
+                                                                                       data-gallery-prev
+                                                                                       aria-label="Photo précédente">{{ icon("left") }}</button><img id="large-photo" alt=""><button type="button"
+                                                                                                                                                                                     class="circle viewer-next"
+                                                                                                                                                                                     data-gallery-next
+                                                                                                                                                                                     aria-label="Photo suivante">{{ icon("right") }}</button>
+            <p id="large-caption" aria-live="polite"></p>
+          </div>
+        </dialog>
+        <div id="photo-data" hidden>
+          {% for file,name,alt in photos %}
+            <span data-src="{{ asset(file ~ '.webp') }}"
+                  data-small="{{ asset(file ~ '-820.webp') }}"
+                  data-title="{{ name }}"
+                  data-alt="{{ alt }}"></span>
+          {% endfor %}
+        </div>
+      </body>
+    </html>

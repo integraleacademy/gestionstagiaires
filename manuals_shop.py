@@ -31,6 +31,7 @@ import elearning_demo
 import mac_aps_demo
 import manuals_accounts
 import manuals_public
+import room_rental
 import manuals_fulfillment
 import manuals_metrics
 import manuals_previews
@@ -47,7 +48,7 @@ PUBLIC_ENDPOINTS |= manuals_public.PUBLIC_ENDPOINTS | manuals_accounts.PUBLIC_EN
 CUSTOMER_ENDPOINTS |= manuals_metrics.CUSTOMER_ENDPOINTS | manuals_fulfillment.CUSTOMER_ENDPOINTS | elearning_orders.CUSTOMER_ENDPOINTS | elearning_groups.CUSTOMER_ENDPOINTS | elearning_reporting.CUSTOMER_ENDPOINTS | organisme_profile.CUSTOMER_ENDPOINTS
 CUSTOMER_ENDPOINTS |= {'native_module_signatures.' + name for name in (
     'index', 'order_modules', 'prepare_order', 'reissue', 'snapshot_pdf', 'send', 'refresh', 'signed_pdf', 'audit_archive')}
-SAFE_ENDPOINTS = {"static", "native_elearning.course_asset", "admin_login", "admin_login_post", "admin_logout", "manuals_shop.elearning_access"} | PUBLIC_ENDPOINTS | CUSTOMER_ENDPOINTS
+SAFE_ENDPOINTS = {"room_rental.landing", "room_rental.calendar", "room_rental.submit", "static", "native_elearning.course_asset", "admin_login", "admin_login_post", "admin_logout", "manuals_shop.elearning_access"} | PUBLIC_ENDPOINTS | CUSTOMER_ENDPOINTS
 MAX_LOGO_BYTES = 5 * 1024 * 1024
 
 
@@ -785,6 +786,7 @@ def register(host):
     mac_aps_demo.register_routes(host, bp)
     manuals_fulfillment.register_routes(host, bp, page=page, customer=customer, partner_data=partner_data, check_csrf=check_csrf, find_order=find_order, save_logo=save_logo, quote_items=quote_items, base_url=base_url)
     manuals_metrics.register_routes(host, bp, page=page, customer=customer, check_csrf=check_csrf)
+    room_rental.register(host)
     manuals_public.register_routes(host, bp, page=page)
     manuals_accounts.register_routes(host, bp, page=page, check_csrf=check_csrf, base_url=base_url)
     app.register_blueprint(bp)
