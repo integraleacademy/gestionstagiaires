@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, redirect, render_template, request, session, url_for
@@ -203,17 +204,21 @@ def deliver(host, reference):
     html = host.app.jinja_env.get_template('room_rental/email.html').render(item=item, dates=dates, slot=label, reference=reference, planning=PLANNING)
     plain = '\n'.join((subject, dates, label, f"{item['people']} personne(s) · {item['purpose']}", item['name'],
                        item['company'], item['email'], item['phone'], item['message'], 'Réponse attendue sous 24 h.', PLANNING))
+    # Brevo expects a UUID. The saved random form token makes it stable for every retry.
+    delivery_id = UUID(bytes=hashlib.sha256(row['submission_key'].encode()).digest()[:16], version=4)
     try:
         result = host.brevo_send_email(RECIPIENT, subject, html, text_content=plain, sender_name='Intégrale Academy',
-            reply_to={'name': item['name'], 'email': item['email']}, metadata={'purpose':'poissonniere_booking', 'idempotency_key':reference})
-        sent = isinstance(result, dict) and result.get('ok') is True
-    except Exception:
-        sent = False
+            reply_to={'name': item['name'], 'email': item['email']}, metadata={'purpose':'poissonniere_booking', 'idempotency_key':str(delivery_id)})
+    except Exception as exc:
+        result = {'ok': False, 'error': type(exc).__name__}
+    sent = isinstance(result, dict) and result.get('ok') is True
     with database(host) as db:
         db.execute('UPDATE inquiries SET sent=?, next_attempt=? WHERE reference=?',
                    (int(sent), now + min(3600, 60 * 2 ** min(6, row['attempts'] - 1)), reference))
     if not sent:
-        host.app.logger.warning('room_mail_pending reference=%s', reference)
+        details = result if isinstance(result, dict) else {}
+        host.app.logger.warning('room_mail_pending reference=%s status=%s error=%s',
+                                reference, details.get('status_code'), str(details.get('error', '')).replace('\n', ' ')[:180])
 
 
 def retry_worker(host):
