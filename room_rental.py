@@ -26,15 +26,19 @@ PATH = '/34poissonniere'
 RECIPIENT = 'clement@integraleacademy.com'
 ROOM_FEED = 'https://inscriptionsbts.onrender.com/public/salles/34poissonniere/disponibilites'
 PLANNING = 'https://inscriptionsbts.onrender.com/admin/salles'
-SLOTS = {'day': ('Journée', '09:00', '17:00'), 'am': ('Matinée', '09:00', '13:00'), 'pm': ('Après-midi', '13:00', '17:00')}
-TARIFFS = {'half': 'Demi-journée', 'day': 'Journée', 'two': '2 jours', 'three': '3 jours', 'five': '5 jours'}
+SLOTS = {'day': ('Journée', '07:00', '19:00'), 'am': ('Matinée', '07:00', '12:00'), 'pm': ('Après-midi', '13:00', '18:00')}
+TARIFFS = {'half': 'Demi-journée', 'day': 'Journée'}
 DEFAULT_TARIFFS = {'half': '220', 'day': '350'}
+DISCOUNTS = ((5, 10), (10, 15))
+HALF_DAY_UNITS = {'day': 2, 'am': 1, 'pm': 1}
+CATERING_MINIMUM = 10
+CATERING = {'breakfast': 'Petit-déjeuner', 'lunch': 'Déjeuner', 'caterer': 'Service traiteur'}
 PHOTOS = (
-    ('salle', 'La salle côté fenêtres', 'La grande table, les chaises jaunes et l’écran face aux fenêtres.'),
-    ('ecran', 'Autour de la grande table', 'Vue de la grande table vers l’écran de présentation.'),
-    ('kitchenette', 'Du côté du café', 'La kitchenette ouverte sur la salle de réunion.'),
-    ('formateur', 'Depuis le poste de présentation', 'La salle vue depuis le bureau du formateur.'),
-    ('ensemble', 'La salle dans son ensemble', 'Vue d’ensemble de la salle, de la table et des places assises.'),
+    ('ensemble', 'Vue d’ensemble', 'Vue d’ensemble de la salle, de la grande table et des places assises.', 1500),
+    ('salle', 'La salle côté fenêtres', 'La grande table et les chaises jaunes, face aux fenêtres.', 1920),
+    ('ecran', 'Autour de la grande table', 'Vue de la grande table vers l’écran de présentation.', 1500),
+    ('kitchenette', 'Du côté du café', 'La kitchenette ouverte sur la salle de réunion.', 1500),
+    ('formateur', 'Depuis le poste de présentation', 'La salle vue depuis le poste du formateur.', 1448),
 )
 
 
@@ -119,23 +123,36 @@ def database(host):
 
 def tariff_settings(db):
     row = db.execute('SELECT amounts,revision FROM tariffs WHERE id=1').fetchone()
-    return (json.loads(row['amounts']), row['revision']) if row else (DEFAULT_TARIFFS.copy(), 0)
+    saved = json.loads(row['amounts']) if row else {}
+    # Older settings can omit a base price and contain superseded fixed multi-day packages.
+    return {key: saved.get(key) or value for key, value in DEFAULT_TARIFFS.items()}, row['revision'] if row else 0
 
 
-def display_prices(amounts):
-    prices = []
-    for key, name in TARIFFS.items():
-        amount = amounts.get(key)
-        if amount:
-            value = Decimal(amount)
-            precision = 0 if value == value.to_integral_value() else 2
-            number = f'{value:,.{precision}f}'.replace(',', '\u202f').replace('.', ',')
-            prices.append((name, number + ' €', 'HT'))
-        elif key in ('half', 'day'):
-            prices.append((name, 'Sur devis', ''))
-    if len(prices) <= 2:
-        prices.append(('Plusieurs jours', 'Sur devis', ''))
-    return prices
+def pricing_rules(amounts):
+    return {
+        'cents': {key: int(Decimal(value) * 100) for key, value in amounts.items()},
+        'discounts': DISCOUNTS,
+        'halfDays': HALF_DAY_UNITS,
+    }
+
+
+def rental_price(rules, slot, count):
+    rate = rules['cents']['day' if slot == 'day' else 'half']
+    half_days = count * rules['halfDays'][slot]
+    percent = max((pct for days, pct in rules['discounts'] if half_days >= days * 2), default=0)
+    base = rate * count
+    return {'base': base, 'discount': percent, 'total': (base * (100 - percent) + 50) // 100}
+
+
+def euros(cents):
+    whole, fraction = divmod(cents, 100)
+    amount = f'{whole:,}'.replace(',', '\u202f')
+    return (f'{amount},{fraction:02d}' if fraction else amount) + ' €'
+
+
+def hours(slot):
+    _, start, end = SLOTS[slot]
+    return f'{start} – {end}'.replace(':', ' h ')
 
 
 def clean_inquiry(form):
@@ -163,6 +180,11 @@ def clean_inquiry(form):
     if not 1 <= count <= 13:
         raise ValueError('Indiquez un effectif de 1 à 13 personnes, intervenant compris.')
     data['people'] = count
+    catering = set(form.getlist('catering'))
+    if catering.difference(CATERING) or (catering and count < CATERING_MINIMUM):
+        raise ValueError(f'La restauration est proposée à partir de {CATERING_MINIMUM} personnes.')
+    data['catering'] = [label for key, label in CATERING.items() if key in catering]
+    data['schedule'] = f"{SLOTS[data['slot']][0]} · {hours(data['slot'])}"
     selected = form.getlist('days')
     if not selected:
         try:
@@ -199,11 +221,17 @@ def deliver(host, reference):
         row = db.execute('SELECT * FROM inquiries WHERE reference=?', (reference,)).fetchone()
     item = json.loads(row['details'])
     dates = ', '.join(map(french_date, item['days']))
-    label = SLOTS[item['slot']][0]
+    label = item.get('schedule') or SLOTS[item['slot']][0]
     subject = f"Location du 34 rue Poissonnière · {item['company'] or item['name']} · {dates.split(',')[0]} · {reference}"
-    html = host.app.jinja_env.get_template('room_rental/email.html').render(item=item, dates=dates, slot=label, reference=reference, planning=PLANNING)
-    plain = '\n'.join((subject, dates, label, f"{item['people']} personne(s) · {item['purpose']}", item['name'],
-                       item['company'], item['email'], item['phone'], item['message'], 'Réponse attendue sous 24 h.', PLANNING))
+    html = host.app.jinja_env.get_template('room_rental/email.html').render(item=item, dates=dates, slot=label, reference=reference, planning=PLANNING, euros=euros)
+    summary = [subject, dates, label, f"{item['people']} personne(s) · {item['purpose']}"]
+    if item.get('price'):
+        summary.append('Location hors restauration · ' + euros(item['price']['total']) + ' HT')
+        if item['price']['discount']:
+            summary.append(f"Remise appliquée · {item['price']['discount']} %")
+    if item.get('catering'):
+        summary.append('Restauration demandée · ' + ', '.join(item['catering']))
+    plain = '\n'.join([*summary, item['name'], item['company'], item['email'], item['phone'], item['message'], 'Réponse attendue sous 24 h.', PLANNING])
     # Brevo expects a UUID. The saved random form token makes it stable for every retry.
     delivery_id = UUID(bytes=hashlib.sha256(row['submission_key'].encode()).digest()[:16], version=4)
     try:
@@ -251,9 +279,14 @@ def register(host):
     def page(*, error='', values=None, status=200, receipt=''):
         start_month = max(today().strftime('%Y-%m'), '2027-01')
         with database(host) as db:
-            amounts, _ = tariff_settings(db)
+            amounts, revision = tariff_settings(db)
+            row = db.execute('SELECT details FROM inquiries WHERE reference=?', (receipt,)).fetchone() if receipt else None
+        receipt_item = json.loads(row['details']) if row else {}
+        rules = pricing_rules(amounts)
         return render_template('room_rental/page.html', photos=PHOTOS, slots=SLOTS, venue=venue, error=error,
-            values=values or {}, prices=display_prices(amounts), price_note='Le devis précise le montant de votre réservation et les éventuelles prestations complémentaires.', csrf=csrf(), ticket=signer.dumps(secrets.token_urlsafe(22)), receipt=receipt,
+            values=values or {}, pricing=rules, euros=euros, hours=hours, revision=revision, catering=CATERING, catering_minimum=CATERING_MINIMUM,
+            daily_examples=[(days, percent, rental_price(rules, 'day', days)['total']) for days, percent in DISCOUNTS],
+            csrf=csrf(), ticket=signer.dumps(secrets.token_urlsafe(22)), receipt=receipt, receipt_item=receipt_item,
             first_month=today().strftime('%Y-%m'), start_month=start_month, last_month=(today()+timedelta(days=731)).strftime('%Y-%m'),
             today=today().isoformat(), canonical=public_origin()+PATH, end_day=(today()+timedelta(days=731)).isoformat()), status
 
@@ -307,6 +340,10 @@ def register(host):
             elif db.execute('SELECT COUNT(*) FROM inquiries WHERE sender_key=? AND created>?', (sender_key, now-3600)).fetchone()[0] >= 12:
                 return page(error='Plusieurs demandes ont déjà été reçues. Pour nous joindre, appelez le 04 22 47 07 68.', values=form, status=429)
             else:
+                amounts, revision = tariff_settings(db)
+                if form.get('tariff_revision') is not None and form['tariff_revision'] != str(revision):
+                    return page(error='Les tarifs viennent d’être mis à jour. Vérifiez le montant avant de renvoyer votre demande.', values=form, status=409)
+                item['price'] = rental_price(pricing_rules(amounts), item['slot'], len(item['days']))
                 db.execute('INSERT INTO inquiries(reference, submission_key, created, sender_key, details) VALUES(?,?,?,?,?)',
                            (reference, key, now, sender_key, json.dumps(item, ensure_ascii=False)))
         deliver(host, reference)
@@ -324,10 +361,9 @@ def register(host):
             amounts = {}
             for key in TARIFFS:
                 value = request.form.get(key, '').strip().replace(',', '.')
-                if value:
-                    if not re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,2})?', value) or Decimal(value) <= 0:
-                        abort(400, 'Indiquez un montant HT positif ou laissez le champ vide.')
-                    amounts[key] = value
+                if not re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,2})?', value) or Decimal(value) <= 0:
+                    abort(400, 'Renseignez un tarif HT positif pour la demi-journée et la journée.')
+                amounts[key] = value
             with database(host) as db:
                 db.execute('BEGIN IMMEDIATE')
                 _, revision = tariff_settings(db)
@@ -341,6 +377,6 @@ def register(host):
         items = [dict(reference=row['reference'], item=json.loads(row['details']), sent=row['sent'],
                       created=datetime.fromtimestamp(row['created'], ZoneInfo('Europe/Paris')).strftime('%d/%m/%Y à %H:%M')) for row in rows]
         return render_template('room_rental/admin.html', items=items, slots=SLOTS, french_date=french_date, planning=PLANNING,
-                               tariffs=TARIFFS, amounts=amounts, revision=revision, csrf=csrf())
+                               tariffs=TARIFFS, amounts=amounts, revision=revision, discounts=DISCOUNTS, euros=euros, csrf=csrf())
 
     host.app.register_blueprint(bp)

@@ -33,6 +33,9 @@ def test_calendar_distinguishes_partial_dates_and_offline_planning(office, monke
         days[month + '-04'] = [['00:00', '09:00'], ['13:00', '24:00']]
         days[month + '-05'] = []
         days[month + '-06'] = None
+        days[month + '-07'] = [['08:00','19:00']]
+        days[month + '-08'] = [['07:00','12:00'], ['13:00','18:00']]
+        days[month + '-09'] = [['07:00','18:00']]
         return Mock(json=lambda: {'month': month, 'days': days})
     monkeypatch.setattr(rental.requests, 'get', fetch)
     calendar = rental.Availability()
@@ -40,6 +43,9 @@ def test_calendar_distinguishes_partial_dates_and_offline_planning(office, monke
     assert states['2027-01-04'] == {'am': 'busy', 'day': 'busy', 'pm': 'free'}
     assert set(states['2027-01-05'].values()) == {'busy'}
     assert set(states['2027-01-06'].values()) == {'unknown'}
+    assert states['2027-01-07'] == {'am': 'busy', 'day': 'busy', 'pm': 'free'}
+    assert states['2027-01-08'] == {'am': 'free', 'day': 'busy', 'pm': 'free'}
+    assert states['2027-01-09'] == {'am': 'free', 'day': 'busy', 'pm': 'free'}
     monkeypatch.setattr(rental.requests, 'get', Mock(side_effect=requests.Timeout))
     assert set(calendar.month('2027-02')['2027-02-01'].values()) == {'unknown'}
     calendar.cache['2027-01'] = (0, calendar.cache['2027-01'][1], True)
@@ -53,26 +59,32 @@ def test_public_submission_and_retries(office, monkeypatch):
     page = client.get(rental.PATH)
     assert page.status_code == 200 and 'no-store' in page.headers['Cache-Control']
     assert '24 h maximum' in page.text and 'plan-salle.pdf' in page.text
-    assert '220 €' in page.text and '350 €' in page.text and 'Plusieurs jours' in page.text
+    assert all(text in page.text for text in ('220 €', '350 €', '1\u202f575 €', '2\u202f975 €', 'Écran 65 pouces'))
+    assert 'sur devis' not in page.text.lower() and 'bureau indépendant' not in page.text.lower()
+    assert 'ensemble.webp' in re.search(r'<img class="hero-photo".*?>', page.text, re.S)[0]
     token = lambda name: re.search(r'name="' + name + r'" value="([^"]+)"', page.text)[1]
     form = dict(csrf=token('csrf'), ticket=token('ticket'), slot='day', days=['2027-01-04', '2027-01-07'],
                 name='Test <Client>', company='Exemple', email='contact@example.test', phone='06 00 00 00 00',
-                purpose='Formation', people='13', message='Écran & Wi-Fi')
+                purpose='Formation', people='10', message='Écran & Wi-Fi', catering=['breakfast', 'caterer'])
     endpoint = rental.PATH + '/demande'
     for change, code in (({'csrf':''},400), ({'ticket':'invalid'},400), ({'days':'2027-01-06'},422),
                          ({'days':'2026-01-01'},422), ({'days':'2027-02-31'},422), ({'people':'14'},422),
-                         ({'website':'spam'},400), ({'email':'a@b'},422)):
+                         ({'website':'spam'},400), ({'email':'a@b'},422), ({'people':'9'},422),
+                         ({'catering':'unlisted'},422), ({'tariff_revision':'outdated'},409)):
         assert client.post(endpoint, data={**form, **change}).status_code == code
     send.assert_not_called()
     send.return_value = {'ok': False}
     response = client.post(endpoint, data=form, follow_redirects=True)
     assert response.status_code == 200 and 'Votre demande est bien reçue' in response.text
+    assert '700 € HT' in response.text and 'Petit-déjeuner, Service traiteur' in response.text
     reference = re.search(r'P34-[0-9A-F]{10}', response.text)[0]
     args, kwargs = send.call_args
     delivery_id = kwargs['metadata']['idempotency_key']
     assert str(UUID(delivery_id)) == delivery_id and UUID(delivery_id).version == 4
     assert args[0] == rental.RECIPIENT and kwargs['reply_to']['email'] == form['email']
     assert all(v in args[2] for v in ('04/01/2027','07/01/2027','Test &lt;Client&gt;','Écran &amp; Wi-Fi'))
+    for version in (args[2], kwargs['text_content']):
+        assert all(v in version for v in ('07 h 00 – 19 h 00', '700 € HT', 'Petit-déjeuner, Service traiteur'))
     assert client.post(endpoint, data=form).status_code == 303 and send.call_count == 1
     with rental.database(host) as db:
         db.execute('UPDATE inquiries SET next_attempt=0')
@@ -91,6 +103,7 @@ def test_public_submission_and_retries(office, monkeypatch):
         state.pop('assist_partner_id',None)
     response = client.get('/admin/location-poissonniere')
     assert response.status_code == 200 and reference in response.text and 'contact@example.test' in response.text
+    assert '700 € HT' in response.text and 'Service traiteur' in response.text
 
 
 def test_tariff_publication_is_private_and_existing_edits_are_preserved(office):
@@ -105,4 +118,22 @@ def test_tariff_publication_is_private_and_existing_edits_are_preserved(office):
     assert client.post(url, data=form).status_code == 303
     assert client.post(url, data={**form, 'day':'500'}).status_code == 409
     page = host.app.test_client().get(rental.PATH).text
-    assert '199,50 €' in page and '300 €' in page and '1\u202f250 €' in page
+    assert '199,50 €' in page and '300 €' in page and '1\u202f350 €' in page and '1\u202f250 €' not in page
+
+
+@pytest.mark.parametrize('slot,count,percent,total', [
+    ('day', 1, 0, 35000), ('am', 1, 0, 22000), ('day', 4, 0, 140000),
+    ('day', 5, 10, 157500), ('day', 9, 10, 283500), ('day', 10, 15, 297500),
+    ('day', 11, 15, 327250), ('am', 9, 0, 198000), ('am', 10, 10, 198000),
+    ('pm', 20, 15, 374000),
+])
+def test_price_for_entire_booking(slot, count, percent, total):
+    price = rental.rental_price(rental.pricing_rules(rental.DEFAULT_TARIFFS), slot, count)
+    assert price['discount'] == percent and price['total'] == total
+
+
+def test_legacy_tariffs_use_published_base_for_missing_rates(office):
+    with rental.database(host) as db:
+        db.execute("""INSERT INTO tariffs VALUES(1, '{"day":"300","five":"1000"}', 3)""")
+        amounts, revision = rental.tariff_settings(db)
+    assert amounts == {'day':'300', 'half':'220'} and revision == 3
