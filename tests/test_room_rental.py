@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 import requests
@@ -68,6 +69,8 @@ def test_public_submission_and_retries(office, monkeypatch):
     assert response.status_code == 200 and 'Votre demande est bien reçue' in response.text
     reference = re.search(r'P34-[0-9A-F]{10}', response.text)[0]
     args, kwargs = send.call_args
+    delivery_id = kwargs['metadata']['idempotency_key']
+    assert str(UUID(delivery_id)) == delivery_id and UUID(delivery_id).version == 4
     assert args[0] == rental.RECIPIENT and kwargs['reply_to']['email'] == form['email']
     assert all(v in args[2] for v in ('04/01/2027','07/01/2027','Test &lt;Client&gt;','Écran &amp; Wi-Fi'))
     assert client.post(endpoint, data=form).status_code == 303 and send.call_count == 1
@@ -77,7 +80,7 @@ def test_public_submission_and_retries(office, monkeypatch):
     with host.app.app_context():
         rental.deliver(host, reference)
         rental.deliver(host, reference)
-    assert send.call_count == 2 and send.call_args.kwargs['metadata']['idempotency_key'] == reference
+    assert send.call_count == 2 and send.call_args.kwargs['metadata']['idempotency_key'] == delivery_id
     with rental.database(host) as db:
         assert db.execute('SELECT count(*) FROM inquiries WHERE sent=1').fetchone()[0] == 1
     assert client.get('/admin/location-poissonniere').status_code in (302, 403)
