@@ -1,26 +1,31 @@
-"""Defaults from the academy's 2026 EDOF sheet. Quoted and individual terms stay on the offer."""
+"""Academy EDOF proposal defaults. Existing quotes and individual terms take priority."""
 import re
 
+import academy_tariffs
 from edof_directory import normalized
 from integrale_edof_registration import training_family
 
-# TTC price for a 2026 start, total hours, classroom hours, EDOF teaching modality.
+# Total hours, classroom hours, EDOF teaching modality.
 COURSES = {
-    "APS": (1650, 175, 124, "1"), "A3P": (4200, 328, 328, "0"),
-    "DIRIGEANT initial": (4300, 245, 70, "1"), "DIRIGEANT VAE": (3800, None, 0, "2"),
-    "SSIAP 1": (980, 67, 67, "0"), "SSIAP 1 + SST": (1230, 81, 81, "0"),
-    "SSIAP 2": (None, 70, 70, "0"), "SSIAP 3": (None, 216, 216, "0"),
-    "CPSP": (None, 70, 70, "0"), "SST": (None, 14, 14, "0"),
-    "VTC": (1500, 105, None, "1"), "VTC pratique": (600, None, None, "0"),
+    "APS": (175, 124, "1"), "A3P": (328, 328, "0"),
+    "DIRIGEANT initial": (245, 70, "1"), "DIRIGEANT VAE": (None, 0, "2"),
+    "SSIAP 1": (67, 67, "0"), "SSIAP 1 + SST": (81, 81, "0"),
+    "SSIAP 2": (70, 70, "0"), "SSIAP 3": (216, 216, "0"),
+    "CPSP": (70, 70, "0"), "SST": (14, 14, "0"),
+    "VTC": (105, None, "1"), "VTC pratique": (None, None, "0"),
 }
 for level, recycling, refresher in ((1, 14, 21), (2, 14, 21), (3, 21, 35)):
     for mode, hours in (("Recyclage", recycling), ("Remise à niveau", refresher)):
-        COURSES[f"{mode} SSIAP {level}"] = (None, hours, hours, "0")
+        COURSES[f"{mode} SSIAP {level}"] = (hours, hours, "0")
 
 
 def course_key(title):
     label = normalized(title or "")
     family = training_family(label)
+    if "aps" in label and family == "A3P":
+        return "Pack APS + A3P"
+    if "module complementaire" in label or "par equivalence" in label:
+        return ""
     if family.startswith("SSIAP ") and family[-1] in "123":
         if re.search(r"recyclage|\brec\b", label):
             return "Recyclage " + family
@@ -54,18 +59,21 @@ def fill(values, options, session_terms=None):
     if values.get("additionalFees") in ("0", "0.00") and not values.get("additionalFeesDetails"):
         values["additionalFees"] = ""
     key = course_key(values.get("title"))
+    session_terms = session_terms or {}
+    start = values.get("sessionStartDate")
+    year = academy_tariffs.start_year(start)
+    if not values.get("priceTotal"):
+        fee = session_terms.get("price")
+        if fee in (None, "") and year in (2026, 2027):
+            fee = academy_tariffs.public_fee(key, start)
+        if fee not in (None, ""):
+            values["priceTotal"] = str(fee)
     if key not in COURSES:
         return values
-    price, total, centre, modality = COURSES[key]
-    session_terms = session_terms or {}
+    total, centre, modality = COURSES[key]
     total = session_terms.get("hours") or total
     if modality == "0":
         centre = total
-    if not values.get("priceTotal"):
-        if session_terms.get("price"):
-            values["priceTotal"] = str(session_terms["price"])
-        elif price and str(values.get("sessionStartDate") or "").startswith("2026-"):
-            values["priceTotal"] = str(price)
     if not values.get("indicativeDuration") and total is not None:
         values["indicativeDuration"] = str(total)
     if values.get("hoursInCenter") in (None, "", "0") and centre is not None:

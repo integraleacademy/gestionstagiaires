@@ -83,3 +83,51 @@ class SalesTrackingPriceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_tarifs_publics_par_session_et_frais_deja_convenus():
+    for course, current, previous in [
+        ("A3P", 4250, 4200), ("APS", 1700, 1650), ("DIRIGEANT initial", 4350, 4300),
+        ("DIRIGEANT VAE", 3850, 3800), ("VTC", 1500, 1500),
+    ]:
+        legacy = {"type_formation": course, "date_debut": "09/11/2026", "date_fin": "19/01/2027"}
+        training = {"training_type": course, "date_start": "2027-01-19"}
+        assert app._session_training_price(legacy) == previous
+        assert app._session_training_price(training) == current
+        assert app._sales_trainee_price({}, course, course, training) == current
+        assert app._sales_trainee_price({"training_price": previous}, course, course, training) == previous
+        assert app._session_training_price(dict(training, training_price="0")) == 0
+    assert app._session_fee_label({"training_type":"A3P","date_start":"2027-01-19"}) == "4 250 € TTC"
+
+
+def test_invoice_preview_keeps_the_quoted_ttc_even_at_a_nonzero_vat_rate():
+    session = {"training_type": "A3P", "date_start": "2027-01-19"}
+    for person, expected, ht in [
+        ({"qonto_vat_rate": 20}, 4250, 3541.67),
+        ({"qonto_vat_rate": 0}, 4250, 4250),
+        ({"training_price": "4200", "qonto_vat_rate": 20}, 4200, 3500),
+    ]:
+        invoice = app._build_qonto_invoice_preview(session, person)["invoice"]
+        assert invoice["amount_ttc"] == expected
+        assert invoice["unit_price_ht"] == ht
+
+
+def test_ssiap_selection_and_individual_vae_session_are_priced_separately():
+    session = {"training_type": "SSIAP 1", "date_start": "2027-02-15", "date_end": "2027-02-26",
+               "ssiap_pathways": {"sst_dates": ["2027-02-27"]}}
+    assert app._session_training_price(session, {"ssiap_pathway": "ssiap_sst"}) == 1230
+    assert "980 € TTC sans SST · 1 230 € TTC avec SST" == app._session_fee_label(session)
+    assert app._session_training_price({"training_type": "DIRIGEANT VAE", "date_start": "2026-01-01"},
+                                       {"edof_registration": {"session_start_date": "2027-02-01"}}) == 3850
+
+
+def test_admin_sessions_renders_2027_public_price():
+    client = app.app.test_client()
+    with client.session_transaction() as browser:
+        browser["admin_logged_in"], browser["admin_role"] = True, "admin"
+    data = {"sessions": [{"id":"session-a3p", "partner_id":app.INTEGRALE_PARTNER_ID, "name":"A3P janvier",
+                          "training_type":"A3P", "date_start":"2027-01-19", "date_end":"2027-03-16", "trainees":[]}]}
+    with mock.patch.object(app, "load_data", return_value=data), mock.patch.object(app, "_load_wedof_webhooks", return_value=[]):
+        response = client.get("/admin/sessions")
+    assert response.status_code == 200
+    assert "4 250 € TTC" in response.get_data(as_text=True)

@@ -301,13 +301,6 @@ if(financementDetails){
   const computeDefaultPrice = () => {
     const dataDefault = parseAmount(financementDetails.getAttribute("data-default-price"));
     if (dataDefault > 0) return dataDefault;
-    const trainingType = (financementDetails.getAttribute("data-training-type") || "").toUpperCase();
-    if (trainingType === "A3P") return 4200;
-    if (trainingType === "APS") return 1650;
-    if (trainingType === "DIRIGEANT INITIAL") return 4300;
-    if (trainingType === "DIRIGEANT VAE") return 3800;
-    if (trainingType.includes("VTC")) return 1500;
-    if (trainingType.includes("SSIAP")) return 980;
     return 0;
   };
 
@@ -1919,7 +1912,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   }
   function computeFinance(lines){
     const parseMoneyValue=(value)=>{const n=parseFloat(String(value||'').replace(',','.').trim());return Number.isNaN(n)?0:n;};
-    const defaultPrice=()=>{const details=document.getElementById('financementDetails');const dataDefault=parseMoneyValue(details?.dataset.defaultPrice);if(dataDefault>0)return dataDefault;const type=String(details?.dataset.trainingType||'').toUpperCase();if(type==='A3P')return 4200;if(type==='APS')return 1650;if(type==='DIRIGEANT INITIAL')return 4300;if(type==='DIRIGEANT VAE')return 3800;if(type.includes('VTC'))return 1500;if(type.includes('SSIAP'))return 980;return 0;};
+    const defaultPrice=()=>parseMoneyValue(document.getElementById('financementDetails')?.dataset.defaultPrice);
     const prixFormation=parseMoneyValue(trainingPrice?.value)||defaultPrice();
     const montantCpf=parseMoneyValue(cpfAmount?.value), montantPersonnel=parseMoneyValue(personalAmount?.value), montantAutre=parseMoneyValue(otherAmount?.value);
     const totalFinancement=montantCpf+montantPersonnel+montantAutre;

@@ -48,6 +48,7 @@ import ssiap_diploma_numbers
 import ssiap_diploma_registry
 from email_design import render_email as render_academy_email, normalize_email_text_signature
 import session_catalogue
+import academy_tariffs
 import afc_schedule
 import uv_questionnaires
 import aps_kickoff
@@ -13200,14 +13201,6 @@ Je vous souhaite une excellente journée,
 
 L’équipe Intégrale Academy"""
 
-FORMATION_PRICE_DEFAULTS = {
-    "A3P": 4200,
-    "APS": 1650,
-    "VTC": 1500,
-    "DIRIGEANT INITIAL": 4300,
-    "DIRIGEANT VAE": 3800,
-}
-
 ENUMS = {
     "convention": ["soon", "signing", "signed"],
     "test_fr": ["soon", "in_progress", "validated", "relance"],
@@ -13266,9 +13259,54 @@ def formation_label(training_type: str) -> str:
     return FORMATION_LONG_LABELS.get(key, tt)
 
 
-def default_training_price(training_type: str) -> Optional[int]:
-    key = (training_type or "").strip().upper()
-    return FORMATION_PRICE_DEFAULTS.get(key)
+def default_training_price(training_type, session_start=None):
+    return academy_tariffs.public_fee(training_type, session_start)
+
+
+def _session_training_price(training, trainee=None, *, pathway=None):
+    """The agreed session/option takes priority over the academy's public fee."""
+    person = trainee or {}
+    course = _session_get(training, "training_type", "")
+    start = _session_get(training, "date_start", "")
+    agreed = _session_get(training, "training_price", "")
+    option = pathway or person.get("ssiap_pathway") or "ssiap"
+    if str(course).upper() in {"DIRIGEANT VAE", "DESP VAE", "VAE DESP", "VTC", "CHAUFFEUR VTC"}:
+        registration = person.get("edof_registration") or {}
+        if isinstance(registration, dict):
+            start = registration.get("session_start_date") or start
+    if ssiap_pathways.supported(training):
+        settings = ssiap_pathways.settings(training)
+        option_fee = settings.get(option + "_price")
+        if option_fee not in ("", None):
+            return _money(option_fee)
+        if option == "ssiap_sst" and ssiap_pathways.level_one(training):
+            course = "SSIAP 1 + SST"
+    if agreed not in ("", None):
+        return _money(agreed)
+    if afc_schedule.enabled(training) or _is_alternance_convention(training):
+        return None
+    if training.get("partner_id") not in (None, "", INTEGRALE_PARTNER_ID):
+        # Other schools retain their existing defaults and their own agreed fees.
+        return academy_tariffs.RATES_2026.get(str(course).upper()) if str(course).upper() in {
+            "A3P", "APS", "VTC", "DIRIGEANT INITIAL", "DIRIGEANT VAE"} else None
+    return default_training_price(course, start)
+
+
+def _session_fee_label(training):
+    if _is_alternance_convention(training):
+        return "0 € à la charge de l’apprenti"
+    fee = _session_training_price(training)
+    if fee is None:
+        return ""
+
+    def format_fee(value):
+        return f"{value:,.2f}".replace(",", " ").replace(".", ",").removesuffix(",00") + " € TTC"
+
+    if ssiap_pathways.level_one(training) and ssiap_pathways.enabled(training) and ssiap_pathways.settings(training)["sst_dates"]:
+        with_sst = _session_training_price(training, pathway="ssiap_sst")
+        if with_sst is not None:
+            return f"{format_fee(fee)} sans SST · {format_fee(with_sst)} avec SST"
+    return format_fee(fee)
 
 
 # =========================
@@ -14998,7 +15036,7 @@ def public_vae_desp_submit():
     trainee_id = "TRN-" + uuid.uuid4().hex[:8].upper()
     public_token = uuid.uuid4().hex
     training_type = _session_get(target_session, "training_type", "")
-    default_price = default_training_price(training_type)
+    default_price = _session_training_price(target_session)
 
     trainee = {
         "id": trainee_id,
@@ -18050,6 +18088,7 @@ def admin_sessions():
 
         out_sessions.append({
             **afc_schedule.view(s),
+            "tuition_label": _session_fee_label(s),
             "catalogue_source": s.get(session_catalogue.STATE, {}).get("source", {}),
             "id": s.get("id"),
             "name": _session_get(s, "name", ""),
@@ -21264,25 +21303,6 @@ def _parse_flexible_date(raw_value: Any) -> Optional[datetime.date]:
     return None
 
 
-def _sales_training_unit_price(training_type: str, training_label: str) -> int:
-    label_key = (training_label or "").strip().upper()
-    type_key = (training_type or "").strip().upper()
-    price_map = {
-        "APS": 1650,
-        "A3P": 4200,
-        "DIRIGEANT INITIAL": 4300,
-        "DIRIGEANT": 4300,
-        "DIRIGEANT VAE": 3800,
-        "VTC": 1500,
-        "CHAUFFEUR VTC": 1500,
-    }
-    if label_key in price_map:
-        return price_map[label_key]
-    if type_key in price_map:
-        return price_map[type_key]
-    return default_training_price(training_type) or 0
-
-
 def _sales_trainee_display_name(trainee: Dict[str, Any]) -> str:
     first_name = str(
         trainee.get("first_name")
@@ -21338,7 +21358,7 @@ def _sales_trainee_anchor_date(trainee: Dict[str, Any], training_label: str) -> 
     return _parse_flexible_date(action_dates.get("diplome_obtenu"))
 
 
-def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_label: str) -> float:
+def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_label: str, session_data=None) -> float:
     """Use the trainee's recorded price before falling back to catalogue prices."""
     for field in ("sales_tracking_amount", "training_price"):
         raw_price = trainee.get(field)
@@ -21354,7 +21374,9 @@ def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_l
         if price_cents < 0 or (field == "sales_tracking_amount" and price_cents == 0):
             continue
         return cents_to_money(price_cents)
-    return _sales_training_unit_price(training_type, training_label)
+    if session_data is not None:
+        return _session_training_price(session_data, trainee) or 0
+    return academy_tariffs.public_fee(training_label or training_type, trainee.get("created_at"), default_year=2026) or 0
 
 
 def _sales_today_count(data):
@@ -21420,7 +21442,7 @@ def _build_sales_tracking_metrics(
             if not anchor_date:
                 continue
 
-            training_price = _sales_trainee_price(trainee, training_type_raw, training_label)
+            training_price = _sales_trainee_price(trainee, training_type_raw, training_label, session)
             trainee_ref = str(trainee.get("id") or trainee.get("email") or trainee.get("nom") or trainee.get("name") or "")
             sale_markers.append(f"{session_id}|{trainee_ref}|{anchor_date.isoformat()}|{training_price}")
             trainee_item = _sales_trainee_item(trainee, session_id, session) if include_trainee_details else None
@@ -26239,7 +26261,7 @@ def admin_trainees(session_id: str):
         is_desp_initial=_is_desp_initial_session(s),
         show_desp_kickoff_dialog=desp_jury_projects.supported(sys.modules[__name__], s) or desp_kickoff.supported(sys.modules[__name__], s),
         desp_kickoff_attendance=_desp_kickoff_attendance_view(s),
-        finance_summary=_admin_trainees_finance_summary(session_view, trainees),
+        finance_summary=_admin_trainees_finance_summary(s, trainees),
         registered_trainees=registered,
         vae_dashboard_counts=vae_dashboard_counts,
         vae_unresponsive_statuses=VAE_UNRESPONSIVE_STATUSES,
@@ -26365,7 +26387,7 @@ def _parse_financial_amount(value: Any) -> float:
 
 
 def _admin_trainees_finance_summary(session_view: Dict[str, Any], trainees: List[Dict[str, Any]]) -> Dict[str, Any]:
-    label = f"{session_view.get('training_type') or ''} {session_view.get('name') or ''}".upper()
+    label = f"{_session_get(session_view, 'training_type')} {_session_get(session_view, 'name')}".upper()
     is_target = (
         "APS" in label
         or "A3P" in label
@@ -26382,12 +26404,11 @@ def _admin_trainees_finance_summary(session_view: Dict[str, Any], trainees: List
     other = 0.0
     funded_count = 0
     missing_price_count = 0
-    default_price = default_training_price(session_view.get("training_type") or "")
 
     for trainee in registered_trainees:
         price = _parse_financial_amount(trainee.get("training_price"))
-        if price <= 0 and default_price is not None:
-            price = float(default_price)
+        if trainee.get("training_price") in (None, ""):
+            price = _session_training_price(session_view, trainee) or 0.0
         if price <= 0:
             missing_price_count += 1
         revenue += max(price, 0.0)
@@ -26686,7 +26707,6 @@ def _session_financial_report(
     for line in session_lines:
         lines_by_trainee.setdefault(str(line.get("traineeId") or ""), []).append(line)
 
-    default_price = default_training_price(_session_get(session_item, "training_type", "") or "")
     rows = []
     totals = {"revenue": 0, "cpf": 0, "personal": 0, "other": 0, "funding": 0, "gap": 0, "paid": 0,
               "remaining": 0, "cpf_remaining": 0, "other_remaining": 0,
@@ -26697,8 +26717,8 @@ def _session_financial_report(
     for trainee in _registered_trainees(session_item):
         trainee_id = str(trainee.get("id") or "")
         price = max(_parse_financial_amount(trainee.get("training_price")), 0)
-        if price <= 0 and default_price is not None:
-            price = float(default_price)
+        if trainee.get("training_price") in (None, ""):
+            price = _session_training_price(session_item, trainee) or 0.0
         cpf = max(_parse_financial_amount(trainee.get("cpf_amount")), 0)
         personal = max(_parse_financial_amount(trainee.get("personal_amount")), 0)
         other = max(_parse_financial_amount(trainee.get("other_financing_amount") or trainee.get("other_amount")), 0)
@@ -27837,7 +27857,7 @@ def _new_session_trainee(s, payload):
     is_vtc = "VTC" in (training_type or "").upper()
     show_hosting = (training_type == "A3P")
     show_vae = (training_type == "DIRIGEANT VAE")
-    default_price = default_training_price(training_type)
+    default_price = _session_training_price(s, pathway=payload.get("ssiap_pathway"))
     vtc_offer = vtc_individual_offers.validate(payload.get("vtc_offer") or "full") if is_vtc else ""
     if vtc_offer in vtc_individual_offers.PRICES:
         default_price = vtc_individual_offers.PRICES[vtc_offer]
@@ -37453,8 +37473,7 @@ def send_yousign_aps_elearning_signature_email(
 
 def _is_trainee_financed_100_percent_cpf(session_obj: Dict[str, Any], trainee: Dict[str, Any]) -> bool:
     """Return True when the CPF amount covers the full training price and no other amount is set."""
-    training_type = _session_get(session_obj, "training_type", "")
-    training_price = _money(trainee.get("training_price") or default_training_price(training_type))
+    training_price = _money(_first_non_empty(trainee.get("training_price"), trainee.get("montant_formation"), _session_training_price(session_obj, trainee)))
     cpf_amount = _money(trainee.get("cpf_amount"))
     personal_amount = _money(trainee.get("personal_amount"))
     other_amount = _money(trainee.get("other_amount"))
@@ -40951,17 +40970,17 @@ def _aps_convention_replacements(session_obj: Dict[str, Any], trainee: Dict[str,
     city = str(trainee.get("city") or trainee.get("ville") or "").strip().upper()
     training_type = str(_session_get(session_obj, "training_type", "") or "APS").strip()
     formation_name = _first_non_empty(trainee.get("formation_nom"), trainee.get("training_name"), _session_get(session_obj, "name", ""), training_type, default="APS")
-    training_price = _first_non_empty(trainee.get("training_price"), trainee.get("montant_formation"), _session_get(session_obj, "training_price", ""), default=str(default_training_price(training_type) or 1650))
     pathway = ssiap_pathways.resolve(session_obj, trainee)
     higher_ssiap = _automation_document_config(session_obj).get("convention_template") == "conventionssiap_encadrement.docx"
-    if pathway or higher_ssiap:
-        training_price = _first_non_empty(trainee.get("training_price"), trainee.get("montant_formation"),
-                                          pathway["price"] if pathway else "", session_obj.get("training_price"))
-        if training_price == "":
-            if _is_alternance_convention(session_obj):
-                training_price = "0"
-            else:
-                raise ValueError("Renseignez le tarif de ce stagiaire avant de générer sa convention.")
+    training_price = _first_non_empty(trainee.get("training_price"), trainee.get("montant_formation"))
+    if not training_price:
+        catalogue_fee = _session_training_price(session_obj, trainee)
+        if catalogue_fee is not None:
+            training_price = _plain_amount(catalogue_fee)
+        elif _is_alternance_convention(session_obj) or afc_schedule.enabled(session_obj):
+            training_price = "0"
+        else:
+            raise ValueError("Renseignez le tarif de ce stagiaire avant de générer sa convention.")
     cpf_amount = _first_non_empty(trainee.get("cpf_amount"), trainee.get("montant_cpf"), default="0")
     personal_amount = _first_non_empty(trainee.get("personal_amount"), trainee.get("montant_financement_personnel"), trainee.get("montant_personnel"), default="")
     if personal_amount in (None, ""):
@@ -41612,7 +41631,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
 
     training_type = session_view["training_type"]
     _sync_trainee_afc_medical_requirement(t, session_view["name"], afc_schedule.enabled(s))
-    default_price = default_training_price(training_type)
+    default_price = _session_training_price(s, t)
 
     # ✅ IMPORTANT : on impose la liste de documents selon la formation (et supprime dom)
     ensure_documents_schema_for_trainee(t, training_type, s)
@@ -42495,10 +42514,12 @@ def _build_qonto_invoice_preview(sess: Dict[str, Any], trainee: Dict[str, Any]) 
     end = (_session_get(sess, "date_end", "") or start)[:10]
     issue = datetime.date.today()
     due = issue + datetime.timedelta(days=30)
-    amount_ht = _money(trainee.get("sales_tracking_amount") or trainee.get("training_price") or default_training_price(_session_get(sess, "training_type", "")))
-    vat_rate = _money(trainee.get("qonto_vat_rate") or 20)
-    amount_tva = round(amount_ht * vat_rate / 100, 2)
-    amount_ttc = round(amount_ht + amount_tva, 2)
+    price = _first_non_empty(trainee.get("sales_tracking_amount"), trainee.get("training_price"),
+                             trainee.get("montant_formation"), _session_training_price(sess, trainee))
+    amount_ttc = _money(price)
+    vat_rate = _money(_first_non_empty(trainee.get("qonto_vat_rate"), default="20"))
+    amount_ht = round(amount_ttc / (1 + vat_rate / 100), 2) if vat_rate > 0 else amount_ttc
+    amount_tva = round(amount_ttc - amount_ht, 2)
     first = (trainee.get("first_name") or "").strip()
     last = (trainee.get("last_name") or "").strip()
     client = buildInvoiceCustomer(trainee.get("financing_type") or trainee.get("funding_type") or "", trainee, sess, None)
@@ -45727,7 +45748,7 @@ def calculate_registration_cancellation_indemnity(
         trainee.get("montant_autre"),
     )
     financing_total_cents = cpf_cents + personal_cents + other_cents
-    default_price = default_training_price(str(_session_get(session_obj, "training_type", "") or ""))
+    default_price = _session_training_price(session_obj, trainee)
     recorded_training_price_cents = _registration_cancellation_first_positive_cents(
         trainee.get("training_price"),
         trainee.get("montant_formation"),
@@ -52829,7 +52850,7 @@ def api_qonto_invoice_create(trainee_id: str):
                     "value": str(amount_ht),
                     "currency": "EUR",
                 },
-                "vat_rate": format_qonto_vat_rate(0 if is_cpf_invoice else (invoice.get("vat_rate") or 20)),
+                "vat_rate": format_qonto_vat_rate(0 if is_cpf_invoice else _first_non_empty(invoice.get("vat_rate"), default="20")),
             }],
         }
         safe_payload = dict(qonto_invoice_payload)
@@ -54719,7 +54740,7 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
             name = _daily_recap_name(trainee)
             trainee_key = str(trainee.get("id") or "").strip() or _normalized_token(name)
             sale_date = _sales_trainee_anchor_date(trainee, training_label)
-            price = _sales_trainee_price(trainee, training_type, training_label)
+            price = _sales_trainee_price(trainee, training_type, training_label, session_obj)
             excluded_from_sales = bool(trainee.get("exclude_from_sales_tracking") or session_obj.get("exclude_from_sales_tracking"))
             if "VAE" in training_type.upper():
                 if _daily_recap_date(trainee.get("created_at")) == report_date:
@@ -55672,7 +55693,7 @@ def admin_trainee_summary(session_id: str, trainee_id: str):
 
     training_name = (s.get("name") or "").strip() or formation_label(_session_get(s, "training_type", ""))
     training_type = _session_get(s, "training_type", "")
-    default_price = default_training_price(training_type)
+    default_price = _session_training_price(s, t)
     dstart = fr_date(_session_get(s, "date_start", ""))
     dend = fr_date(_session_get(s, "date_end", ""))
     formation_dates = f"Du {dstart} au {dend}" if dstart and dend else "Dates à confirmer"

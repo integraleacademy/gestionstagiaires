@@ -56,6 +56,7 @@
         <div class="session-tags" aria-label="Type et statut de session">
           <span class="pill pill-training">{{ "AFC APS + SSIAP 1" if s.afc_enabled else ("CHAUFFEUR VTC" if training_upper == "VTC" else s.training_type) }}</span>
           <span class="pill pill-status pill-status--{{ s.status_key }}">{{ s.status_label }}</span>
+          {% if s.tuition_label %}<span class="pill">Tarif · {{ s.tuition_label }}</span>{% endif %}
           {% if s.status_key == 'ended' and s.financial_overview %}
           <a class="pill pill-financial-{{ 'closed' if s.financial_overview.closed else 'open' }}" href="{{ url_for('admin_session_financial_report', session_id=s.id) }}" title="Reste à encaisser hors CPF : {{ '%.2f'|format(s.financial_overview.remaining) }} €{% if s.financial_overview.unverified %} · {{ '%.2f'|format(s.financial_overview.unverified) }} € à vérifier{% endif %}">{{ 'Clôturée' if s.financial_overview.closed else ('Paiements à vérifier' if s.financial_overview.unverified else 'Non clôturée') }}</a>
           {% endif %}

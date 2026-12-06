@@ -408,9 +408,11 @@ def test_academy_defaults_complete_a_2026_vtc_offer_without_adding_exam_twice():
     ("SSIAP 1 + SST", 2026, "1230", "81", "81"), ("SSIAP 1", 2026, "980", "67", "67"),
     ("Remise à niveau SSIAP 1", 2026, "", "21", "21"), ("Recyclage SSIAP 2", 2026, "", "14", "14"),
     ("SSIAP 3", 2026, "", "216", "216"), ("SST", 2026, "", "14", "14"),
-    ("VTC pratique + véhicule", 2026, "600", "", ""), ("VTC", 2027, "", "105", ""), ("A3P", 2027, "", "328", "328"),
+    ("VTC pratique + véhicule", 2026, "600", "", ""), ("VTC", 2027, "1500", "105", ""), ("A3P", 2027, "4250", "328", "328"),
+    ("APS", 2027, "1700", "175", "124"), ("Dirigeant de sécurité privée", 2027, "4350", "245", "70"),
+    ("Dirigeant VAE", 2027, "3850", "", "0"), ("SSIAP 3", 2027, "3900", "216", "216"),
 ])
-def test_catalogue_uses_stated_durations_and_only_2026_prices(title, year, amount, hours, center):
+def test_catalogue_uses_stated_durations_and_session_start_year_prices(title, year, amount, hours, center):
     v = offer.displayed(None, dict(title=title, session_start_date=f"{year}-12-01"))
     assert (v["priceTotal"], v["indicativeDuration"], v["hoursInCenter"], v["weeklyDuration"]) == (amount, hours, center, "35")
     expected = ("INCLUDED", "250") if title.startswith("VTC") else ("NONE", "")
