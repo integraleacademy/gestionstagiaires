@@ -174,8 +174,13 @@
         <div class="wrap rates-inner">
           <div>
             <p class="eyebrow">Réservation en direct</p>
+            {% if pricing.launch %}
+            <h2 id="rates-title">Offre de <em>lancement.</em></h2>
+            <p>Profitez de nos tarifs de lancement pour toute demande de réservation effectuée jusqu’au <strong>31 janvier 2027 inclus</strong>. Réservez une matinée, un après-midi ou plusieurs journées.</p>
+            {% else %}
             <h2 id="rates-title">Des tarifs <em>dégressifs.</em></h2>
             <p>Réservez une matinée, un après-midi ou plusieurs journées. Les remises s’appliquent à l’ensemble des dates d’une même demande, même si elles ne se suivent pas.</p>
+            {% endif %}
             <a class="text-link" href="#reservation">Choisir mes dates {{ icon('arrow') }}</a>
           </div>
           <div class="rate-list">
@@ -193,7 +198,7 @@
                 <strong>−{{ percent }} <small>%</small></strong>
               </div>
             {% endfor %}
-            <p class="rates-note">Pour le calcul de la remise, deux demi-journées comptent pour un jour. La restauration est proposée en supplément.</p>
+            <p class="rates-note">{% if pricing.launch %}Offre de lancement non cumulable avec les remises habituelles.{% else %}Pour le calcul de la remise, deux demi-journées comptent pour un jour.{% endif %} La restauration est proposée en supplément.</p>
           </div>
         </div>
       </section>

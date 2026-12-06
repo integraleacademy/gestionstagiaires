@@ -29,6 +29,8 @@ PLANNING = 'https://inscriptionsbts.onrender.com/admin/salles'
 SLOTS = {'day': ('Journée', '07:00', '19:00'), 'am': ('Matinée', '07:00', '12:00'), 'pm': ('Après-midi', '13:00', '18:00')}
 TARIFFS = {'half': 'Demi-journée', 'day': 'Journée'}
 DEFAULT_TARIFFS = {'half': '220', 'day': '350'}
+LAUNCH_TARIFFS = {'half': '179', 'day': '299'}
+LAUNCH_END = date(2027, 1, 31)
 DISCOUNTS = ((5, 10), (10, 15))
 HALF_DAY_UNITS = {'day': 2, 'am': 1, 'pm': 1}
 CATERING_MINIMUM = 10
@@ -134,6 +136,23 @@ def pricing_rules(amounts):
         'discounts': DISCOUNTS,
         'halfDays': HALF_DAY_UNITS,
     }
+
+
+def launch_offer_active():
+    return today() <= LAUNCH_END
+
+
+def public_pricing(amounts):
+    if launch_offer_active():
+        rules = pricing_rules(LAUNCH_TARIFFS)
+        rules['discounts'] = ()
+        rules['launch'] = True
+        return rules
+    return pricing_rules(amounts)
+
+
+def public_revision(revision, rules):
+    return f'{revision}:launch-2027-01-31' if rules.get('launch') else str(revision)
 
 
 def rental_price(rules, slot, count):
@@ -282,10 +301,10 @@ def register(host):
             amounts, revision = tariff_settings(db)
             row = db.execute('SELECT details FROM inquiries WHERE reference=?', (receipt,)).fetchone() if receipt else None
         receipt_item = json.loads(row['details']) if row else {}
-        rules = pricing_rules(amounts)
+        rules = public_pricing(amounts)
         return render_template('room_rental/page.html', photos=PHOTOS, slots=SLOTS, venue=venue, error=error,
-            values=values or {}, pricing=rules, euros=euros, hours=hours, revision=revision, catering=CATERING, catering_minimum=CATERING_MINIMUM,
-            daily_examples=[(days, percent, rental_price(rules, 'day', days)['total']) for days, percent in DISCOUNTS],
+            values=values or {}, pricing=rules, euros=euros, hours=hours, revision=public_revision(revision, rules), catering=CATERING, catering_minimum=CATERING_MINIMUM,
+            daily_examples=[(days, percent, rental_price(rules, 'day', days)['total']) for days, percent in rules['discounts']],
             csrf=csrf(), ticket=signer.dumps(secrets.token_urlsafe(22)), receipt=receipt, receipt_item=receipt_item,
             first_month=today().strftime('%Y-%m'), start_month=start_month, last_month=(today()+timedelta(days=731)).strftime('%Y-%m'),
             today=today().isoformat(), canonical=public_origin()+PATH, end_day=(today()+timedelta(days=731)).isoformat()), status
@@ -341,9 +360,10 @@ def register(host):
                 return page(error='Plusieurs demandes ont déjà été reçues. Pour nous joindre, appelez le 04 22 47 07 68.', values=form, status=429)
             else:
                 amounts, revision = tariff_settings(db)
-                if form.get('tariff_revision') is not None and form['tariff_revision'] != str(revision):
+                rules = public_pricing(amounts)
+                if form.get('tariff_revision') is not None and form['tariff_revision'] != public_revision(revision, rules):
                     return page(error='Les tarifs viennent d’être mis à jour. Vérifiez le montant avant de renvoyer votre demande.', values=form, status=409)
-                item['price'] = rental_price(pricing_rules(amounts), item['slot'], len(item['days']))
+                item['price'] = rental_price(rules, item['slot'], len(item['days']))
                 db.execute('INSERT INTO inquiries(reference, submission_key, created, sender_key, details) VALUES(?,?,?,?,?)',
                            (reference, key, now, sender_key, json.dumps(item, ensure_ascii=False)))
         deliver(host, reference)
@@ -377,6 +397,7 @@ def register(host):
         items = [dict(reference=row['reference'], item=json.loads(row['details']), sent=row['sent'],
                       created=datetime.fromtimestamp(row['created'], ZoneInfo('Europe/Paris')).strftime('%d/%m/%Y à %H:%M')) for row in rows]
         return render_template('room_rental/admin.html', items=items, slots=SLOTS, french_date=french_date, planning=PLANNING,
-                               tariffs=TARIFFS, amounts=amounts, revision=revision, discounts=DISCOUNTS, euros=euros, csrf=csrf())
+                               tariffs=TARIFFS, amounts=amounts, revision=revision, discounts=DISCOUNTS, euros=euros, csrf=csrf(),
+                               launch_active=launch_offer_active())
 
     host.app.register_blueprint(bp)

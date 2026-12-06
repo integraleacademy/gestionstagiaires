@@ -59,7 +59,8 @@ def test_public_submission_and_retries(office, monkeypatch):
     page = client.get(rental.PATH)
     assert page.status_code == 200 and 'no-store' in page.headers['Cache-Control']
     assert '24 h maximum' in page.text and 'plan-salle.pdf' in page.text
-    assert all(text in page.text for text in ('220 €', '350 €', '1\u202f575 €', '2\u202f975 €', 'Écran 65 pouces'))
+    assert all(text in page.text for text in ('179 €', '299 €', '31 janvier 2027', 'Écran 65 pouces'))
+    assert 'non cumulable' in page.text and '1\u202f575 €' not in page.text
     assert 'sur devis' not in page.text.lower() and 'bureau indépendant' not in page.text.lower()
     assert 'ensemble.webp' in re.search(r'<img class="hero-photo".*?>', page.text, re.S)[0]
     token = lambda name: re.search(r'name="' + name + r'" value="([^"]+)"', page.text)[1]
@@ -76,7 +77,7 @@ def test_public_submission_and_retries(office, monkeypatch):
     send.return_value = {'ok': False}
     response = client.post(endpoint, data=form, follow_redirects=True)
     assert response.status_code == 200 and 'Votre demande est bien reçue' in response.text
-    assert '700 € HT' in response.text and 'Petit-déjeuner, Service traiteur' in response.text
+    assert '598 € HT' in response.text and 'Petit-déjeuner, Service traiteur' in response.text
     reference = re.search(r'P34-[0-9A-F]{10}', response.text)[0]
     args, kwargs = send.call_args
     delivery_id = kwargs['metadata']['idempotency_key']
@@ -84,7 +85,7 @@ def test_public_submission_and_retries(office, monkeypatch):
     assert args[0] == rental.RECIPIENT and kwargs['reply_to']['email'] == form['email']
     assert all(v in args[2] for v in ('04/01/2027','07/01/2027','Test &lt;Client&gt;','Écran &amp; Wi-Fi'))
     for version in (args[2], kwargs['text_content']):
-        assert all(v in version for v in ('07 h 00 – 19 h 00', '700 € HT', 'Petit-déjeuner, Service traiteur'))
+        assert all(v in version for v in ('07 h 00 – 19 h 00', '598 € HT', 'Petit-déjeuner, Service traiteur'))
     assert client.post(endpoint, data=form).status_code == 303 and send.call_count == 1
     with rental.database(host) as db:
         db.execute('UPDATE inquiries SET next_attempt=0')
@@ -103,11 +104,12 @@ def test_public_submission_and_retries(office, monkeypatch):
         state.pop('assist_partner_id',None)
     response = client.get('/admin/location-poissonniere')
     assert response.status_code == 200 and reference in response.text and 'contact@example.test' in response.text
-    assert '700 € HT' in response.text and 'Service traiteur' in response.text
+    assert '598 € HT' in response.text and 'Service traiteur' in response.text
 
 
-def test_tariff_publication_is_private_and_existing_edits_are_preserved(office):
+def test_tariff_publication_is_private_and_existing_edits_are_preserved(office, monkeypatch):
     client, _ = office
+    monkeypatch.setattr(rental, 'today', lambda: date(2027, 2, 1))
     url = '/admin/location-poissonniere'
     with client.session_transaction() as state:
         state.update(admin_logged_in=True, admin_role='admin')
@@ -137,3 +139,14 @@ def test_legacy_tariffs_use_published_base_for_missing_rates(office):
         db.execute("""INSERT INTO tariffs VALUES(1, '{"day":"300","five":"1000"}', 3)""")
         amounts, revision = rental.tariff_settings(db)
     assert amounts == {'day':'300', 'half':'220'} and revision == 3
+
+
+@pytest.mark.parametrize('day,active', [(date(2027, 1, 31), True), (date(2027, 2, 1), False)])
+def test_launch_offer_deadline_and_non_cumulative_pricing(monkeypatch, day, active):
+    monkeypatch.setattr(rental, 'today', lambda: day)
+    rules = rental.public_pricing(rental.DEFAULT_TARIFFS)
+    assert bool(rules.get('launch')) == active
+    assert rental.rental_price(rules, 'am', 1)['total'] == (17900 if active else 22000)
+    assert rental.rental_price(rules, 'day', 5)['total'] == (149500 if active else 157500)
+    assert rental.rental_price(rules, 'day', 5)['discount'] == (0 if active else 10)
+    assert rental.public_revision(3, rules) == ('3:launch-2027-01-31' if active else '3')

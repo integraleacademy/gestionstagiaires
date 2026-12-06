@@ -5,6 +5,7 @@
     <h1>Location · 34 rue Poissonnière</h1>
     <p><a href="{{ url_for('room_rental.landing') }}">Voir la page publique</a> · <a href="{{ planning }}">Gérer les réservations et les indisponibilités dans le planning des salles ↗</a></p>
     <h2>Tarifs de location</h2>
+    {% if launch_active %}<p role="status"><strong>Offre de lancement active jusqu’au 31 janvier 2027 inclus :</strong> 179 € HT la demi-journée et 299 € HT la journée, sans cumul de remises. Les tarifs habituels modifiables ci-dessous s’appliqueront à nouveau à partir du 1er février 2027.</p>{% endif %}
     {% if request.args.get('saved') == '1' %}<p role="status">Les tarifs sont publiés.</p>{% endif %}
     <form method="post">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision }}">
