@@ -42580,6 +42580,7 @@ def _qonto_client_kind(payload: Dict[str, Any]) -> str:
 
 
 
+QONTO_INVOICE_ITEM_TITLE_MAX = 120
 QONTO_FORMATION_FULL_NAMES = {
     "aps": "Agent de Prévention et de Sécurité (APS)",
 }
@@ -42591,6 +42592,20 @@ def qonto_formation_invoice_name(formation_name: Any) -> str:
         return "Formation"
     normalized = _normalize_financeur_type(raw)
     return QONTO_FORMATION_FULL_NAMES.get(normalized, raw)
+
+
+def _qonto_invoice_item_text(
+    description: Optional[str], formation_name: Optional[str], part_index: Optional[int] = None,
+) -> Dict[str, str]:
+    description = description or qonto_formation_invoice_name(formation_name)
+    title = description
+    if len(title) > QONTO_INVOICE_ITEM_TITLE_MAX:
+        title = qonto_formation_invoice_name(formation_name)
+        if part_index:
+            title = f"Facture partielle n° {part_index} · {title}"
+        if len(title) > QONTO_INVOICE_ITEM_TITLE_MAX:
+            title = title[:QONTO_INVOICE_ITEM_TITLE_MAX - 1].rstrip() + "…"
+    return {"title": title, "description": description}
 
 
 def qonto_invoice_item_label(line: Dict[str, Any]) -> str:
@@ -46531,8 +46546,26 @@ def _issue_billing_invoice(data, current, payment_plan_payload, choice, displaye
         vat_rate = 0.0 if is_cpf else _money(current.get('vatRate'))
         amount_ht = (billing_invoice_parts.unit_price(amount, vat_rate) if current.get('invoicePartIndex')
                      else (round(amount_ttc / (1 + vat_rate / 100), 2) if vat_rate else amount_ttc))
-        invoice_item_label = qonto_invoice_item_label(current)
-        q_payload = {'client_id': q_client_id, 'issue_date': datetime.date.today().isoformat(), 'due_date': (datetime.date.today()+datetime.timedelta(days=30)).isoformat(), 'currency': 'EUR', 'payment_methods': {'iban': invoice_iban}, 'performance_start_date': current.get('dateStart'), 'performance_end_date': current.get('dateEnd') or current.get('dateStart'), 'status': 'draft', 'terms_and_conditions': 'Paiement à réception de facture.', 'items': [{'title': invoice_item_label, 'description': invoice_item_label, 'quantity': '1', 'unit_price': {'value': str(amount_ht), 'currency': 'EUR'}, 'vat_rate': format_qonto_vat_rate(vat_rate)}]}
+        item_text = _qonto_invoice_item_text(
+            qonto_invoice_item_label(current), current.get('formationName'), current.get('invoicePartIndex'),
+        )
+        q_payload = {
+            'client_id': q_client_id,
+            'issue_date': datetime.date.today().isoformat(),
+            'due_date': (datetime.date.today() + datetime.timedelta(days=30)).isoformat(),
+            'currency': 'EUR',
+            'payment_methods': {'iban': invoice_iban},
+            'performance_start_date': current.get('dateStart'),
+            'performance_end_date': current.get('dateEnd') or current.get('dateStart'),
+            'status': 'draft',
+            'terms_and_conditions': 'Paiement à réception de facture.',
+            'items': [{
+                **item_text,
+                'quantity': '1',
+                'unit_price': {'value': str(amount_ht), 'currency': 'EUR'},
+                'vat_rate': format_qonto_vat_rate(vat_rate),
+            }],
+        }
         if current.get('invoiceNotes'):
             q_payload['footer'] = current['invoiceNotes']
         current['generationInProgress'] = True
@@ -52942,8 +52975,9 @@ def api_qonto_invoice_create(trainee_id: str):
             "status": "draft",
             "terms_and_conditions": invoice.get("conditions"),
             "items": [{
-                "title": invoice.get("label"),
-                "description": invoice.get("label"),
+                **_qonto_invoice_item_text(
+                    invoice.get("label"), _session_get(sess, "training_type", "") or _session_get(sess, "name", ""),
+                ),
                 "quantity": "1",
                 "unit_price": {
                     "value": str(amount_ht),

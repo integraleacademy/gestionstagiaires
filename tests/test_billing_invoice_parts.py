@@ -24,6 +24,8 @@ def billing(tmp_path, monkeypatch):
     def create(payload):
         key = f'test-{len(provider)+1}'
         item = payload['items'][0]
+        if len(item['title']) > 120:
+            raise app.QontoApiError(422, "`title` can't exceed `120`.")
         gross = Decimal(item['unit_price']['value']) * (1 + Decimal(item['vat_rate']))
         provider[key] = {'id': key, 'status': 'draft', 'number': f'TEST-{len(provider)+1}',
                          'total_amount': {'value': f'{gross:.2f}', 'currency': 'EUR'}}
@@ -87,6 +89,43 @@ def test_separate_invoices_then_balance_after_reload(billing):
     assert app._transfer_trainee_billing_lines(data, 'T', 'S', 'S2') == 2
     data['sessions'][0]['id'] = 'S2'
     assert [row['qontoInvoiceId'] for row in app._billing_lines(data)] == ['test-1', 'test-2']
+
+
+def test_partial_company_invoices_keep_the_full_description_and_multiline_notes(billing):
+    client, provider = billing
+    line, = rows(client)
+    notes = ("Bénéficiaire : Camille Test\nRéférence du dossier : TEST-42\n"
+             "Formation : Agent de prévention et de sécurité (APS)\nPériode : du 4 janvier au 15 mars 2027")
+    recipient = {'companyName': 'Entreprise Exemple', 'address': '2 rue Exemple', 'zipCode': '75001',
+                 'city': 'Paris', 'siret': '12345678901234', 'invoiceNotes': notes}
+
+    for index, cents in enumerate((125400, 39600), 1):
+        description = app.qonto_invoice_item_label({**line, 'invoicePartIndex': index})
+        assert len(description) > 120
+        result = draft(client, line, invoiceAmountCents=cents, invoiceRecipient=recipient)
+        assert result.status_code == 200, result.json
+        payload = app.create_qonto_invoice.call_args.args[0]
+        item, = payload['items']
+        assert len(item['title']) <= 120 and f'Facture partielle n° {index}' in item['title']
+        assert '(APS)' in item['title']
+        assert item['description'] == description
+        assert payload['footer'] == notes
+        assert client.post('/api/billing/finalize', json={'lineId': line['id']}).status_code == 200
+        line = rows(client)[-1]
+
+    assert [invoice['total_amount']['value'] for invoice in provider.values()] == ['1254.00', '396.00']
+
+
+def test_qonto_item_title_boundary_preserves_full_text_and_long_training_names():
+    exact = 'É' * 120
+    assert app._qonto_invoice_item_text(exact, 'APS') == {'title': exact, 'description': exact}
+    formation = 'Sécurité événementielle ' * 10
+    description = f'{formation} - Session du 04/01/2027 au 15/03/2027'
+    for index in (None, 12):
+        item = app._qonto_invoice_item_text(description, formation, index)
+        assert len(item['title']) <= 120 and item['title'].endswith('…')
+        assert item['title'].startswith('Facture partielle n° 12 · ' if index else 'Sécurité événementielle')
+        assert item['description'] == description
 
 
 def test_repeated_parts_and_fractional_cent_validation(billing):
