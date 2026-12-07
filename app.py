@@ -25695,6 +25695,76 @@ def admin_security_exam_dossier(session_id: str, training_slug: str, trainee_id:
     return response
 
 
+@app.post("/api/admin/sessions/<session_id>/<training_slug>-exam-dossiers/convocations/download")
+@admin_login_required
+@admin_write_required
+def admin_download_security_exam_convocations(session_id: str, training_slug: str):
+    """Build a fresh selection of invitations without saving or sending anything."""
+    if training_slug not in {"aps", "a3p"}:
+        abort(404)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(ok=False, message="Demande de téléchargement invalide."), 400
+    token = session.get("security_exam_csrf", "")
+    if not token or not hmac.compare_digest(str(payload.get("csrf") or ""), token):
+        abort(403)
+    output_format = payload.get("format")
+    selected_ids = payload.get("selected_trainee_ids")
+    if not isinstance(output_format, str) or output_format not in {"pdf", "zip"} or not isinstance(selected_ids, list):
+        return jsonify(ok=False, message="Format ou sélection invalide."), 400
+    if not selected_ids or len(selected_ids) > 500 or any(not isinstance(value, str) or not value for value in selected_ids):
+        return jsonify(ok=False, message="Sélectionnez entre 1 et 500 candidats."), 400
+    selected_ids = set(selected_ids)
+    profile = _exam_dossier_profile(training_slug.upper())
+    try:
+        training = _require_exam_dossier_session(load_data(run_background_tasks=False), session_id, profile["training"])
+    except (LookupError, ValueError):
+        abort(404)
+    config = _a3p_exam_dossier_public_config(training, profile["storage_key"])
+    if payload.get("revision") != config["revision"] or payload.get("exam_date") != config["exam_date"]:
+        return jsonify(ok=False, message="Le calendrier a changé. Actualisez les dossiers avant de télécharger les convocations."), 409
+    try:
+        # EPI is unrelated to the examination invitation.
+        calendar = _security_exam_calendar({key: config[key] for key in (
+            "training_start_date", "training_end_date", "exam_date")})
+    except ValueError as exc:
+        return jsonify(ok=False, message=str(exc)), 400
+    if not all(calendar[key] for key in ("training_start_date", "training_end_date", "exam_date")):
+        return jsonify(ok=False, message="Complétez et enregistrez les dates de début, de fin de formation et d’examen dans le calendrier."), 400
+    trainees = {str(t.get("id") or ""): t for t in _registered_trainees(training)}
+    if not selected_ids.issubset(trainees):
+        return jsonify(ok=False, message="La liste des candidats a changé. Actualisez les dossiers avant de réessayer."), 409
+    selected = sorted((trainees[tid] for tid in selected_ids), key=_trainee_alpha_sort_key)
+    try:
+        documents = []
+        for index, trainee in enumerate(selected, 1):
+            context = _a3p_exam_context(trainee, calendar)
+            raw = security_exam_pdf.exam_invitation(profile["training"], context, app.root_path)
+            filename = secure_filename(f"{index:03d} Convocation examen {profile['training']} {context['nom']} {context['prenom']}") + ".pdf"
+            documents.append((filename, raw))
+        output = BytesIO()
+        if output_format == "zip":
+            with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+                for filename, raw in documents:
+                    archive.writestr(filename, raw)
+        else:
+            writer = PdfWriter()
+            for _, raw in documents:
+                writer.append(PdfReader(BytesIO(raw)))
+            writer.write(output)
+            writer.close()
+        output.seek(0)
+    except (ValueError, RuntimeError, OSError) as exc:
+        app.logger.exception("Téléchargement des convocations examen %s impossible", profile["training"])
+        return jsonify(ok=False, message="Les convocations n’ont pas pu être préparées. Réessayez dans quelques instants."), 422
+    filename = secure_filename(f"Convocations examen {profile['training']} {session_id}") + "." + output_format
+    response = send_file(output, mimetype="application/pdf" if output_format == "pdf" else "application/zip",
+                         as_attachment=True, download_name=filename)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Convocation-Count"] = str(len(documents))
+    return response
+
+
 def _a3p_exam_context(trainee: Dict[str, Any], values: Dict[str, str]) -> Dict[str, str]:
     first_name = normalize_first_name(trainee.get("first_name") or "")
     last_name = normalize_last_name(trainee.get("last_name") or "")
