@@ -1,0 +1,8 @@
+<label>
+  <span class="label">Parcours du stagiaire</span>
+  <select id="apsPathway" name="aps_pathway">
+    {% for value, label in aps_pathways.items() %}
+      <option value="{{ value }}">{{ label }}</option>
+    {% endfor %}
+  </select>
+</label>

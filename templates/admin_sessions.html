@@ -1073,6 +1073,7 @@
         <div class="label">Session</div>
         <select id="traineeTargetSession"></select>
       </label>
+      <div id="createApsPathwayWrap" hidden>{% include '_aps_pathway_select.html' %}</div>
       <div id="createSsiapPathwayWrap" class="trainee-create-section" hidden>
         <label><span class="label">Parcours SSIAP</span><select id="createSsiapPathway"></select></label>
         <a id="sessionSsiapSettingsLink">Régler les journées des parcours</a>
@@ -1661,6 +1662,9 @@
   async function createTraineeFromSessions(send_access){
     const payload = getTraineeCreatePayload();
     const target = availableSessionsForCreate.find(s=>s.id===document.getElementById("traineeTargetSession")?.value);
+    if (target?.offers_aps_pathways) {
+      payload.aps_pathway = document.getElementById("apsPathway").value;
+    }
     if (target?.ssiap_options?.length) {
       const field = document.getElementById("createSsiapPathway");
       payload.ssiap_pathway = field.value;
@@ -1727,8 +1731,14 @@
     }
   }
 
-  function updateSsiapCreateChoice(){
+  function updateSessionPathwayChoices(){
     const current = availableSessionsForCreate.find(item=>item.id === document.getElementById("traineeTargetSession")?.value);
+    const apsChoice = document.getElementById("apsPathway");
+    document.getElementById("createApsPathwayWrap").hidden = !current?.offers_aps_pathways;
+    if (apsChoice.dataset.sessionId !== (current?.id || "")) {
+      apsChoice.value = "alternance";
+      apsChoice.dataset.sessionId = current?.id || "";
+    }
     const dates = document.getElementById("sessionAfcDatesField");
     dates.style.display = current?.afc_enabled ? "" : "none";
     if(dates.dataset.sessionId !== current?.id){
@@ -1762,7 +1772,7 @@
     document.getElementById("sessionSsiapShortDates").textContent = (choice?.dates || []).map(d => d.split("-").reverse().join("/")).join(", ");
   }
   document.getElementById("createSsiapPathway").addEventListener("change",showSessionSsiapDetails);
-  document.getElementById("traineeTargetSession")?.addEventListener("change",updateSsiapCreateChoice);
+  document.getElementById("traineeTargetSession")?.addEventListener("change",updateSessionPathwayChoices);
   function refreshSessionChoices(){
     const select = document.getElementById("traineeTargetSession");
     if(!select) return;
@@ -1793,7 +1803,7 @@
       select.disabled = false;
     }
     renderSessionSearchResults(filtered, query);
-    updateSsiapCreateChoice();
+    updateSessionPathwayChoices();
   }
 
   function normalizeSessionSearch(value){
@@ -1827,7 +1837,7 @@
       button.addEventListener("click", ()=>{
         const select = document.getElementById("traineeTargetSession");
         if(select) select.value = session.id;
-        updateSsiapCreateChoice();
+        updateSessionPathwayChoices();
         results.classList.remove("show");
         status.textContent = `Session sélectionnée : ${sessionDisplayName(session)}`;
       });
@@ -1883,6 +1893,7 @@
       select.disabled = true;
       if(status){ status.textContent = "Session correspondante introuvable"; status.style.display = "block"; }
     }
+    updateSessionPathwayChoices();
     openModal("createTraineeFromSessionsModal");
   }
 

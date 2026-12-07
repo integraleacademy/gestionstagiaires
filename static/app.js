@@ -117,33 +117,7 @@ async function api(url, method="GET", body=null) {
   const table = qs("#traineesTable");
   if (!table) return;
 
-  const sessionId = table.getAttribute("data-session-id");
-  const modalId = "createTraineeModal";
-
-  const btnOpen = qs("#btnOpenCreateTrainee");
-  if (btnOpen) btnOpen.addEventListener("click", () => openModal(modalId));
   qsa("[data-close-modal]").forEach(b => b.addEventListener("click", () => closeModal(b.getAttribute("data-close-modal"))));
-
-  const btnCreate = qs("#btnCreateTrainee");
-  if (btnCreate) {
-    btnCreate.addEventListener("click", async () => {
-      const payload = {
-        session_id: sessionId,
-        last_name: (qs("#tLastName")?.value || "").trim(),
-        first_name: (qs("#tFirstName")?.value || "").trim(),
-        email: (qs("#tEmail")?.value || "").trim(),
-        phone: (qs("#tPhone")?.value || "").trim()
-      };
-      try {
-        await api("/api/trainees/add", "POST", payload);
-        toast("Stagiaire ajouté + message envoyé ✅");
-        closeModal(modalId);
-        window.location.reload();
-      } catch (e) {
-        toast(e.message, false);
-      }
-    });
-  }
 
   // Autosave (selects + input commentaire)
   let saveTimer = null;

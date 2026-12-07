@@ -583,6 +583,7 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
      style="text-decoration:none;">
     {% if not is_vtc and (t.identity_photo or "")|trim %}📷 {% endif %}{% if t.public_has_logged_in %}🛜 {% endif %}{% if t.test_fr_file_token %}✏️ {% endif %}{{ t.last_name or "" }}
   </a>
+  {% if aps_pathways %}<div class="muted">{{ aps_pathways.get(t.aps_pathway, aps_pathways.alternance) }}</div>{% endif %}
   {% if vtc_roster_groups and slot and slot.group %}
   <div>{% if is_read_only %}<span class="vtc-roster-badge" data-group="{{ slot.group }}">Groupe {{ slot.group }}</span>{% else %}
     <button type="button" class="vtc-roster-badge" data-group="{{ slot.group }}" data-move-url="{{ url_for('api_vtc_practice_group', session_id=session.id, trainee_id=t.id) }}" title="Passer dans le groupe {{ 3 - slot.group }}" aria-label="Groupe {{ slot.group }} · Déplacer {{ t.first_name }} {{ t.last_name }} dans le groupe {{ 3 - slot.group }}">Groupe {{ slot.group }}</button><small role="status"></small>
@@ -1207,6 +1208,7 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
       {% if edof_prefill %}<p role="status">Informations préremplies depuis le dossier EDOF {{ edof_prefill.folder_id }}. Vérifiez et complétez les champs avant de sauvegarder. La convention sera proposée à l’étape suivante.</p>{% endif %}
       {% if edof_prefill_error %}<p role="alert">{{ edof_prefill_error }}</p>{% endif %}
       <div class="form-grid trainee-create-grid">
+        {% if aps_pathways %}{% include '_aps_pathway_select.html' %}{% endif %}
         {% if ssiap_supported and (ssiap_level_one or session.ssiap_pathways) %}
         <label><div class="label">Parcours SSIAP</div><select id="tSsiapPathway">
           {% for option in ssiap_options %}<option value="{{ option.key }}" data-price="{{ option.price }}" data-days="{{ option.days or '' }}" data-dates="{{ option.dates|map('frdate')|join(', ') }}" {% if not option.available %}disabled{% endif %} {% if option.key == ssiap_suggested and option.available %}selected{% endif %}>{{ option.label }}{% if option.days %} · {{ option.days }} jours · {{ option.price }} € TTC{% if not option.available %} · dates à renseigner{% endif %}{% endif %}</option>{% endfor %}
@@ -4025,6 +4027,7 @@ document.querySelectorAll("select.sel").forEach(sel=>{
           vtc_offer: document.getElementById("tVtcOffer")?.value || "full",
           carte_pro_ok,
           send_access,
+          ...(document.getElementById("apsPathway") ? {aps_pathway: document.getElementById("apsPathway").value} : {}),
           ...(edofPrefill ? {edof_folder:edofPrefill.folder_id} : {}),
           ...(document.getElementById("tAfcStart") ? {training_date_start:document.getElementById("tAfcStart").value, afc_candidate_id:document.getElementById("afcSelectedCandidateId").value} : {}),
           ...(document.getElementById("tSsiapPathway") ? {ssiap_pathway:ssiapChoice.value, training_price:document.getElementById("tSsiapPrice")?.value, ssiap_original_diploma:document.getElementById("tSsiapDiploma")?.value} : {})

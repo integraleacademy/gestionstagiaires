@@ -51,6 +51,7 @@
 
     <div class="meta-line">
       <span class="pill">{{ training_type_label }}</span>
+      {% if aps_pathway_label %}<span class="pill">{{ aps_pathway_label }}</span>{% endif %}
       <span>Session : <strong>{{ session.name }}</strong></span>
       <span>Formation : <strong>{{ training_dates.date_start|frdate }}</strong> → <strong>{{ training_dates.date_end|frdate }}</strong></span>
       {% if "VTC" in (session.training_type or "")|upper %}
