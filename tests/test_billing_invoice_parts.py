@@ -106,8 +106,8 @@ def test_partial_company_invoices_keep_the_full_description_and_multiline_notes(
         assert result.status_code == 200, result.json
         payload = app.create_qonto_invoice.call_args.args[0]
         item, = payload['items']
-        assert len(item['title']) <= 120 and f'Facture partielle n° {index}' in item['title']
-        assert '(APS)' in item['title']
+        assert item['title'] == f'Facture partielle n° {index} · APS'
+        assert len(item['title']) <= 40
         assert item['description'] == description
         assert payload['footer'] == notes
         assert client.post('/api/billing/finalize', json={'lineId': line['id']}).status_code == 200
@@ -117,13 +117,17 @@ def test_partial_company_invoices_keep_the_full_description_and_multiline_notes(
 
 
 def test_qonto_item_title_boundary_preserves_full_text_and_long_training_names():
-    exact = 'É' * 120
+    exact = 'É' * 40
     assert app._qonto_invoice_item_text(exact, 'APS') == {'title': exact, 'description': exact}
+    longer = exact + 'é'
+    assert app._qonto_invoice_item_text(longer, 'APS') == {
+        'title': 'Agent de Prévention et de Sécurité (APS)', 'description': longer,
+    }
     formation = 'Sécurité événementielle ' * 10
     description = f'{formation} - Session du 04/01/2027 au 15/03/2027'
     for index in (None, 12):
         item = app._qonto_invoice_item_text(description, formation, index)
-        assert len(item['title']) <= 120 and item['title'].endswith('…')
+        assert len(item['title']) <= 40 and item['title'].endswith('…')
         assert item['title'].startswith('Facture partielle n° 12 · ' if index else 'Sécurité événementielle')
         assert item['description'] == description
 

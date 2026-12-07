@@ -42580,7 +42580,8 @@ def _qonto_client_kind(payload: Dict[str, Any]) -> str:
 
 
 
-QONTO_INVOICE_ITEM_TITLE_MAX = 120
+# Maximum item title length in the Qonto client-invoice schema.
+QONTO_INVOICE_ITEM_TITLE_MAX = 40
 QONTO_FORMATION_FULL_NAMES = {
     "aps": "Agent de Prévention et de Sécurité (APS)",
 }
@@ -42602,7 +42603,8 @@ def _qonto_invoice_item_text(
     if len(title) > QONTO_INVOICE_ITEM_TITLE_MAX:
         title = qonto_formation_invoice_name(formation_name)
         if part_index:
-            title = f"Facture partielle n° {part_index} · {title}"
+            course = (formation_name or title).strip()
+            title = f"Facture partielle n° {part_index} · {course}"
         if len(title) > QONTO_INVOICE_ITEM_TITLE_MAX:
             title = title[:QONTO_INVOICE_ITEM_TITLE_MAX - 1].rstrip() + "…"
     return {"title": title, "description": description}
