@@ -49,6 +49,7 @@ _GROUPS = {
         invoiceGeneratedAt finalizedAt sentAt cancelledAt invoiceDownloadedAt
         invoicePdfUrl qontoPdfUrl creditNoteStatus qontoCreditNoteId
         externalInvoiceMarkedAt externalInvoiceNote generationInProgress
+        invoicePartIndex invoicePartCents reservedInvoicePartCents
         syncWarning qonto_status qontoStatus qontoSyncError
         dueDate due_date issueDate issue_date invoiceDate invoice_date
     """.split()),

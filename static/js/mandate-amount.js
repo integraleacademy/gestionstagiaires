@@ -35,6 +35,15 @@ const SepaMandateAmount = (() => {
     });
   }
 
+  function setAvailable(cents) {
+    const input = field();
+    if (!input) return;
+    const amount = cents / 100;
+    input.max = amount.toFixed(2);
+    input.value = amount.toFixed(2);
+    input.closest('label').querySelector('small').textContent = 'Disponible sur cette facture · ' + currency.format(amount);
+  }
+
   function total() {
     return field()?.valueAsNumber || 0;
   }
@@ -71,5 +80,5 @@ const SepaMandateAmount = (() => {
             firstDebitDate: schedule[0].date, frequency: 'monthly', schedule};
   }
 
-  return {mount, total, plan};
+  return {mount, setAvailable, total, plan};
 })();
