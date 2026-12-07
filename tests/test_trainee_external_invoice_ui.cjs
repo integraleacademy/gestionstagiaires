@@ -153,3 +153,57 @@ test('the trainee payment badges and balance agree at the cent boundary', () => 
   }
   assert.equal(ui.paymentBadge(0, 0, 'Non prévu')[0], 'Non prévu');
 });
+
+test('the trainee sheet issues the chosen company invoice and reloads the billable balance', async () => {
+  const ui = setup();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/invoice-amount.js'), 'utf8'), ui);
+  for (const name of ['isOtherFinancingLine', 'invoiceRecipientFields', 'getInvoiceRecipientPayload',
+    'renderQontoSuccess', 'firstInvoiceToGenerate', 'updateQuickInvoiceAction']) {
+    vm.runInContext(source(name), ui);
+  }
+
+  const line = {id: 'company', amount: 1650, financingType: 'AUTRE', invoiceStatus: 'not_generated'};
+  const issued = {...line, amount: 1254, invoicePartIndex: 1, invoicePartCents: 125400,
+    qontoInvoiceId: 'inv-1', qontoInvoiceNumber: 'TEST-1', invoiceStatus: 'finalized'};
+  const balance = {...line, id: 'company_p2', amount: 396, invoicePartIndex: 2};
+  const modal = {childNodes: [], innerHTML: ''};
+  const fields = {partialInvoiceAmount: {value: '1254', valueAsNumber: 1254, checkValidity: () => true}};
+  for (const [id, value] of Object.entries({invoiceCompanyName: 'Entreprise Exemple', invoiceCompanyAddress: '1 rue Exemple',
+    invoiceCompanyZipCode: '75001', invoiceCompanyCity: 'Paris', invoiceCompanySiret: '12345678901234'})) {
+    fields[id] = {value};
+  }
+  const requests = [];
+  Object.assign(ui, {
+    currentLine: line, currentLines: [line], quickGenerateBtn: {}, billingLoadPromise: null,
+    document: {
+      querySelector: selector => selector === '.billing-modal' ? modal : fields.partialInvoiceAmount,
+      getElementById: id => fields[id], createDocumentFragment: () => ({append() {}}),
+    },
+    qontoInfoCompletionUrl: () => '', defaultFirstDebitDate: () => '', debitCutoffDate: () => '',
+    label: status => status, getPaymentPlanPayload: () => ({paymentMode: 'cash', schedule: []}),
+    renderQontoTransmission: () => '', bindModalCloseButtons() {},
+    billingApi: async (route, payload) => {
+      requests.push({route, payload});
+      return {line: route.endsWith('/finalize') ? issued : {...issued, invoiceStatus: 'draft'}};
+    },
+    load: async () => {ui.currentLines = [issued, balance]; ui.updateQuickInvoiceAction();},
+  });
+
+  const content = ui.renderInvoiceModalContent(line);
+  assert.match(content, /Facturer une partie/);
+  assert.ok(content.indexOf('Facturer une partie') < content.indexOf('Entreprise à facturer'));
+  assert.doesNotMatch(ui.renderInvoiceModalContent(issued), /name="invoicePortion"/);
+  await ui.createCurrentInvoice();
+
+  assert.deepEqual(requests.map(r => r.route), ['/api/billing/create-draft', '/api/billing/finalize']);
+  const payload = requests[0].payload;
+  assert.equal(payload.invoiceAmountCents, 125400);
+  assert.equal(payload.expectedAmountCents, 165000);
+  assert.equal(payload.invoiceRecipient.companyName, 'Entreprise Exemple');
+  assert.match(modal.innerHTML, /TEST-1/);
+  assert.match(modal.innerHTML, /Reste à facturer : 396\.00/);
+  assert.match(ui.quickGenerateBtn.textContent, /Facturer le solde \(396\.00\)/);
+  ui.render(ui.currentLines);
+  assert.match(ui.box.innerHTML, /data-create="company_p2"[^>]*>.*?Facturer le solde/);
+  assert.doesNotMatch(ui.box.innerHTML, /data-create="company"/);
+});

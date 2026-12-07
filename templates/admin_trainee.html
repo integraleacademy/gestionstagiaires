@@ -22,6 +22,7 @@
 {% set vtc_book_address_complete = (trainee.address or "")|trim and (trainee.zip_code or "")|trim and (trainee.city or "")|trim %}
 
 <link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-sheet.css', v='20261120-formule') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/invoice-amount.css', v='20261207-parts') }}">
 
 <link rel="stylesheet" href="{{ url_for('static', filename='css/registration-confirmation.css', v='20261117') }}">
 {% include "_registration_confirmation.html" %}
@@ -2734,8 +2735,9 @@
 </script>
 <script src="{{ url_for('static', filename='js/convocation-jobs.js', v='20261203-conventions') }}"></script>
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
-<script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261120') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261203-conventions') }}"></script>
+<script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
+<script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261207-parts') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261207-invoice-parts') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 
