@@ -23,6 +23,13 @@
     <section data-security-panel="candidates">
       <div class="exam-summary"><div><h3 id="securityExamCount">Dossiers candidats</h3><p class="exam-muted">Consultez ou téléchargez le dossier de chaque candidat.</p></div><button type="button" class="btn btn-outline" data-security-refresh data-lock>Actualiser les dossiers</button></div>
       <div id="securityExamCalendarNote" class="exam-note" hidden></div>
+      <div id="securityExamInvitations" class="exam-card" hidden>
+        <h3>Convocations à l’examen uniquement</h3>
+        <p class="exam-muted">Une page par candidat, sans les autres documents du dossier. Tous les candidats sont sélectionnés par défaut ; vous pouvez ajuster la sélection ci-dessous.</p>
+        <div class="exam-actions"><span id="securityExamInvitationSelection" class="exam-muted"></span><button type="button" class="btn btn-outline" id="securityExamInvitationToggle" data-lock>Tout désélectionner</button></div>
+        <div class="exam-actions"><button type="button" class="btn btn-primary" data-security-invitations="pdf" data-lock>Télécharger les convocations (PDF unique)</button><button type="button" class="btn btn-outline" data-security-invitations="zip" data-lock>Télécharger les convocations (ZIP)</button></div>
+        <p class="exam-muted">Le PDF unique est prêt à imprimer. Le ZIP contient un PDF individuel par candidat. Aucun e-mail n’est envoyé.</p>
+      </div>
       <div id="securityExamCandidates">Chargement des dossiers…</div>
       <div id="securityExamBulk" class="exam-card" hidden>
         <h3>Téléchargement groupé</h3>
@@ -50,7 +57,7 @@
     </section>
   </div>
 </dialog>
-<script src="{{ url_for('static', filename='js/security-exam.js', v='20261023-afc-1') }}" defer></script>
+<script src="{{ url_for('static', filename='js/security-exam.js', v='20261207-convocations') }}" defer></script>
 {% if is_native_aps or uv_exam_documents %}<script src="{{ url_for('static', filename='js/learning-exam-documents.js', v='20261125-copies-uv') }}" defer></script>{% endif %}
 {% if security_jury_supported %}
 {% include '_exam_jury_mail_dialog.html' %}

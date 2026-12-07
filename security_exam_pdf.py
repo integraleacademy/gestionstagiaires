@@ -324,6 +324,24 @@ def _assessment(c, training, profile, context, root, practical_only=False):
                   size=9, color=MUTED)
 
 
+def exam_invitation(training, context, root):
+    """Return only the examination invitation, with the dossier's current design."""
+    profile = PROFILES[training]
+    c, stream = new_pdf(f"Convocation examen {training} - {context['nom_complet']}")
+    _convocation(c, training, profile, context, root, signature_assets(root), exam=True)
+    c.saveState()
+    c.translate(48, -23)
+    c.scale(.85, .76)
+    official_identity(c, CONTACT)
+    c.restoreState()
+    paragraph(c, f"CONVOCATION EXAMEN {training}", 620, 24, 183, 7,
+              color=MUTED, alignment=2)
+    raw = finish(c, stream)
+    if len(PdfReader(io.BytesIO(raw)).pages) != 1:
+        raise RuntimeError("La convocation doit contenir exactement une page.")
+    return raw
+
+
 def dossier(training, trainee, context, root, photo_path="", *, draft=False):
     """Return the complete six-page A3P or seven-page APS candidate PDF."""
     profile = PROFILES[training]

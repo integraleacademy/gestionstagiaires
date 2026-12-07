@@ -47,13 +47,39 @@
     const count = checks().filter(el => el.checked).length;
     document.getElementById('securityExamSelection').textContent = `${count} candidat(s) sélectionné(s)`;
     document.getElementById('securityExamToggle').textContent = count ? 'Tout désélectionner' : 'Tout sélectionner';
+    document.getElementById('securityExamInvitationSelection').textContent = `${count} convocation(s) sélectionnée(s)`;
+    document.getElementById('securityExamInvitationToggle').textContent = count ? 'Tout désélectionner' : 'Tout sélectionner';
+  }
+  async function downloadInvitations(format, selected) {
+    const response = await fetch(base + '/convocations/download', {
+      method:'POST', credentials:'same-origin',
+      headers:{'Content-Type':'application/json', Accept:'application/json, application/pdf, application/zip'},
+      body:JSON.stringify({format, selected_trainee_ids:selected, csrf:data.csrf,
+        revision:data.revision, exam_date:data.exam_date})
+    });
+    const expectedType = format === 'pdf' ? 'application/pdf' : 'application/zip';
+    if (!response.ok || !response.headers.get('Content-Type')?.includes(expectedType)) {
+      let result;
+      try { result = await response.json(); } catch { /* An expired session can return HTML. */ }
+      throw new Error(result?.message || result?.error || 'Le téléchargement est indisponible. Actualisez les dossiers ou reconnectez-vous.');
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Convocations_examen_${data.training}_${data.exam_date}.${format}`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    message(`${selected.length} convocation(s) téléchargée(s)${format === 'pdf' ? ' dans un PDF unique' : ' dans un ZIP'}. Aucun e-mail envoyé.`);
   }
   function render(selected) {
     const missing = dateKeys.filter(key => !data[key]);
     document.getElementById('securityExamCount').textContent = `${data.candidates.length} dossier(s) candidat(s)`;
     const note = document.getElementById('securityExamCalendarNote');
     note.hidden = !missing.length;
-    note.textContent = missing.length ? 'Les dossiers sont consultables. Complétez le calendrier avant impression : ' + missing.map(key => labels[dateKeys.indexOf(key)]).join(', ') + '.' : '';
+    note.textContent = missing.length ? 'Les dossiers sont consultables. Complétez le calendrier avant d’imprimer les dossiers complets : ' + missing.map(key => labels[dateKeys.indexOf(key)]).join(', ') + '.' : '';
     candidates.innerHTML = data.candidates.map(row => `<article class="exam-card" data-security-candidate="${esc(row.id)}">
       <div class="exam-candidate-top"><div><div class="exam-candidate-name">${esc(row.first_name)} ${esc(row.last_name)}</div><span class="exam-muted">${data.pages} pages · Dossier examen ${esc(data.training)}</span></div>
       <div class="exam-actions"><a class="btn btn-primary" data-security-pdf href="${esc(row.dossier_url)}" target="_blank" rel="noopener">Dossier examen PDF</a><a class="btn btn-outline" data-security-pdf href="${esc(row.dossier_url)}?download=1" target="_blank" rel="noopener">Télécharger</a></div></div>
@@ -64,6 +90,7 @@
     dateKeys.forEach(key => { form.elements[key].value = data[key] || ''; });
     form.querySelector('fieldset').disabled = data.read_only;
     document.getElementById('securityExamBulk').hidden = data.read_only || !data.candidates.length;
+    document.getElementById('securityExamInvitations').hidden = data.read_only || !data.candidates.length;
     const generation = data.generation || {};
     document.getElementById('securityExamArchive').hidden = !generation.available;
     if (generation.available) {
@@ -77,7 +104,7 @@
   async function load(keepSelection = false) {
     const selected = keepSelection ? new Set(checks().filter(el => el.checked).map(el => el.value)) : null;
     data = await api(base);
-    render(selected || new Set(data.selected_trainee_ids.length ? data.selected_trainee_ids : data.candidates.map(row => row.id)));
+    render(selected || new Set(data.candidates.map(row => row.id)));
     dialog.querySelectorAll('[data-lock]').forEach(el => { el.disabled = busy || data.read_only; });
   }
   openButton.addEventListener('click', () => {
@@ -87,6 +114,7 @@
     data = null;
     candidates.textContent = 'Chargement des dossiers…';
     document.getElementById('securityExamBulk').hidden = true;
+    document.getElementById('securityExamInvitations').hidden = true;
     document.getElementById('securityExamCalendarNote').hidden = true;
     message('Chargement…');
     action(async () => { await load(); message(''); });
@@ -124,10 +152,23 @@
       if (dirty) { showTab('calendar'); message('Enregistrez le calendrier avant d’actualiser.', true); return; }
       action(async () => { await load(true); message('Dossiers actualisés.'); });
     }
-    if (target.id === 'securityExamToggle') {
+    if (target.id === 'securityExamToggle' || target.id === 'securityExamInvitationToggle') {
       const select = !checks().some(el => el.checked);
       checks().forEach(el => { el.checked = select; });
       selectionCount();
+    }
+    if (target.dataset.securityInvitations && data) {
+      if (dirty || dateKeys.slice(0, 3).some(key => !data[key])) {
+        showTab('calendar');
+        message('Complétez et enregistrez les dates de début, de fin de formation et d’examen avant de télécharger les convocations.', true);
+        return;
+      }
+      const selected = checks().filter(el => el.checked).map(el => el.value);
+      if (!selected.length) { message('Sélectionnez au moins un candidat pour télécharger les convocations.', true); return; }
+      action(async () => {
+        message(`Préparation des ${selected.length} convocation(s) d’examen…`);
+        await downloadInvitations(target.dataset.securityInvitations, selected);
+      });
     }
     if (target.id === 'securityExamGenerate' && data) {
       if (dirty || dateKeys.some(key => !data[key])) { showTab('calendar'); message('Complétez et enregistrez les quatre dates avant de préparer le ZIP.', true); return; }
