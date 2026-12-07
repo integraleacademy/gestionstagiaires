@@ -7,7 +7,7 @@ from time import sleep
 
 PAGE = Path("index.html").read_bytes()
 HOST = "www.integraleconnect.com"
-state = {"status": 502, "requests": []}
+state = {"status": 502, "requests": [], "noindex": False}
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
         self.answer()
@@ -18,6 +18,8 @@ class Origin(BaseHTTPRequestHandler):
         state["requests"].append((self.command, self.path, self.headers.get("Host"), self.headers.get("X-Forwarded-Host"), body))
         self.send_response(state["status"])
         self.send_header("Content-Type", "text/plain")
+        if state["noindex"]:
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
         if state["status"] == 302:
             self.send_header("Location", "https://gestionstagiaires-r5no.onrender.com/login?next=/admin/partners")
         if state["status"] == 200:
@@ -79,6 +81,25 @@ assert request("/healthz")[0::2] == (200, b"origin")
 assert request("/__connect_origin_health", host=alias)[0::2] == (200, b"origin")
 assert request()[0::2] == (200, b"origin")
 assert state["requests"][-1][1] == "/admin/partners?filter=active"
+state["noindex"] = True
+for path in ("/34poissonniere", "/34poissonniere?utm_source=newsletter", "/static/images/34-poissonniere/salle.webp"):
+    status, headers, _ = request(path, dest=None)
+    assert status == 200 and "X-Robots-Tag" not in headers, path
+for path in ("/", "/admin/partners", "/34poissonniere/disponibilites"):
+    assert "noindex" in request(path)[1]["X-Robots-Tag"], path
+assert request("/34poissonniere", host=alias)[0] == 404
+status, headers, robots = request("/robots.txt", dest=None)
+assert status == 200 and headers["Content-Type"].startswith("text/plain")
+assert b"Disallow: /\n" in robots and b"Allow: /34poissonniere$" in robots
+assert b"Sitemap: https://www.integraleconnect.com/sitemap.xml" in robots
+status, headers, sitemap = request("/sitemap.xml", dest=None)
+assert status == 200 and headers["Content-Type"].startswith("application/xml")
+assert sitemap.count(b"<loc>") == 1 and b"<loc>https://www.integraleconnect.com/34poissonniere</loc>" in sitemap
+state["status"] = 404
+assert "noindex" in request("/34poissonniere")[1]["X-Robots-Tag"]
+state.update(status=200, noindex=False)
+for path in ("/robots.txt", "/sitemap.xml"):
+    assert request(path)[0::2] == (200, b"origin"), path
 server.shutdown()
 server.server_close()
 status, headers, data = request()

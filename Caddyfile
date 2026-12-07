@@ -95,6 +95,53 @@
 	}
 	@public host {$PUBLIC_HOST:www.integraleconnect.com}
 	handle @public {
+		# The origin sees its Render hostname. Publish the venue only on its public hostname.
+		@venue {
+			host www.integraleconnect.com
+			method GET HEAD
+			path /34poissonniere /static/images/34-poissonniere/*.webp
+		}
+		header @venue -X-Robots-Tag {
+			match status 2xx
+		}
+		@discovery {
+			host www.integraleconnect.com
+			method GET HEAD
+			path /robots.txt /sitemap.xml
+		}
+		handle @discovery {
+			reverse_proxy {$UPSTREAM:https://gestionstagiaires-r5no.onrender.com} {
+				import origin
+				@excluded {
+					status 200
+					header X-Robots-Tag noindex*
+				}
+				handle_response @excluded {
+					@robots path /robots.txt
+					handle @robots {
+						header Content-Type "text/plain; charset=utf-8"
+						respond <<ROBOTS
+						User-agent: *
+						Disallow: /
+						Allow: /34poissonniere$
+						Allow: /34poissonniere?
+						Allow: /sitemap.xml$
+						Allow: /static/css/room-rental.css
+						Allow: /static/js/room-rental.js
+						Allow: /static/fonts/poissonniere/
+						Allow: /static/images/34-poissonniere/
+						Allow: /static/logoic.webp
+						Allow: /static/icone.png
+						Sitemap: https://www.integraleconnect.com/sitemap.xml
+						ROBOTS
+					}
+					handle {
+						header Content-Type "application/xml; charset=utf-8"
+						respond `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://www.integraleconnect.com/34poissonniere</loc></url></urlset>`
+					}
+				}
+			}
+		}
 		@navigation {
 			import browser_page
 		}
