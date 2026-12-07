@@ -18012,6 +18012,7 @@ def admin_sessions():
 
         if ended_cards_only and status_key != "ended":
             continue
+        offers_aps_pathways = _offers_aps_pathways(s)
         if training_type.upper().startswith("APS"):
             _sync_aps_period_dates(s)
         if not ended_cards_only:
@@ -18022,7 +18023,7 @@ def admin_sessions():
                 "date_start": _session_get(s, "date_start", ""),
                 "date_end": _session_get(s, "date_end", ""),
                 "afc_enabled": afc_schedule.enabled(s),
-                "offers_aps_pathways": _offers_aps_pathways(s),
+                "offers_aps_pathways": offers_aps_pathways,
                 **({"ssiap_options": ssiap_pathways.choice_options(s)}
                    if ssiap_pathways.level_one(s) or ssiap_pathways.enabled(s) else {}),
             })
@@ -18093,6 +18094,7 @@ def admin_sessions():
         out_sessions.append({
             **afc_schedule.view(s),
             "tuition_label": _session_fee_label(s),
+            "offers_aps_pathways": offers_aps_pathways,
             "catalogue_source": s.get(session_catalogue.STATE, {}).get("source", {}),
             "id": s.get("id"),
             "name": _session_get(s, "name", ""),
@@ -21345,22 +21347,45 @@ def _sales_trainee_item(trainee: Dict[str, Any], session_id: str, training=None)
     return {
         "name": _sales_trainee_display_name(trainee),
         "url": trainee_url,
-        "training_label": display_label,
+        "training_label": "APS classique" if _is_standalone_aps(training, trainee) else display_label,
         "training_tone": tone,
         "session_name": str(_session_get(training, "name", "") or "Session à préciser"),
     }
 
 
-def _sales_trainee_anchor_date(trainee: Dict[str, Any], training_label: str) -> Optional[datetime.date]:
-    """Return the sale date used by the sales dashboard and its daily recap."""
-    anchor_date = _parse_flexible_date(trainee.get("created_at") or "")
-    if training_label != "DIRIGEANT VAE":
-        return anchor_date
-    vae_status_key = vae_status_view(trainee.get("vae_status") or trainee.get("vae_status_label"))["key"]
-    if vae_status_key != "certified":
+SALES_TIMEZONE = ZoneInfo("Europe/Paris")
+
+
+def _sales_today():
+    return datetime.datetime.now(SALES_TIMEZONE).date()
+
+
+def _sales_sessions(data):
+    for training in data.get("sessions", []):
+        if _is_wedof_leads_session(training):
+            continue
+        if training.get("exclude_from_sales_tracking") and not _offers_aps_pathways(training):
+            continue
+        yield training
+
+
+def _sales_trainee_anchor_date(training, trainee, training_label) -> Optional[datetime.date]:
+    """Return the reporting date of a counted enrolment, including standalone APS in a mixed group."""
+    if trainee.get("exclude_from_sales_tracking"):
         return None
-    action_dates = trainee.get("vae_action_dates") if isinstance(trainee.get("vae_action_dates"), dict) else {}
-    return _parse_flexible_date(action_dates.get("diplome_obtenu"))
+    if training.get("exclude_from_sales_tracking") and not _is_standalone_aps(training, trainee):
+        return None
+    if training_label == "DIRIGEANT VAE":
+        if vae_status_view(trainee.get("vae_status") or trainee.get("vae_status_label"))["key"] != "certified":
+            return None
+        action_dates = trainee.get("vae_action_dates") if isinstance(trainee.get("vae_action_dates"), dict) else {}
+        return _parse_flexible_date(action_dates.get("diplome_obtenu"))
+    raw = str(trainee.get("created_at") or "").strip()
+    try:
+        stamp = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return _parse_flexible_date(raw)
+    return stamp.astimezone(SALES_TIMEZONE).date() if stamp.tzinfo else stamp.date()
 
 
 def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_label: str, session_data=None) -> float:
@@ -21385,15 +21410,12 @@ def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_l
 
 
 def _sales_today_count(data):
-    today = datetime.date.today()
+    today = _sales_today()
     total = 0
-    for training in data.get("sessions", []):
-        if training.get("exclude_from_sales_tracking") or _is_wedof_leads_session(training):
-            continue
+    for training in _sales_sessions(data):
         label = _sales_training_label(_session_get(training, "training_type", ""))
         total += sum(1 for trainee in _registered_trainees(training)
-                     if not trainee.get("exclude_from_sales_tracking")
-                     and _sales_trainee_anchor_date(trainee, label) == today)
+                     if _sales_trainee_anchor_date(training, trainee, label) == today)
     return total
 
 
@@ -21403,7 +21425,7 @@ def _build_sales_tracking_metrics(
     today: Optional[datetime.date] = None,
     include_trainee_details: bool = True,
 ) -> Dict[str, Any]:
-    today = today or datetime.date.today()
+    today = today or _sales_today()
     yesterday = today - datetime.timedelta(days=1)
     week_start = today - datetime.timedelta(days=today.weekday())
 
@@ -21430,20 +21452,16 @@ def _build_sales_tracking_metrics(
     sale_markers: List[str] = []
     annual_trainings_map: Dict[str, Dict[str, Any]] = {}
 
-    for session in data.get("sessions", []):
-        if bool(session.get("exclude_from_sales_tracking")):
-            continue
-        if _is_wedof_leads_session(session):
-            continue
+    for session in _sales_sessions(data):
         session_id = str(session.get("id") or "")
         training_type_raw = _session_get(session, "training_type", "")
         trainees = _session_trainees_list(session)
         training_label = _sales_training_label(training_type_raw)
 
         for trainee in trainees:
-            if _trainee_registration_is_cancelled(trainee) or bool(trainee.get("exclude_from_sales_tracking")):
+            if _trainee_registration_is_cancelled(trainee):
                 continue
-            anchor_date = _sales_trainee_anchor_date(trainee, training_label)
+            anchor_date = _sales_trainee_anchor_date(session, trainee, training_label)
             if not anchor_date:
                 continue
 
@@ -21596,14 +21614,14 @@ def _build_sales_tracking_metrics(
 def admin_sales_tracking():
     data = load_data()
     _sales_tracking_bucket(data)
-    today = datetime.date.today()
+    today = _sales_today()
     requested_year = str(request.args.get("year") or "").strip()
     try:
         selected_year = int(requested_year) if requested_year else today.year
     except (TypeError, ValueError):
         selected_year = today.year
     selected_year = max(2020, min(2100, selected_year))
-    metrics = _build_sales_tracking_metrics(data, selected_year)
+    metrics = _build_sales_tracking_metrics(data, selected_year, today=today)
 
     next_delivery_date = _daily_recap_next_delivery_date(datetime.datetime.now(ZoneInfo("Europe/Paris")).date())
     return render_template(
@@ -21654,7 +21672,7 @@ def admin_sales_tracking_send_daily_recap():
 def admin_sales_tracking_data():
     data = load_data()
     _sales_tracking_bucket(data)
-    today = datetime.date.today()
+    today = _sales_today()
     requested_year = str(request.args.get("year") or "").strip()
     try:
         selected_year = int(requested_year) if requested_year else today.year
@@ -21664,7 +21682,7 @@ def admin_sales_tracking_data():
 
     return jsonify({
         "ok": True,
-        **_build_sales_tracking_metrics(data, selected_year),
+        **_build_sales_tracking_metrics(data, selected_year, today=today),
     })
 
 
@@ -54918,9 +54936,6 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
         for trainee in _registered_trainees(session_obj):
             name = _daily_recap_name(trainee)
             trainee_key = str(trainee.get("id") or "").strip() or _normalized_token(name)
-            sale_date = _sales_trainee_anchor_date(trainee, training_label)
-            price = _sales_trainee_price(trainee, training_type, training_label, session_obj)
-            excluded_from_sales = bool(trainee.get("exclude_from_sales_tracking") or session_obj.get("exclude_from_sales_tracking"))
             if "VAE" in training_type.upper():
                 if _daily_recap_date(trainee.get("created_at")) == report_date:
                     vae_follow_up["new_requests"] += 1
@@ -54935,14 +54950,15 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
                         if _daily_recap_date(action_dates.get(action_key)) == report_date:
                             vae_follow_up[metric_key] += 1
                             vae_follow_up_names[metric_key].append(name)
-            if not excluded_from_sales and sale_date and sale_date.year == report_date.year and sale_date.month == report_date.month and sale_date <= report_date:
-                month_revenue += price
-            if not excluded_from_sales and sale_date == report_date:
-                sales["revenue"] += price
-                sales["count"] += 1
-                label = training_label
-                sales["formations"][label] = sales["formations"].get(label, 0) + 1
-            if not excluded_from_sales:
+            sale_date = _sales_trainee_anchor_date(session_obj, trainee, training_label)
+            if sale_date:
+                price = _sales_trainee_price(trainee, training_type, training_label, session_obj)
+                if sale_date.year == report_date.year and sale_date.month == report_date.month and sale_date <= report_date:
+                    month_revenue += price
+                if sale_date == report_date:
+                    sales["revenue"] += price
+                    sales["count"] += 1
+                    sales["formations"][training_label] = sales["formations"].get(training_label, 0) + 1
                 for key, comparison_date in comparison_dates.items():
                     if sale_date == comparison_date:
                         comparison_sales[key]["revenue"] += price

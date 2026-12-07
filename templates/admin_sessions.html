@@ -2446,7 +2446,7 @@
         metric.classList.toggle("is-muted", checkbox.checked);
         metric.classList.toggle("is-ok", !checkbox.checked);
         const value = metric.querySelector("strong");
-        if(value) value.textContent = checkbox.checked ? "exclu" : "inclus";
+        if(value) value.textContent = checkbox.checked ? metric.dataset.excludedLabel : "inclus";
       }
     }catch(e){
       alert("Erreur réseau");

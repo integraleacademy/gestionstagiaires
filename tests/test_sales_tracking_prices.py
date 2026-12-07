@@ -131,3 +131,55 @@ def test_admin_sessions_renders_2027_public_price():
         response = client.get("/admin/sessions")
     assert response.status_code == 200
     assert "4 250 € TTC" in response.get_data(as_text=True)
+
+
+def test_standalone_aps_sale_reaches_each_report_from_an_excluded_session(monkeypatch):
+    day = datetime.date(2026, 12, 7)
+    training = {"id": "mix", "name": "APS JANVIER 2027 (Parcours Alternance)", "training_type": "APS",
+                "date_start": "2027-01-08", "date_end": "2027-02-11", "training_price": "0",
+                "partner_id": app.INTEGRALE_PARTNER_ID, "exclude_from_sales_tracking": True, "trainees": []}
+    data = {"sessions": [training]}
+    monkeypatch.setattr(app, "load_data", lambda *args, **kwargs: data)
+    monkeypatch.setattr(app, "save_data", lambda data: None)
+    # 00:15 in France on Monday, before this January session begins.
+    monkeypatch.setattr(app, "_now_iso", lambda: "2026-12-06T23:15:00Z")
+    monkeypatch.setattr(app, "fetch_cnapsv3_tracking_requests", lambda *args, **kwargs: ([], None))
+    client = app.app.test_client()
+    with client.session_transaction() as browser:
+        browser.update(admin_logged_in=True, admin_role="admin")
+    payload = {"first_name": "Lou", "last_name": "Exemple", "send_access": False}
+    result = client.post("/api/sessions/mix/trainees/create", json={**payload, "aps_pathway": "standard"}).get_json()
+    assert result["ok"] and result["training_price"] == 1700
+    regular = training["trainees"][0]
+    legacy = {"id": "legacy", "first_name": "Camille", "created_at": regular["created_at"], "training_price": 800}
+    training["trainees"].extend([
+        legacy, {**legacy, "id": "apprentice", "aps_pathway": "alternance"},
+        {**regular, "id": "cancelled", "registration_cancelled": True},
+        {**regular, "id": "excluded", "exclude_from_sales_tracking": True},
+    ])
+    other = {**training, "id": "other", "name": "APS classique", "trainees": [{**regular, "id": "other-student"}]}
+    data["sessions"].append(other)
+
+    with app.app.test_request_context():
+        metrics = app._build_sales_tracking_metrics(data, day.year, today=day)
+    assert [metrics[key] for key in ("today_inscriptions", "week_inscriptions", "current_month_inscriptions",
+                                     "annual_inscriptions", "sales_count")] == [1] * 5
+    assert [metrics[key] for key in ("today_revenue", "week_revenue", "current_month_revenue", "annual_revenue")] == [1700] * 4
+    assert metrics["yesterday_inscriptions"] == 0
+    assert metrics["today_sales_names"][0]["url"] == result["trainee_url"]
+    assert metrics["today_sales_names"][0]["training_label"] == "APS classique"
+    assert metrics["monthly_rows"][11]["trainings"][0]["label"] == "APS"
+    assert app._build_integrale_watch_dashboard(data, today=day)["today"]["revenue_cents"] == 170000
+    report = app.build_daily_recap_data(data, day)
+    assert report["sales"] == {"count": 1, "revenue": 1700, "formations": {"APS": 1}}
+    assert report["month_kpi"]["revenue"] == 1700
+
+    monkeypatch.setattr(app, "_sales_today", lambda: day)
+    assert app._sales_today_count(data) == 1
+    assert client.get("/admin/suivi-ventes/data").get_json()["today_inscriptions"] == 1
+    assert "APS classique" in client.get("/admin/suivi-ventes").get_data(as_text=True)
+    assert "Exclure les alternants du suivi des ventes" in client.get("/admin/sessions").get_data(as_text=True)
+    regular["sales_tracking_amount"] = "1 450,50"
+    assert client.get("/admin/suivi-ventes/data").get_json()["today_revenue"] == 1450.5
+    training["exclude_from_sales_tracking"] = False
+    assert app._sales_today_count(data) == 3

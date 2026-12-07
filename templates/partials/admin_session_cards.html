@@ -166,7 +166,8 @@
       {% endif %}
       <div class="session-metric is-elearning"><span class="session-metric__icon">🛜</span><span class="session-metric__label">Connexion Espace Stagiaire</span><strong>{{ elearning_done }}/{{ elearning_total }}</strong></div>
       <div class="session-metric{% if docs_total and docs_done >= docs_total %} is-ok{% elif docs_total and docs_done < docs_total %} is-warn{% else %} is-muted{% endif %}"><span class="session-metric__icon">📁</span><span class="session-metric__label">Dossiers complets</span><strong>{{ docs_done }}/{{ docs_total }}</strong></div>
-      <div class="session-metric{% if s.exclude_from_sales_tracking %} is-muted{% else %} is-ok{% endif %}" data-sales-tracking-metric><span class="session-metric__icon">📈</span><span class="session-metric__label">Suivi ventes</span><strong>{{ "exclu" if s.exclude_from_sales_tracking else "inclus" }}</strong></div>
+      {% set excluded_sales_label = "APS classiques seuls" if s.offers_aps_pathways else "exclu" %}
+      <div class="session-metric{% if s.exclude_from_sales_tracking %} is-muted{% else %} is-ok{% endif %}" data-sales-tracking-metric data-excluded-label="{{ excluded_sales_label }}"><span class="session-metric__icon">📈</span><span class="session-metric__label">Suivi ventes</span><strong>{{ excluded_sales_label if s.exclude_from_sales_tracking else "inclus" }}</strong></div>
     </div>
 
     <div class="session-options">
@@ -174,7 +175,7 @@
       <label class="modern-switch">
         <input type="checkbox" data-sales-tracking-exclude="{{ s.id }}" {% if s.exclude_from_sales_tracking %}checked{% endif %}>
         <span class="modern-switch__control" aria-hidden="true"></span>
-        <span>Exclure du suivi ventes</span>
+        <span>{{ "Exclure les alternants du suivi des ventes" if s.offers_aps_pathways else "Exclure du suivi ventes" }}</span>
       </label>
       {% if is_aps or is_vtc %}
         <label class="modern-switch modern-switch--elearning">
@@ -184,7 +185,7 @@
         </label>
       {% endif %}
     {% else %}
-      {% if s.exclude_from_sales_tracking %}<div class="sales-tracking-note">Session exclue du suivi des ventes.</div>{% endif %}
+      {% if s.exclude_from_sales_tracking %}<div class="sales-tracking-note">{{ "Seules les inscriptions en APS classique sont comptées dans les ventes." if s.offers_aps_pathways else "Session exclue du suivi des ventes." }}</div>{% endif %}
       {% if (is_aps or is_vtc) and s.aps_elearning_enabled %}<div class="aps-elearning-note">🎓 E-learning activé</div>{% endif %}
     {% endif %}
     </div>
