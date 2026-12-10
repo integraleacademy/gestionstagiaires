@@ -48,7 +48,7 @@ def _badge(kind, receipt, reminder):
                        else label + (' non envoyée' if kind == 'invitation' else ' non envoyé'))}
 
 
-def summary(services, training):
+def summary(services, training, *, data=None):
     if (not exam.jury_supported(training)
             or training.get('partner_id') not in (None, '', services.INTEGRALE_PARTNER_ID)):
         return None
@@ -58,7 +58,7 @@ def summary(services, training):
     level = None
     for examination in all_exams([training]):
         settings = exam.settings(examination)
-        local = _members(services, examination, settings)
+        local = _members(services, examination, settings, data)
         snapshot = exam.platform_roster(examination) if afc else None
         roster = _planning_members(examination, snapshot, local) if snapshot is not None else local
         if afc:
@@ -93,10 +93,10 @@ def _planning_members(training, snapshot, local):
     return result
 
 
-def _members(services, training, config):
+def _members(services, training, config, data):
     if not config['jury']:
         return []
-    reminders = schedule(services, training)['members']
+    reminders = schedule(services, training, data=data)['members']
     confirmed = set(exam.state(training).get('platform_confirmations', {}).values())
     members = []
     for member in config['jury']:

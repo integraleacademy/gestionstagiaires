@@ -18,3 +18,4 @@ openpyxl==3.1.5
 pypdfium2==5.3.0
 ijson>=3.3,<4
 cryptography>=42
+msgspec>=0.19,<1

@@ -15,6 +15,7 @@ import admin_trainee_wedof_refresh
 import billing_invoice_parts
 import billing_invoice_recovery
 import billing_persistence
+import sessions_dashboard
 import billing_debit_scheduling
 import re
 import zlib
@@ -3330,6 +3331,9 @@ def protect_sensitive_routes():
 
 @app.context_processor
 def inject_read_only():
+    if hasattr(g, "sessions_header"):
+        # Flash messages and one-time notices always belong to this request.
+        return {**g.sessions_header, "global_mail_sent_notice": bool(session.pop("_mail_sent_notice", False))}
     if request.endpoint == "admin_ended_session_cards":
         return {"is_read_only": session.get("admin_role") == "viewer"}
     if request.endpoint in {"home", "admin_trainee_email_history", "public_ssiap_diploma"} or (request.endpoint or "").startswith("manuals_shop."):
@@ -3345,7 +3349,7 @@ def inject_read_only():
     # instead of reloading the full trainee store for every filter or page change.
     if admin_logged_in and request.endpoint not in {"admin_bts", "integrale_edof.index", "integrale_edof_legacy.index"}:
         try:
-            ctx_data = load_data()
+            ctx_data = g.sessions_source if hasattr(g, "sessions_source") else load_data()
         except Exception:
             ctx_data = None
         if ctx_data is not None:
@@ -3391,7 +3395,7 @@ def inject_read_only():
                 assisted_partner_name = current_partner_name
         except Exception:
             pass
-    return {
+    context = {
         "is_admin_logged_in": bool(session.get("admin_logged_in")),
         "is_super_admin": _is_super_admin_session(),
         "current_partner_name": current_partner_name,
@@ -3413,6 +3417,11 @@ def inject_read_only():
         "partner_allowed_formation_types": _partner_allowed_formation_types(),
         "partner_sidebar": partner_sidebar,
     }
+    if request.endpoint == "admin_sessions" and ctx_data is not None:
+        g.sessions_header = dict(context)
+        g.sessions_header.pop("global_mail_sent_notice")
+        g.sessions_partner = partner
+    return context
 
 @app.get("/admin/login")
 def admin_login():
@@ -17000,6 +17009,8 @@ def _current_partner(data: Optional[Dict[str, Any]] = None) -> Optional[Dict[str
     partner_id = _current_partner_id()
     if not partner_id:
         return None
+    if data is None and hasattr(g, "sessions_partner"):
+        return g.sessions_partner
     data = data or load_data()
     return next((p for p in data.get("partners", []) if isinstance(p, dict) and p.get("id") == partner_id), None)
 
@@ -17885,6 +17896,58 @@ def activate_account():
     return render_template("activate_account.html", token=token, error=error)
 
 
+# Only presentation data is shared between requests. Every hit still goes
+# through the usual access checks and a fresh template render.
+_sessions_dashboard_cache = OrderedDict()
+_sessions_dashboard_lock = threading.Lock()
+
+
+def _sessions_dashboard_data():
+    # A projection is only for rendering this read-only listing. Never put it in
+    # load_data's general-purpose cache or pass it to a persistence function.
+    if not _is_partner_data_scope_session():
+        data = sessions_dashboard.read(DATA_FILE)
+        if data is not None:
+            data = _overlay_partner_postgres_for_platform(data)
+            _ensure_multi_partner_payload(data)
+            normalize_sessions_schema(data, archive_duplicates=False)
+            return data
+    # External tenants keep their normal isolated store. Missing files and old
+    # or unrecognised formats keep the canonical loader's recovery behaviour.
+    return load_data()
+
+
+def _sessions_dashboard_revision(scope):
+    revision = _docs_source_revision(scope)
+    if revision is None:
+        return None
+    retakes = os.path.join(PERSIST_DIR, "exam_retakes", "retakes.sqlite3")
+    cnaps_expires = _cnapsv3_tracking_cache.get("expires_at", 0)
+    return (revision, _partner_auth_file_fingerprint(retakes), _partner_auth_file_fingerprint(retakes + "-wal"),
+            cnaps_expires, time.time() < cnaps_expires)
+
+
+def _sessions_dashboard_key():
+    return (
+        _current_partner_id(), session.get("partner_id"), session.get("assist_partner_id"),
+        _current_session_role(), _is_super_admin_session(), session.get("user_id"),
+        session.get("admin_username"), session.get("admin_email"), request.script_root,
+        datetime.date.today(), _sales_today(), request.host_url,
+    )
+
+
+def _render_sessions_dashboard(view, started, loaded, prepared, *, reused=False):
+    html = render_template("partials/admin_session_cards.html" if request.endpoint == "admin_ended_session_cards"
+                           else "admin_sessions.html", **view)
+    response = _timed_admin_response(html, started, loaded, prepared)
+    response.headers["Server-Timing"] += ', summary;desc="' + ("hit" if reused else "built") + '"'
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    _log_memory_stage("ADMIN_SESSIONS_AFTER_RENDER", getattr(request, _REQUEST_STARTED_AT_KEY, None), request.path)
+    app.logger.info("LOAD_DATA_CALLS route=%s count=%s", request.path, getattr(g, "load_data_call_count", 0))
+    return response
+
+
 @app.get("/admin/sessions/ended-cards", endpoint="admin_ended_session_cards")
 @app.get("/admin/sessions")
 @admin_login_required
@@ -17892,9 +17955,24 @@ def admin_sessions():
     admin_sessions_started_at = time.monotonic()
     _log_memory_stage("ADMIN_SESSIONS_BEGIN", admin_sessions_started_at, request.path)
     ended_cards_only = request.endpoint == "admin_ended_session_cards"
-    data = load_data()
-    loaded_at = time.monotonic()
     crm_prefill_id = (request.args.get("crm_prefill") or "").strip()
+    scope = _request_data_cache_key(False)[:2]
+    cacheable = not (crm_prefill_id or ended_cards_only or getattr(g, "data_payload_cache", None))
+    revision = _sessions_dashboard_revision(scope) if cacheable else None
+    if revision is not None:
+        key = _sessions_dashboard_key()
+        with _sessions_dashboard_lock:
+            entry = _sessions_dashboard_cache.get(key)
+        if entry and entry[0] == revision and time.monotonic() < entry[1]:
+            _, _, view, g.sessions_header, g.sessions_partner = entry
+            loaded_at = time.monotonic()
+            return _render_sessions_dashboard(view, admin_sessions_started_at, loaded_at, loaded_at, reused=True)
+
+    data = _sessions_dashboard_data() if cacheable else load_data()
+    g.sessions_source = data
+    g.sessions_partner = next((p for p in data.get("partners", []) if isinstance(p, dict)
+                               and p.get("id") == _current_partner_id()), None)
+    loaded_at = time.monotonic()
     crm_prefill = None
     if crm_prefill_id and not ended_cards_only:
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -18129,7 +18207,7 @@ def admin_sessions():
             "status_key": status_key,
             "financial_overview": financial_overview,
             "training_type_class": training_type_class,
-            "exam_jury": exam_jury_summary(sys.modules[__name__], s),
+            "exam_jury": exam_jury_summary(sys.modules[__name__], s, data=data),
             "aps_elearning_enabled": bool(s.get("aps_elearning_enabled")),
             "exclude_from_sales_tracking": bool(s.get("exclude_from_sales_tracking")),
         })
@@ -18143,9 +18221,7 @@ def admin_sessions():
 
     _log_memory_stage("ADMIN_SESSIONS_BEFORE_RENDER", admin_sessions_started_at, request.path)
     prepared_at = time.monotonic()
-    template = "partials/admin_session_cards.html" if ended_cards_only else "admin_sessions.html"
-    html = render_template(
-        template,
+    view = dict(
         catalogue_conflicts=data.get("session_catalogue_conflicts", []) if visible_partner_id == INTEGRALE_PARTNER_ID else [],
         session_choices=session_choices,
         aps_pathways=APS_PATHWAYS,
@@ -18157,11 +18233,19 @@ def admin_sessions():
         crm_prefill=crm_prefill,
         crm_prefill_requested=bool(crm_prefill_id),
     )
-    response = _timed_admin_response(html, admin_sessions_started_at, loaded_at, prepared_at)
-    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    _log_memory_stage("ADMIN_SESSIONS_AFTER_RENDER", getattr(request, _REQUEST_STARTED_AT_KEY, None), request.path)
-    app.logger.info("LOAD_DATA_CALLS route=%s count=%s", request.path, getattr(g, "load_data_call_count", 0))
-    response.headers["Pragma"] = "no-cache"
+    response = _render_sessions_dashboard(view, admin_sessions_started_at, loaded_at, prepared_at)
+    if revision is not None and hasattr(g, "sessions_header"):
+        overlay_ok = (not _partner_postgres_active() or scope[0] == "partner"
+                      or getattr(g, "partner_postgres_platform_baselines", None) is not None)
+        if overlay_ok and revision == _sessions_dashboard_revision(scope):
+            # The revision captures all committed changes. Bound the lifetime
+            # as well because jury reminders and navigation badges observe time.
+            with _sessions_dashboard_lock:
+                _sessions_dashboard_cache[key] = (revision, time.monotonic() + 120, view,
+                                                  g.sessions_header, g.sessions_partner)
+                _sessions_dashboard_cache.move_to_end(key)
+                if len(_sessions_dashboard_cache) > 16:
+                    _sessions_dashboard_cache.popitem(last=False)
     return response
 
 
