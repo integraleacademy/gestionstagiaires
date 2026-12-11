@@ -13,7 +13,7 @@ function ui(){
     linePaid:line=>line.paid || 0,installmentIsRejected:row=>['refunded','rejected','failed','returned','declined'].includes(row.status),
     operationTable:rows=>rows.map(r=>r.date).join(' '),sameDayNotices:()=>'',scheduleTable:(heads,rows)=>heads.join(' ')+rows.join(' ')});
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../static/js/payment-balance.js'), 'utf8'),ctx);
-  for(const name of ['canScheduleAdditionalQontoDebit','paymentMethodTotals','nextBankOperations','initialTable','scheduleStats','scheduleBalances','initialScheduleSummary','updatedScheduleSummary','reviewSelection','dossierBalance','scheduleEventDate','scheduleEventsTable','transferEvents','cashScheduleEvents','debitActivity','scheduleAuditEvents','financialScheduleSummary','scheduleReadView']){
+  for(const name of ['canonicalInvoiceEntry','lineAmount','canScheduleAdditionalQontoDebit','paymentMethodTotals','nextBankOperations','initialTable','scheduleStats','scheduleBalances','initialScheduleSummary','updatedScheduleSummary','reviewSelection','dossierBalance','scheduleEventDate','scheduleEventsTable','transferEvents','cashScheduleEvents','debitActivity','scheduleAuditEvents','financialScheduleSummary','scheduleReadView']){
     const start=source.indexOf('  function '+name+'(');assert.notEqual(start,-1);
     const end=source.indexOf('\n  function ',start+1);
     vm.runInContext(source.slice(start,end),ctx);
@@ -71,6 +71,54 @@ test('planned, paid, scheduled and uncovered amounts stay distinct',()=>{
   assert.match(ctx.scheduleReadView(finance(ctx),true),/<strong>539.50<\/strong> programmés en trop/);
   ctx.bankError='Lecture Qonto indisponible';
   assert.match(ctx.scheduleReadView(finance(ctx),true),/Programmation indisponible/);
+});
+
+test('a later SEPA series covers the current invoice even after the initial plan was paid',()=>{
+  const ctx=ui();
+  const original=['05','06','07'].map(month=>({date:'2026-'+month+'-10',amount:475}));
+  const line={id:'L',financingType:'PERSONNEL',invoiceStatus:'external_generated',amountTTC:3800,
+    paid:1425,qontoCollectedAmountCents:142500,initialDebitSchedule:original};
+  ctx.currentLines=[line,{id:'CPF',financingType:'CPF',amountTTC:500}];
+  ctx.currentFinancialSummary={by_financer:{PERSONNEL:{remaining_amount_cents:237500},AUTRE:{remaining_amount_cents:0}}};
+  const series={id:'series',date:'2027-02-11',end_date:'2027-03-11',frequency:'monthly',status:'scheduled',
+    amount_cents:118750,remaining_count:2,remaining_cents:237500};
+  ctx.bankSnapshot={checked_at:'2026-11-07',upcoming:[series],
+    history:original.map(row=>({date:row.date,status:'completed',amount_cents:47500}))};
+  const totals={objectifFacturation:3800,totalFacture:3800,resteAFacturer:0,totalPaye:1425,resteAPayer:2375,
+    prixFormation:4300,montantCpf:500,personalFundingPlanned:3800,otherFundingPlanned:0,cashPaid:0,
+    qontoPaymentEntries:[{source:'qonto_direct_debit',paid_amount_cents:142500}]};
+  for(const view of ['next','summary']){
+    ctx.scheduleView=view;
+    const html=ctx.scheduleReadView(totals,true);
+    assert.match(html,/Solde SEPA entièrement programmé/);
+    assert.doesNotMatch(html,/programmés en trop|à programmer|data-add-qonto-debit/);
+  }
+  ctx.scheduleView='plan';
+  assert.match(ctx.scheduleReadView(totals,true),/3 échéances · 1425.00 au plan initial/);
+  assert.match(ctx.initialScheduleSummary([line],original),/Total prévu<\/span><strong>1425.00/);
+  ctx.scheduleView='next';
+  series.remaining_cents=237502;
+  assert.match(ctx.scheduleReadView(totals,true),/0\.02<\/strong> programmés en trop/);
+  series.remaining_count=1;
+  series.remaining_cents=118750;
+  assert.match(ctx.scheduleReadView(totals,true),/1187\.50<\/strong> à programmer/);
+});
+
+test('SEPA coverage respects the current invoice, payer balance and outstanding cash reservation',()=>{
+  const ctx=ui();
+  ctx.scheduleView='next';
+  ctx.currentLines=[{id:'P',financingType:'PERSONNEL',amountTTC:1000,qonto_invoice:{total_amount_cents:60000},
+    initialDebitSchedule:[{amount:200,date:'2026-11-01'}],paid:100},
+    {id:'other',financingType:'AUTRE',amountTTC:400}];
+  const personal={remaining_amount_cents:90000};
+  ctx.currentFinancialSummary={by_financer:{PERSONNEL:personal,AUTRE:{remaining_amount_cents:40000}}};
+  ctx.bankSnapshot={history:[],upcoming:[{status:'scheduled',frequency:'one_off',date:'2027-02-11',
+    amount_cents:50000,remaining_cents:50000,remaining_count:1}]};
+  const totals={objectifFacturation:1400,totalPaye:100,resteAPayer:1300,cashPaid:0};
+  assert.match(ctx.scheduleReadView(totals,true),/Solde SEPA entièrement programmé/);
+  personal.remaining_amount_cents=45000;
+  Object.assign(totals,{totalPaye:550,resteAPayer:850,cashPaymentEnabled:true,cashPlanned:550,cashPaid:450});
+  assert.match(ctx.scheduleReadView(totals,true),/150\.00<\/strong> programmés en trop/);
 });
 
 test('one remaining monthly debit covers one installment in both the next view and the summary',()=>{

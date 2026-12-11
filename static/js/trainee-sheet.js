@@ -2405,20 +2405,24 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     return `<div class="schedule-totals">${entries.map(([label,value,tone])=>`<div class="schedule-stat ${tone?'is-'+tone:''}"><span>${esc(label)}</span><strong>${value}</strong></div>`).join('')}</div>`;
   }
 
-  function scheduleBalances(lines) {
+  function scheduleBalances(lines, {initial = false} = {}) {
     let planned = 0, paid = 0;
     for (const line of lines) {
       const original = line.initialDebitSchedule || [];
-      planned += original.length
+      // The frozen plan may contain only the first series of debits. Use it
+      // for history, or as a fallback for older lines without a current total.
+      const hasCurrentTotal = canonicalInvoiceEntry(line)?.total_amount_cents != null ||
+        line.amountTTC != null || line.amount != null;
+      planned += original.length && (initial || !hasCurrentTotal)
         ? original.reduce((sum,row)=>sum+Math.round(Number(row.amount)*100),0)
-        : Math.round(Number(line.amountTTC || line.amount || 0)*100);
+        : Math.round(lineAmount(line)*100);
       paid += Math.round(linePaid(line)*100);
     }
     return {planned, paid, outstanding: paymentDueCents(planned-paid)};
   }
 
   function initialScheduleSummary(lines,items) {
-    const {planned,paid,outstanding} = scheduleBalances(lines);
+    const {planned,paid,outstanding} = scheduleBalances(lines, {initial:true});
     return scheduleStats([
       ['Total prévu',lines.length?fmtMoney(planned/100):'—'],
       ['Déjà payé',lines.length?fmtMoney(paid/100):'—'],
