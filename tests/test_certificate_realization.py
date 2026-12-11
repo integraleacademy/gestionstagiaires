@@ -53,14 +53,20 @@ class CertificateRealizationTests(unittest.TestCase):
         self.assertEqual(context["duration"], "35 heures")
         self.assertIn("VAE", context["training_title"])
 
-    def test_context_requires_an_employer_name(self):
-        for company_name in ("", "Non renseignée"):
+    def test_context_allows_an_empty_employer(self):
+        for company_name in ("", "  ", "Non renseignée", "N/A"):
             with self.subTest(company_name=company_name):
                 session = self._session()
                 session["trainees"][0]["company_name"] = company_name
 
-                with self.assertRaisesRegex(ValueError, "nom de l’entreprise manquant"):
-                    gestion_app._build_certificate_realization_context(session, session["trainees"][0])
+                context = gestion_app._build_certificate_realization_context(session, session["trainees"][0])
+                self.assertEqual(context["employer"], "")
+
+    def test_context_still_requires_beneficiary_and_dates(self):
+        with self.assertRaisesRegex(ValueError, "nom du stagiaire"):
+            gestion_app._build_certificate_realization_context(self._session(), {})
+        with self.assertRaisesRegex(ValueError, "dates de formation"):
+            gestion_app._build_certificate_realization_context({}, {"first_name": "Arthur"})
 
     def test_pdf_keeps_template_and_adds_all_values(self):
         session = self._session()
@@ -101,12 +107,32 @@ class CertificateRealizationTests(unittest.TestCase):
         )
         text = PdfReader(BytesIO(response.data)).pages[0].extract_text()
         self.assertIn("Arthur SANSEVERINO", text)
+        self.assertIn("Entreprise Exemple", text)
 
         template = Path("templates/admin_trainee.html").read_text(encoding="utf-8")
         self.assertIn("Certificat de réalisation", template)
         self.assertIn("admin_trainee_certificate_realization", template)
 
-    def test_admin_route_asks_for_company_before_generating(self):
+    def test_admin_route_generates_pdf_without_employment_claim(self):
+        session = self._session("A3P", "A3P SEPTEMBRE 2026")
+        trainee = session["trainees"][0]
+        trainee.pop("company_name")
+        url = "/admin/sessions/SESSION-1/stagiaires/TRAINEE-1/certificat-realisation"
+        with patch.object(gestion_app, "load_data", return_value={"sessions": [session]}):
+            for fields in ({"company_name": ""}, {"company_name": "   "}, {}):
+                with self.subTest(fields=fields):
+                    response = self.client.post(url, data=fields)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.mimetype, "application/pdf")
+                    text = PdfReader(BytesIO(response.data)).pages[0].extract_text()
+                    self.assertIn("Arthur SANSEVERINO", text)
+                    self.assertIn("Agent de Protection Physique des Personnes (A3P)", text)
+                    self.assertIn("328 heures", text)
+                    self.assertNotIn("salarié(e)", text)
+                    self.assertNotIn("Non renseignée", text)
+        self.assertNotIn("company_name", trainee)
+
+    def test_admin_route_accepts_optional_company_for_this_pdf_only(self):
         session = self._session("DIRIGEANT INITIAL", "DESP été 2026")
         session["trainees"][0].pop("company_name")
         data = {"sessions": [session]}
@@ -122,14 +148,16 @@ class CertificateRealizationTests(unittest.TestCase):
 
         self.assertEqual(prompt_response.status_code, 200)
         self.assertEqual(prompt_response.mimetype, "text/html")
-        self.assertIn("Nom de l’entreprise manquant", prompt_response.get_data(as_text=True))
-        self.assertNotIn("Non renseignée", prompt_response.get_data(as_text=True))
+        form = prompt_response.get_data(as_text=True)
+        self.assertIn("Nom de l’entreprise (facultatif)", form)
+        self.assertNotRegex(form, r'<input\b[^>]*name="company_name"[^>]*\brequired\b')
 
         self.assertEqual(pdf_response.status_code, 200)
         self.assertEqual(pdf_response.mimetype, "application/pdf")
         text = PdfReader(BytesIO(pdf_response.data)).pages[0].extract_text()
         self.assertIn("Société Sécurité Méditerranée", text)
         self.assertNotIn("Non renseignée", text)
+        self.assertNotIn("company_name", session["trainees"][0])
 
 
 if __name__ == "__main__":

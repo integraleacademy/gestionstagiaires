@@ -40198,8 +40198,6 @@ def _build_certificate_realization_context(
     if not start_date or not end_date:
         raise ValueError("Impossible de générer le certificat de réalisation : dates de formation manquantes.")
     employer = _certificate_realization_employer({"company_name": employer_override}) or _certificate_realization_employer(trainee, billing_lines)
-    if not employer:
-        raise ValueError("Impossible de générer le certificat de réalisation : nom de l’entreprise manquant.")
     nature = _certificate_realization_nature(session_obj, trainee)
     return {
         "signatory": CERTIFICATE_REALIZATION_SIGNATORY,
@@ -40300,7 +40298,18 @@ def _build_certificate_realization_pdf(context: Dict[str, str]) -> BytesIO:
 
     from reportlab.pdfgen import canvas
 
-    reader = PdfReader(CERTIFICATE_REALIZATION_TEMPLATE)
+    if context["employer"]:
+        reader = PdfReader(CERTIFICATE_REALIZATION_TEMPLATE)
+    else:
+        # A white overlay alone leaves the template's employment claim in copied text.
+        import fitz
+        with fitz.open(CERTIFICATE_REALIZATION_TEMPLATE) as template:
+            if template.page_count:
+                first = template[0]
+                height = first.rect.height
+                first.add_redact_annot((69, height - 514, 533, height - 447), fill=False)
+                first.apply_redactions(images=0, graphics=0)
+            reader = PdfReader(BytesIO(template.tobytes()))
     if not reader.pages:
         raise RuntimeError("Le modèle du certificat de réalisation ne contient aucune page.")
     page = reader.pages[0]
@@ -40336,11 +40345,14 @@ def _build_certificate_realization_pdf(context: Dict[str, str]) -> BytesIO:
     _draw_certificate_realization_value(overlay, context["provider"], 114, 560.3, 296, font_size=10.2)
     _draw_certificate_realization_label(overlay, "Mme/M.", 71, 503.5)
     _draw_certificate_realization_value(overlay, context["beneficiary"], 114, 503.5, 410, font_size=10.2)
-    _draw_certificate_realization_label(overlay, "salarié(e) de l’entreprise :", 71, 485.1)
-    _draw_certificate_realization_value(overlay, context["employer"], 192, 485.1, 332, font_size=9.8)
-    _draw_certificate_realization_label(overlay, "a suivi l’action :", 71, 465.8)
+    action_y = 485.1
+    if context["employer"]:
+        _draw_certificate_realization_label(overlay, "salarié(e) de l’entreprise :", 71, 485.1)
+        _draw_certificate_realization_value(overlay, context["employer"], 192, 485.1, 332, font_size=9.8)
+        action_y = 465.8
+    _draw_certificate_realization_label(overlay, "a suivi l’action :", 71, action_y)
     for index, line in enumerate(_certificate_realization_wrapped_lines(context["training_title"], 382)):
-        _draw_certificate_realization_value(overlay, line, 146 if index == 0 else 71, 465.8 - (index * 12), 378 if index == 0 else 453, font_size=9.4)
+        _draw_certificate_realization_value(overlay, line, 146 if index == 0 else 71, action_y - (index * 12), 378 if index == 0 else 453, font_size=9.4)
     _draw_certificate_realization_label(overlay, "qui s’est déroulée du", 71, 340.9)
     _draw_certificate_realization_value(overlay, context["start_date"], 173, 340.9, 91, font_size=9.2, min_font_size=8)
     _draw_certificate_realization_label(overlay, "au", 280, 340.9)
@@ -53562,22 +53574,19 @@ def admin_trainee_certificate_realization(session_id: str, trainee_id: str):
     if not session_obj or not trainee:
         abort(404)
     billing_lines = _billing_lines_for_trainee_session(data, trainee_id, session_id)
-    stored_employer = _certificate_realization_employer(trainee, billing_lines)
-    submitted_employer = _certificate_realization_employer({"company_name": request.form.get("company_name")})[:180]
-    if not stored_employer and not submitted_employer:
+    if request.method == "GET" and not _certificate_realization_employer(trainee, billing_lines):
         return render_template(
             "admin_certificate_realization_company.html",
-            title="Entreprise du stagiaire",
+            title="Certificat de réalisation",
             trainee=trainee,
             session_obj=session_obj,
-            form_error=("Veuillez renseigner le nom de l’entreprise." if request.method == "POST" else ""),
-        ), (400 if request.method == "POST" else 200)
+        )
     try:
         context = _build_certificate_realization_context(
             session_obj,
             trainee,
             billing_lines,
-            employer_override=submitted_employer,
+            employer_override=request.form.get("company_name", "").strip()[:180],
         )
         certificate = _build_certificate_realization_pdf(context)
     except (FileNotFoundError, RuntimeError) as exc:
