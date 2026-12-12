@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261212') }}">
+{% endblock %}
+{% block content %}
+<div class="chorus" id="chorus" data-readonly="{{ '1' if is_read_only else '0' }}">
+  <header class="ch-head">
+    <div>
+      <h1>Factures CHORUS</h1>
+      <p>Déposez le PDF sur <a href="https://chorus-pro.gouv.fr/" target="_blank" rel="noopener noreferrer">Chorus Pro</a>, puis enregistrez la date de dépôt ici.</p>
+    </div>
+    {% if not is_read_only %}
+    <div class="ch-actions">
+      <button id="ch-import" class="ch-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>
+        Importer un PDF
+      </button>
+      <button id="ch-create" class="ch-btn primary">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+        Créer une facture Qonto
+      </button>
+    </div>
+    {% endif %}
+  </header>
+  <nav class="ch-tabs" aria-label="Vues de facturation">
+    <a href="{{ url_for('admin_sessions_billing') }}">Toutes les factures</a>
+    <a href="{{ url_for('admin_sessions_billing', view='cpf') }}">Factures CPF</a>
+    <a aria-current="page" href="{{ url_for('admin_sessions_billing', view='chorus') }}">CHORUS <span id="ch-count"></span></a>
+  </nav>
+  <section id="ch-stats" aria-label="Synthèse des factures"></section>
+  <section class="ch-panel" aria-label="Suivi CHORUS">
+    <div class="ch-tools">
+      <input id="ch-query" type="search" aria-label="Rechercher une facture" placeholder="N° de facture, stagiaire, organisme, SIRET…">
+      <select id="ch-payment" aria-label="Paiement">
+        <option value="">Tous les paiements</option>
+        <option value="unpaid">Non payées</option>
+        <option value="partially_paid">Paiements partiels</option>
+        <option value="paid">Payées</option>
+        <option value="control">À vérifier</option>
+        <option value="cancelled">Annulées</option>
+      </select>
+      <select id="ch-origin" aria-label="Origine">
+        <option value="">Toutes les sources</option><option value="qonto">Qonto</option>
+        <option value="trainee">Fiche stagiaire</option><option value="pdf">PDF importé</option>
+      </select>
+      <button class="ch-btn" id="ch-clear" hidden>Tout afficher</button>
+      <button class="ch-btn" id="ch-refresh" title="Actualiser les données de suivi">Actualiser</button>
+    </div>
+    <div id="ch-status" role="status" hidden></div>
+    <div id="ch-rows" aria-live="polite"><div class="ch-empty">Chargement des factures…</div></div>
+  </section>
+  <p class="ch-help">Sur une fiche stagiaire, ouvrez <strong>Financement &amp; facturation → Factures</strong> et cochez <strong>CHORUS</strong> sur la ligne à suivre.</p>
+  <dialog id="ch-dialog" aria-labelledby="ch-dialog-title">
+    <form id="ch-form">
+      <header><h2 id="ch-dialog-title"></h2><button type="button" class="ch-close" aria-label="Fermer" data-dismiss>×</button></header>
+      <div id="ch-fields"></div>
+      <div id="ch-error" role="alert" hidden></div>
+      <footer>
+        <button type="button" class="ch-btn" data-dismiss>Fermer</button>
+        <button class="ch-btn primary" type="submit" id="ch-save">Enregistrer</button>
+      </footer>
+    </form>
+  </dialog>
+</div>
+<script src="{{ url_for('static', filename='js/chorus.js', v='20261212') }}" defer></script>
+{% endblock %}
