@@ -438,15 +438,73 @@ def import_pdf(host, db):
     return key
 
 
-def edit(db, row, data):
+def trainee_options(host, *, query='', session_id='', trainee_id=''):
+    """Use the same visibility rules as the admin search, without contact details or portal links."""
+    words = list(filter(bool, map(normalized, query.split())))
+    if not trainee_id and sum(map(len, words)) < 2:
+        return []
+    results = []
+    for course in host._admin_searchable_sessions():
+        sid = str(course.get('id') or '')
+        if not sid or (session_id and sid != session_id):
+            continue
+        for person in host._session_trainees_list(course):
+            if not isinstance(person, dict):
+                continue
+            tid = str(person.get('id') or '')
+            if not tid or (trainee_id and tid != trainee_id):
+                continue
+            name = ' '.join((person.get('first_name') or '', person.get('last_name') or '')).strip()
+            if not name:
+                continue
+            key = normalized(name) + ' ' + normalized(tid)
+            if not all(word in key for word in words):
+                continue
+            training = host._session_get(course, 'name') or host._session_get(course, 'training_type') or ''
+            period = host._quick_summary_period(host._session_get(course, 'date_start'),
+                                                host._session_get(course, 'date_end'))
+            results.append(dict(trainee=name, sessionId=sid, traineeId=tid, training=training,
+                                period=period, archived=bool(course.get('archived')),
+                                cancelled=host._trainee_registration_is_cancelled(person)))
+    results.sort(key=lambda t: (t['cancelled'], t['archived'], normalized(t['trainee'])))
+    return results[:20]
+
+
+def assign_trainee(host, details, choice):
+    # Keep manual attribution separate from the source financing line, including on Qonto sync.
+    if choice is None:
+        details.pop('assignment', None)
+        return
+    if not isinstance(choice, dict):
+        raise Invalid('Sélectionnez une fiche ou saisissez un nom.')
+    sid, tid = field(choice, 'sessionId', 100), field(choice, 'traineeId', 100)
+    if sid or tid:
+        if not sid or not tid:
+            raise Invalid('Sélectionnez une fiche stagiaire complète.')
+        found = trainee_options(host, session_id=sid, trainee_id=tid)
+        if len(found) != 1:
+            raise Invalid('Cette fiche est introuvable. Relancez la recherche.', 404)
+        details['assignment'] = found[0]
+    else:
+        name = ' '.join(field(choice, 'trainee', 160, True).split())
+        details['assignment'] = dict(trainee=name)
+
+
+def edit(host, db, row, data):
     if data.get('revision') != row['revision']:
         raise Invalid('Le suivi a changé. Actualisez la page avant de recommencer.', 409)
     details = json.loads(row['details'])
     if details.get('state') == 'pending':
         raise Invalid('Vérifiez la création dans Qonto avant de modifier le suivi.', 409)
-    if data.get('section') == 'recipient':
+    if data.get('section') == 'trainee':
+        if 'assignment' not in data:
+            raise Invalid('Indiquez le stagiaire de cette facture.')
+        assign_trainee(host, details, data['assignment'])
+    elif data.get('section') == 'recipient':
         details['routing'] = destination(data)
     elif data.get('section') == 'tracking':
+        if 'assignment' in data:
+            assign_trainee(host, details, data['assignment'])
         deposit = day(data, 'deposited')
         manual = details.get('document') and not row['qid']
         if manual and 'number' in data:
@@ -772,10 +830,17 @@ def register(host):
     def chorus_qonto_create(db):
         return jsonify(ok=True, id=issue(host, db, body()))
 
+    @app.post(BASE + '/trainees')
+    @protected
+    def chorus_trainees(db):
+        response = jsonify(ok=True, items=trainee_options(host, query=field(body(), 'query', 160)))
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
     @app.post(BASE + '/<key>')
     @protected
     def chorus_edit(db, key):
-        edit(db, current(db, key), body())
+        edit(host, db, current(db, key), body())
         return jsonify(ok=True)
 
     @app.post(BASE + '/<key>/sync')

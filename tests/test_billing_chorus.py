@@ -536,3 +536,83 @@ def test_ocr_path_only_for_image_only_pdfs(env,monkeypatch):
     assert response.status_code==200 and read.call_count==0
     response = pdf_action(env.c,invoice_pdf('Test',scan=True))
     assert response.json['fields']['amount']=='1500.00' and read.call_count==1
+
+
+def test_manual_assignment_is_independent_for_similar_imported_invoices(env):
+    c = env.c
+    original = deepcopy(env.data)
+    for n in ('541', '542'):
+        assert upload(c, pdf('PDF '+n), number='FL-2026-'+n, amount='2302.28',
+                      title='BTS MOS', recipient='Ville Test', commitment='EJ-92').status_code == 200
+    a, b = rows(c)
+    assert post(c, a['id'], section='trainee', revision=1,
+                assignment={'trainee':'  Léa   Dupré  '}).status_code == 200
+    after = {r['id']:r for r in rows(c)}
+    assert after[a['id']]['assignment'] == {'trainee':'Léa Dupré'}
+    assert after[b['id']] == b
+    assert {**a, 'revision':2, 'assignment':{'trainee':'Léa Dupré'}} == after[a['id']]
+    assert post(c, a['id'], section='trainee', revision=1, assignment=None).status_code == 409
+    assert post(c, a['id'], section='tracking', revision=2, deposited='2026-09-11', paid='100',
+                notes='Dépôt vérifié').status_code == 200
+    assert post(c, a['id'], section='trainee', revision=3, assignment={'trainee':'Alex Test'}).status_code == 200
+    first = next(r for r in rows(c) if r['id']==a['id'])
+    assert first['assignment']['trainee'] == 'Alex Test'
+    assert first['paid']==10000 and first['deposited']=='2026-09-11' and first['notes']=='Dépôt vérifié'
+    assert post(c, a['id'], section='trainee', revision=4, assignment=None).status_code == 200
+    assert all('assignment' not in row for row in rows(c))
+    assert env.data == original
+    env.bank.assert_not_called()
+
+
+def test_trainee_search_and_assignment_validate_registration_and_visibility(env):
+    c = env.c
+    course = env.data['sessions'][0]
+    course['trainees'][0].update(first_name='Anaïs',last_name='Lévy',email='private@example.test',
+                                 public_token='secret-token')
+    env.data['sessions'].extend([
+        {**deepcopy(course),'id':'S2','training_type':'BTS MOS'},
+        {**deepcopy(course),'id':'HIDDEN','partner_id':'OTHER'},
+        {**deepcopy(course),'id':'LEAD','training_type':'CPF/EDOF'},
+    ])
+    assert upload(c).status_code==200
+    r, = rows(c)
+    assert post(c,'trainees',query='a').json['items']==[]
+    result = post(c,'trainees',query='Levy anais')
+    assert result.status_code==200 and 'no-store' in result.headers['Cache-Control']
+    items = result.json['items']
+    assert {i['sessionId'] for i in items}=={'S1','S2'}
+    assert all(i['trainee']=='Anaïs Lévy' and i['period'] for i in items)
+    assert 'secret-token' not in result.text and 'private@example.test' not in result.text
+    for choice in ({'sessionId':'HIDDEN','traineeId':'T1'}, {'sessionId':'S1','traineeId':'OTHER'},
+                   {'sessionId':'S1'}, {'trainee':'  '}, {'trainee':'x'*161}, 'invalid'):
+        assert post(c,r['id'],section='trainee',revision=1,assignment=choice).status_code in (400,404)
+    assert rows(c)==[r]
+    assert post(c,r['id'],section='trainee',revision=1,
+                assignment={'sessionId':'S2','traineeId':'T1','trainee':'Incorrect'}).status_code==200
+    assert rows(c)[0]['assignment'] == next(i for i in items if i['sessionId']=='S2')
+    assert post(c,r['id'],section='tracking',revision=2,paid='0',assignment={'trainee':'Autre stagiaire'}).status_code==200
+    assert rows(c)[0]['assignment']=={'trainee':'Autre stagiaire'}
+    with c.session_transaction() as auth:
+        auth['admin_role']='viewer'
+    assert post(c,'trainees',query='Anaïs').status_code==403
+    assert post(c,r['id'],section='trainee',revision=3,assignment=None).status_code==403
+    env.bank.assert_not_called()
+
+
+def test_assignment_survives_qonto_refresh_and_preserves_original_registration(env):
+    c, line = env.c, env.line
+    line.update(qontoInvoiceId='q1',qontoInvoiceNumber='FV-1',invoiceStatus='finalized')
+    host._save_billing_line(env.data,line)
+    key = post(c,'link',lineId=line['id'],enabled=True,qontoId='q1').json['id']
+    source, = rows(c)
+    assert post(c,key,revision=source['revision'],section='trainee',
+                assignment={'trainee':'Nom à afficher'}).status_code==200
+    env.fake['status']='paid'
+    assert post(c,key+'/sync').status_code==200
+    item, = rows(c)
+    assert item['payment']=='paid' and item['assignment']['trainee']=='Nom à afficher'
+    for field in ('trainee','traineeId','sessionId','lineId','number','qontoId'):
+        assert item[field] == source[field]
+    assert post(c,key,revision=item['revision'],section='trainee',assignment=None).status_code==200
+    assert rows(c)[0]['trainee']==source['trainee'] and 'assignment' not in rows(c)[0]
+    env.bank.assert_not_called()
