@@ -186,11 +186,14 @@ def snapshot(host, line):
     recipient = line.get('companyName') or line.get('clientName') or ''
     if normalized(recipient) == normalized(trainee):
         recipient = ''
+    siret = line.get('siret') or ''
+    if not siret and line.get('financingType') == 'CPF' and recipient == host.CPF_QONTO_CLIENT_NAME:
+        siret = host.CPF_QONTO_CLIENT_TAX_ID
     return dict(
         trainee=trainee, wedof=bool(line.get('cpfWedofReferenceOnly')),
         traineeId=line['traineeId'], sessionId=line['sessionId'], training=line.get('formationName', ''),
         title=host.qonto_invoice_item_label(line), financing=line.get('financingType', ''),
-        recipient=recipient, siret=line.get('siret') or '',
+        recipient=recipient, siret=siret,
         street=line.get('clientAddress') if line.get('companyName') else '',
         postcode=line.get('clientZipCode') if line.get('companyName') else '',
         city=line.get('clientCity') if line.get('companyName') else '',
@@ -267,7 +270,7 @@ def listing(host, db):
     data = host.load_data() if linked else {}
     wanted = {r['line_id'] for r in rows if (r['line_id'] or '').startswith('wedof-')}
     lines = wedof_lines(host, data, wanted)
-    if linked:
+    if any(r['line_id'] and (r['line_id'] not in wanted or r['qid']) for r in rows):
         lines.extend(host._billing_lines(data))
     by_id = {line['id']: line for line in lines}
     by_invoice = {qid(line): line for line in lines if qid(line)}
@@ -408,8 +411,14 @@ def provider_details(host, invoice, details):
                    payment=paid['qonto_payment_status'], state=state,
                    paidOn=(paid['qonto_paid_at'] or '')[:10], synced=now(), warning='')
     client = invoice.get('client') or {}
-    if isinstance(client, dict) and client.get('kind') != 'individual' and not details.get('recipient'):
-        details['recipient'] = client.get('name') or ''
+    if isinstance(client, dict) and client.get('kind') != 'individual':
+        if not details.get('recipient'):
+            details['recipient'] = client.get('name') or ''
+        # A nine-digit SIREN cannot identify the receiving establishment.
+        siret = re.sub(r'[\s.\-]', '', str(client.get('tax_identification_number') or ''))
+        if (not details.get('siret') and re.fullmatch(r'[0-9]{14}', siret)
+                and normalized(details['recipient']) == normalized(client.get('name') or '')):
+            details['siret'] = siret
     if not details.get('commitment'):
         details['commitment'] = invoice.get('purchase_order') or ''
     return details

@@ -326,7 +326,7 @@ def test_track_existing_paid_wedof_invoice_without_creating_a_billing_line(env):
     assert linked == switch()['chorusId']
     r, = rows(c)
     assert r['wedof'] and not r['canIssue'] and not r['qontoId']
-    assert r['recipient'] == host.CPF_QONTO_CLIENT_NAME
+    assert r['recipient'] == host.CPF_QONTO_CLIENT_NAME and r['siret'] == host.CPF_QONTO_CLIENT_TAX_ID
     assert r['number'] == snapshot['invoice_number'] and r['paid'] == r['total'] == 150000
     assert r['payment'] == 'paid' and not r['issued']
     assert post(c, 'qonto', **order(id=linked)).status_code == 409
@@ -363,3 +363,15 @@ def test_wedof_reference_change_never_inherits_a_deposit(env):
     assert rows(c)[0]['number'] == 'FL-TEST-02'
     del snapshot['invoice_number']
     assert not switch()
+
+
+def test_recipient_prefills_only_matching_company_siret(env):
+    details = dict(total=150000, issued='2026-09-10', recipient='Ville Test')
+    env.fake['client'] = dict(kind='company', name='Ville Test', tax_identification_number='123456789')
+    assert not chorus.provider_details(host, env.fake, details).get('siret')
+    env.fake['client'].update(name='Ville B', tax_identification_number='123 456 789 00010')
+    assert not chorus.provider_details(host, env.fake, details).get('siret')
+    env.fake['client']['name'] = 'Ville Test'
+    assert chorus.provider_details(host, env.fake, details)['siret'] == '12345678900010'
+    details['siret'] = '12345678900020'
+    assert chorus.provider_details(host, env.fake, details)['siret'] == '12345678900020'
