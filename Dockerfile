@@ -9,6 +9,8 @@ WORKDIR /opt/render/project/src
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice \
     libreoffice-writer \
+    tesseract-ocr \
+    tesseract-ocr-fra \
     libseccomp2 \
     libpango-1.0-0 \
     libpangoft2-1.0-0 \

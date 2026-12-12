@@ -375,3 +375,164 @@ def test_recipient_prefills_only_matching_company_siret(env):
     assert chorus.provider_details(host, env.fake, details)['siret'] == '12345678900010'
     details['siret'] = '12345678900020'
     assert chorus.provider_details(host, env.fake, details)['siret'] == '12345678900020'
+
+
+def invoice_pdf(text, xml=None, scan=False):
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((55, 55), text, fontsize=13)
+        if scan:
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2))
+            doc.delete_page(0)
+            page = doc.new_page()
+            page.insert_image(page.rect, pixmap=pix)
+        if xml:
+            doc.embfile_add('factur-x.xml', xml.encode())
+        return doc.tobytes()
+
+
+def pdf_action(c, content, path='extract', name='facture.pdf', **kw):
+    return c.post(BASE+'/'+path, headers=HEADERS, data=dict(pdf=(BytesIO(content),name), **kw))
+
+
+AUTO_TEXT = """Facture n° FL-2026-541
+Date d'émission : 10 septembre 2026
+Échéance : 10 octobre 2026
+Émetteur
+Ecole test
+SIRET 111 111 111 11111
+Destinataire
+Mairie Test
+Rue des Lilas
+SIRET : 123 456 789 00010
+test@example.org
+Objet : Formation Test
+Code service : EDU-10
+N° d'engagement juridique : EJ-124
+Total HT 1 250,00 EUR
+Total TTC 1 500,00 EUR
+Reste à payer 0,00 EUR"""
+
+
+def test_pdf_selection_auto_fills_without_saving_or_issuing(env, monkeypatch):
+    monkeypatch.setattr(host,'_qonto_is_configured',lambda:False)
+    content = invoice_pdf(AUTO_TEXT)
+    response = pdf_action(env.c,content)
+    assert response.status_code == 200 and 'no-store' in response.headers['Cache-Control']
+    preview = response.json
+    assert preview['fields'] == dict(number='FL-2026-541', issued='2026-09-10', amount='1500.00',
+        title='Formation Test', recipient='Mairie Test', siret='12345678900010', contact='test@example.org',
+        service='EDU-10', commitment='EJ-124')
+    assert not rows(env.c)
+    assert pdf_action(env.c,content,'import',**preview['fields'], proof=preview['proof']).status_code==200
+    r, = rows(env.c)
+    assert r['total']==150000 and r['recipient']=='Mairie Test' and r['commitment']=='EJ-124'
+    assert pdf_action(env.c,content,'import').status_code==409
+    env.bank.assert_not_called()
+
+
+def test_pdf_facturx_reads_buyer_not_seller_and_total_not_balance(env):
+    xml = """<r:CrossIndustryInvoice xmlns:r="urn:invoice" xmlns:a="urn:invoice:data">
+      <r:ExchangedDocument><a:ID>EX-22</a:ID>
+      <a:IssueDateTime><a:DateTimeString format="102">20260901</a:DateTimeString></a:IssueDateTime>
+      </r:ExchangedDocument><r:SupplyChainTradeTransaction>
+      <a:ApplicableHeaderTradeAgreement><a:BuyerReference>RH</a:BuyerReference>
+        <a:SellerTradeParty><a:Name>Vendeur</a:Name></a:SellerTradeParty>
+        <a:BuyerTradeParty><a:Name>Ville Test</a:Name>
+          <a:SpecifiedLegalOrganization><a:ID schemeID="0009">12345678900010</a:ID></a:SpecifiedLegalOrganization>
+        </a:BuyerTradeParty><a:BuyerOrderReferencedDocument><a:IssuerAssignedID>BC143</a:IssuerAssignedID></a:BuyerOrderReferencedDocument>
+      </a:ApplicableHeaderTradeAgreement>
+      <a:ApplicableHeaderTradeSettlement><a:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <a:GrandTotalAmount>350.12</a:GrandTotalAmount><a:DuePayableAmount>0.00</a:DuePayableAmount>
+      </a:SpecifiedTradeSettlementHeaderMonetarySummation></a:ApplicableHeaderTradeSettlement>
+      </r:SupplyChainTradeTransaction></r:CrossIndustryInvoice>"""
+    content = invoice_pdf('Facture de formation',xml)
+    assert pdf_action(env.c,content,'import').status_code==200
+    r, = rows(env.c)
+    assert (r['number'],r['issued'],r['total'])==('EX-22','2026-09-01',35012)
+    assert (r['recipient'],r['siret'],r['service'],r['commitment'])==('Ville Test','12345678900010','RH','BC143')
+    assert not PdfReader(BytesIO(env.c.get(BASE+'/'+r['id']+'/pdf').data)).attachments
+
+
+def test_unknown_fields_do_not_block_or_add_fictitious_revenue(env):
+    c = env.c
+    for text in ['Document test','Autre document test']:
+        assert pdf_action(c,invoice_pdf(text),'import').status_code==200
+    r, other = rows(c)
+    assert not r['number'] and not r['issued'] and r['total'] is None and r['payment']=='control'
+    assert post(c,r['id'],section='tracking',revision=r['revision'],number='',amount='',issued='',
+                paid='0',notes='Note',deposited='2026-09-16').status_code==200
+    assert post(c,r['id'],section='tracking',revision=2,number='B-1',amount='120.32',issued='2026-09-12',
+                paid='120.32',deposited='2026-09-16').status_code==200
+    assert next(item for item in rows(c) if item['id']==r['id'])['payment']=='paid'
+
+
+def setup_lookup(env,monkeypatch):
+    env.fake.update(number='FL-2026-541',status='paid',client={'kind':'company','name':'Mairie Test'},
+                    items=[{'title':'Formation Test'}])
+    lookup = Mock(return_value={'client_invoices':[env.fake]})
+    monkeypatch.setattr(host,'_qonto_is_configured',lambda:True)
+    monkeypatch.setattr(host,'list_qonto_invoices',lookup)
+    return lookup
+
+
+def test_pdf_exact_qonto_match_receives_paid_state_with_proof_and_no_issuance(env,monkeypatch):
+    lookup = setup_lookup(env,monkeypatch)
+    c = env.c
+    content = invoice_pdf(AUTO_TEXT)
+    preview = pdf_action(c,content).json
+    assert preview['linked'] and preview['method']=='PDF + Qonto'
+    assert pdf_action(c,pdf(),'import',proof=preview['proof'],**preview['fields']).status_code==409
+    assert pdf_action(c,content,'import',proof=preview['proof'],**preview['fields']).status_code==200
+    entry, = rows(c)
+    assert entry['qontoId']=='q1' and entry['payment']=='paid' and entry['paid']==150000
+    assert post(c,entry['id'],section='tracking',revision=1,paid='0',number='B',amount='10').status_code==200
+    assert rows(c)[0]['payment']=='paid'
+    lookup.assert_called_once()
+    env.bank.assert_not_called()
+
+
+def test_filename_suggests_only_matching_qonto_data_and_never_guesses_payment(env,monkeypatch):
+    lookup = setup_lookup(env,monkeypatch)
+    name = '2612-FL-2026-541-INTEGRALE-SECURITE-FORMATIONS-INT (2).pdf'
+    result = pdf_action(env.c,pdf(),name=name).json
+    assert result['fields']['number']=='FL-2026-541' and result['fields']['amount']=='1500.00'
+    assert result['fields']['recipient']=='Mairie Test' and not result['linked']
+    assert lookup.call_args.args[0]['filter[created_at_from]'].startswith('2026-11')
+    mismatch = pdf_action(env.c,invoice_pdf(AUTO_TEXT.replace('1 500,00','2 500,00'))).json
+    assert not mismatch['linked'] and mismatch['fields']['amount']=='2500.00'
+    env.bank.assert_not_called()
+
+
+def test_pdf_preview_authorization_and_invalid_content(env):
+    assert pdf_action(env.c,b'%PDF-1.6 garbage').status_code==400
+    assert pdf_action(env.c,b'bad file').status_code==400
+    assert pdf_action(env.c,b'a' * (chorus.MAX_PDF+1)).status_code==413
+    with env.c.session_transaction() as auth:
+        auth['admin_role']='viewer'
+    assert pdf_action(env.c,pdf()).status_code==403
+
+
+def test_pdf_two_columns_and_supplier_tax_id_are_kept_separate(env,monkeypatch):
+    monkeypatch.setattr(host,'_qonto_is_configured',lambda:False)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((32,60),'Facture\nNuméro de facture FL-2026-541\nDate d’émission 10/09/2026\nÉchéance 10/10/2026')
+        page.insert_text((32,185),'Émetteur\nÉCOLE TEST\n36 rue Test\nSIRET : 11111111111111')
+        page.insert_text((310,185),'Client\nVille de Test\n2 rue Demo\nSIRET : 22222222222222')
+        page.insert_text((32,325),'Description              Qté         Prix unitaire\nFormation SSIAP 1        1           1500,00 EUR')
+        page.insert_text((310,455),'Total HT       1500,00 EUR\nTVA                0,00 EUR\nTotal TTC       1500,00 EUR')
+        fields = pdf_action(env.c,doc.tobytes()).json['fields']
+    assert fields['recipient']=='Ville de Test' and fields['siret']=='22222222222222'
+    assert fields['title']=='Formation SSIAP 1'
+    assert fields['issued']=='2026-09-10' and fields['amount']=='1500.00'
+
+
+def test_ocr_path_only_for_image_only_pdfs(env,monkeypatch):
+    monkeypatch.setattr(host,'_qonto_is_configured',lambda:False)
+    read = Mock(return_value=AUTO_TEXT)
+    monkeypatch.setattr(chorus.chorus_pdf,'ocr',read)
+    response = pdf_action(env.c,invoice_pdf('Test'))
+    assert response.status_code==200 and read.call_count==0
+    response = pdf_action(env.c,invoice_pdf('Test',scan=True))
+    assert response.json['fields']['amount']=='1500.00' and read.call_count==1

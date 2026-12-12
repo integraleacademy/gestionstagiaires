@@ -7,8 +7,8 @@
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, c =>
     ({'&':'&amp;', '<':'&lt;', '>':'&gt;', "'":'&#39;', '"':'&quot;'}[c]));
   const price = new Intl.NumberFormat('fr-FR', {style:'currency', currency:'EUR'});
-  const money = n => price.format(n / 100);
-  const amount = n => (n / 100).toFixed(2);
+  const money = n => n == null ? 'À vérifier' : price.format(n / 100);
+  const amount = n => n == null ? '' : (n / 100).toFixed(2);
   const date = value => value ? String(value).slice(0, 10).split('-').reverse().join('/') : '';
   const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const sub = (s, cls='') => s ? `<span class="ch-sub ${cls}">${esc(s)}</span>` : '';
@@ -99,7 +99,7 @@
     const trainee = r.trainee && r.sessionId && r.traineeId
       ? `<a class="ch-sub" href="/admin/sessions/${encodeURIComponent(r.sessionId)}/stagiaires/${encodeURIComponent(r.traineeId)}#conventionFinancementSection">${esc(r.trainee)} · ${esc(r.training)}</a>` : '';
     const description = r.wedof ? 'CPF · WEDOF' : r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
-    const name = r.number || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
+    const name = r.number || r.sourceFile || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
       : r.state === 'external_generated' ? 'PDF à importer' : r.qontoId ? 'Facture Qonto' : 'À créer');
     const status = r.deposited ? tag('Déposée','blue') + sub(date(r.deposited)) : ready(r) ? tag('À déposer','amber') : '—';
     const actions = [];
@@ -132,7 +132,7 @@
     const matches = rows.filter(r => (!focus || focus === r.id) && groups[stat || 'all'](r)
       && (!pay || (cancelled(r) ? pay === 'cancelled' : pay === r.payment))
       && (!origin || ({qonto:r.qontoId, trainee:r.lineId, pdf:r.document || r.pdfAttached})[origin])
-      && (!q || norm([r.number,r.trainee,r.recipient,r.siret,r.training,r.title,r.service,r.commitment,r.reference,r.notes].join(' ')).includes(q)));
+      && (!q || norm([r.number,r.sourceFile,r.trainee,r.recipient,r.siret,r.training,r.title,r.service,r.commitment,r.reference,r.notes].join(' ')).includes(q)));
     if (!matches.length) {
       $('rows').innerHTML = rows.length || focus
         ? '<div class="ch-empty"><strong>Aucun résultat</strong>Modifiez les filtres ou cliquez sur « Tout afficher ».</div>'
@@ -177,7 +177,7 @@
   const copyField = (name,label,value) => `<label>${label}<span class="ch-inline">
     <input name="${name}" value="${esc(value)}" maxlength="${name === 'siret' ? 24 : 80}" ${readonly?'readonly':''}>
     <button class="ch-btn" type="button" data-copy="${name}" aria-label="Copier ${label}">Copier</button></span></label>`;
-  const summary = r => `<div class="ch-callout wide"><strong>${esc(r.number || r.trainee || r.title || 'Facture')} · ${money(r.total)} TTC</strong>
+  const summary = r => `<div class="ch-callout wide"><strong>${esc(r.number || r.sourceFile || r.trainee || r.title || 'Facture')} · ${money(r.total)} TTC</strong>
     ${esc(r.recipient || 'Destinataire à préciser')}${sub(r.trainee && r.number ? r.trainee : '')}</div>`;
   function routing(r={}, create=false) {
     const required = create ? 'required' : '';
@@ -195,6 +195,7 @@
     $('fields').innerHTML = html;
     $('error').hidden = true;
     $('save').hidden = !action;
+    $('save').disabled = false;
     $('save').textContent = submit;
     saveAction = action;
     if (readonly) form.querySelectorAll('input,textarea,select').forEach(el => {
@@ -216,11 +217,11 @@
   }
 
   function tracking(r) {
-    const deposited = !!r.deposited;
+    const deposited = !!r.deposited, manual = r.document && !r.qontoId;
     let html = summary(r);
-    if (r.document) html += field('number','Numéro de facture',r.number,'required maxlength="100"') +
-      field('issued','Date de facture',r.issued,`type="date" max="${today}" required`) +
-      field('amount','Montant TTC (€)',amount(r.total),'type="number" min="0.01" step="0.01" required') +
+    if (manual) html += field('number','Numéro de facture',r.number,(r.number?'required ':'')+'maxlength="100"') +
+      field('issued','Date de facture',r.issued,`type="date" max="${today}" ${r.issued?'required':''}`) +
+      field('amount','Montant TTC (€)',amount(r.total),'type="number" min="0.01" step="0.01"'+(r.total?' required':'')) +
       field('title','Objet ou stagiaire',r.title,'maxlength="250"');
     if (ready(r) || deposited) html += `
       <label class="wide ch-inline"><input type="checkbox" name="done" ${deposited?'checked':''}>Facture déposée sur Chorus Pro</label>
@@ -228,7 +229,7 @@
         <input type="date" name="deposited" max="${today}" value="${esc(r.deposited || today)}" required ${deposited?'':'disabled'}></label>
       ${field('reference','Référence Chorus Pro',r.reference,'maxlength="120"')}`;
     html += area('notes','Notes de suivi', r.notes);
-    if (r.document) {
+    if (manual) {
       html += title('Règlement de la facture importée') +
         `<label>Paiement<select name="status"><option value="unpaid">Non payée</option>
           <option value="partially_paid">Partiellement payée</option><option value="paid">Payée</option></select></label>
@@ -241,20 +242,25 @@
     }
     modal('Suivi de la facture',html,readonly ? null : data => {
       if (!data.done) data.deposited = '';
-      if (r.document && data.status !== 'partially_paid') data.paid = data.status === 'paid' ? data.amount : '0';
+      if (manual && data.status !== 'partially_paid') data.paid = data.status === 'paid' ? data.amount : '0';
       return modify(r,'tracking',data);
     });
     const f = form.elements;
     if (f.done) f.done.onchange = () => {
       $('deposit').hidden = f.deposited.disabled = !f.done.checked;
     };
-    if (r.document) {
-      f.amount.oninput = () => { f.paid.max = amount(Math.round(Number(f.amount.value) * 100) - 1); };
-      f.status.value = r.payment;
+    if (manual) {
+      f.amount.oninput = () => {
+        f.paid.max = amount(Math.round(Number(f.amount.value) * 100) - 1);
+        f.status.disabled = !Number(f.amount.value);
+        if (f.status.disabled) { f.status.value = 'unpaid'; f.status.onchange(); }
+      };
+      f.status.value = r.payment === 'control' ? 'unpaid' : r.payment;
       f.status.onchange = () => {
         $('collected').hidden = f.paid.disabled = f.status.value !== 'partially_paid';
         $('paid-on').hidden = f.paidOn.disabled = f.status.value === 'unpaid';
       };
+      f.amount.oninput();
       f.status.onchange();
     }
   }
@@ -269,13 +275,49 @@
     if (r.wedof) return modal('Joindre le PDF', summary(r) + file +
       '<p class="wide">Le paiement reste suivi dans WEDOF.</p>', send, 'Joindre le PDF');
     modal('Importer une facture PDF', (r.id ? summary(r) : '') + file +
-      field('number','Numéro de facture','','required maxlength="100"') +
-      field('issued','Date de facture',today,`type="date" max="${today}" required`) +
-      field('amount','Montant TTC (€)',r.id ? amount(r.total) : '', 'type="number" min="0.01" step="0.01" required') +
-      field('title','Objet ou stagiaire',r.trainee,'maxlength="250"') + title('Destinataire') + routing(r) +
-      area('notes','Notes de suivi',r.notes) +
-      '<p class="wide">Le PDF reste dans ce suivi. Aucune facture ne sera émise dans Qonto.</p>',
-      send, 'Importer la facture');
+      '<div class="ch-callout wide" role="status" id="ch-reading">Choisissez le PDF. Les informations de la facture seront remplies automatiquement.</div>' +
+      '<div id="ch-prediction" hidden></div>',send, 'Importer la facture');
+    const input = form.elements.pdf, save = $('save'), status = $('reading'), panel = $('prediction');
+    save.disabled = true;
+    let version = 0;
+    input.onchange = async () => {
+      const current = ++version, pdf = input.files[0];
+      panel.replaceChildren();
+      panel.hidden = true;
+      $('error').hidden = true;
+      save.disabled = true;
+      status.textContent = 'Sélectionnez une facture PDF de 10 Mo maximum.';
+      if (!pdf || pdf.size > 10 * 1024 * 1024) return;
+      const data = new FormData();
+      data.set('pdf', pdf);
+      status.textContent = 'Lecture de la facture en cours…';
+      try {
+        const preview = await request('/extract',data);
+        if (!input.isConnected || version !== current || !dialog.open) return;
+        const f = {...r, ...preview.fields};
+        const missing = [['number','numéro'],['issued','date'],['amount','montant TTC'],['recipient','destinataire']]
+          .filter(([key]) => !f[key]).map(([,label]) => label);
+        const info = missing.length ? 'Données non lues ('+missing.join(', ')+'). Vous pouvez importer le PDF tel quel et compléter le suivi plus tard.'
+          : 'Les champs sont préremplis. Vous pouvez importer la facture directement.';
+        status.textContent = 'Lecture automatique · ' + preview.method + '. ' + info +
+          (preview.linked ? ' Le paiement sera synchronisé avec Qonto si les références restent identiques.' : '');
+        panel.innerHTML = '<input type="hidden" name="proof" value="'+esc(preview.proof)+'">' +
+          field('number','Numéro de facture',f.number,'maxlength="100"') +
+          field('issued','Date de facture',f.issued,'type="date" max="'+today+'"') +
+          field('amount','Montant TTC (€)',f.amount,'type="number" min="0.01" step="0.01"') +
+          field('title','Objet ou stagiaire',f.title || f.trainee,'maxlength="250"') +
+          title('Destinataire') + routing(f) + area('notes','Notes de suivi',r.notes);
+        panel.hidden = false;
+        save.disabled = false;
+      } catch (error) {
+        if (!input.isConnected || version !== current || !dialog.open) return;
+        if (error.status && error.status < 500) status.textContent = error.message;
+        else {
+          status.textContent = 'Aperçu indisponible. Vous pouvez lancer la lecture directement à l’import.';
+          save.disabled = false;
+        }
+      }
+    };
   }
 
   function create(r={}) {
@@ -319,7 +361,7 @@
 
   form.addEventListener('submit',async event => {
     event.preventDefault();
-    if (busy || !saveAction || readonly) return;
+    if (busy || !saveAction || readonly || $('save').disabled) return;
     busy = true;
     const label = $('save').textContent;
     $('save').textContent = 'Enregistrement…';
