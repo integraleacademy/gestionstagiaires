@@ -303,3 +303,63 @@ def test_invoice_refused_and_mismatched_qonto_customer(env,monkeypatch):
     monkeypatch.setattr(chorus,'company_client',lambda *args:{'id':'c2','name':'Autre client'})
     assert post(c,'qonto',**order()).status_code==400
     assert env.bank.call_count==1
+
+
+def wedof_fixture(env):
+    trainee = env.data['sessions'][0]['trainees'][0]
+    trainee.update(cpf_amount=1500, cpf_validated=True, other_amount=0, personal_amount=0)
+    snapshot = dict(invoice_number='FL-TEST-02', billing_state='paid', synced_at='2026-10-12')
+    env.data['wedof_links'] = [dict(active=True, session_id='S1', trainee_id='T1',
+                                     external_id='EXT42', cpf_snapshot=snapshot)]
+    return snapshot
+
+
+def test_track_existing_paid_wedof_invoice_without_creating_a_billing_line(env):
+    snapshot = wedof_fixture(env)
+    before = deepcopy(env.data)
+    c = env.c
+    def switch():
+        return c.get(TRAINEE).json['cpf_wedof_invoice']['chorusLine']
+    line = switch()
+    assert not line['chorusId'] and not line['qontoInvoiceId']
+    linked = post(c, 'link', lineId=line['id'], enabled=True).json['id']
+    assert linked == switch()['chorusId']
+    r, = rows(c)
+    assert r['wedof'] and not r['canIssue'] and not r['qontoId']
+    assert r['recipient'] == host.CPF_QONTO_CLIENT_NAME
+    assert r['number'] == snapshot['invoice_number'] and r['paid'] == r['total'] == 150000
+    assert r['payment'] == 'paid' and not r['issued']
+    assert post(c, 'qonto', **order(id=linked)).status_code == 409
+    assert post(c, linked, section='tracking', revision=r['revision'], deposited='2026-09-11',
+                notes='Test', paid='0').status_code == 200
+    assert upload(c, id=linked).status_code == 200
+    assert c.get(BASE+'/'+linked+'/pdf').data.startswith(b'%PDF')
+    r, = rows(c)
+    assert r['pdfAttached'] and r['notes'] == 'Test' and r['payment'] == 'paid'
+    assert r['number'] == 'FL-TEST-02' and r['deposited'] == '2026-09-11'
+    assert post(c, 'link', lineId=line['id'], enabled=False).status_code == 200
+    assert not rows(c) and not switch()['chorusId']
+    assert post(c, 'link', lineId=line['id'], enabled=True).json['id'] == linked
+    assert rows(c)[0]['notes'] == 'Test'
+    assert before == env.data
+    env.bank.assert_not_called()
+
+
+def test_wedof_reference_change_never_inherits_a_deposit(env):
+    snapshot = wedof_fixture(env)
+    c = env.c
+    snapshot['billing_state'] = 'billed'
+    def switch():
+        return c.get(TRAINEE).json['cpf_wedof_invoice'].get('chorusLine')
+    key = switch()['id']
+    assert post(c, 'link', lineId=key, enabled=True).status_code == 200
+    r, = rows(c)
+    assert r['payment'] == 'control'
+    snapshot['billing_state'] = 'paid'
+    assert rows(c)[0]['payment'] == 'paid'
+    snapshot['invoice_number'] = 'FL-TEST-03'
+    assert switch()['id'] != key and not switch()['chorusId']
+    assert post(c, 'link', lineId=key, enabled=True).status_code == 404
+    assert rows(c)[0]['number'] == 'FL-TEST-02'
+    del snapshot['invoice_number']
+    assert not switch()
