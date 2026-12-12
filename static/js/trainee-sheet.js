@@ -2087,6 +2087,17 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     ].filter(([, cents]) => cents > 0);
   }
   function cashCoversEntirePersonalFunding(c){const personalFunding=Number(c?.personalFundingPlanned||0),cashPlanned=Number(c?.cashPlanned||0);return Boolean(c?.cashPaymentEnabled)&&personalFunding>0&&cashPlanned+0.01>=personalFunding;}
+  function chorusToggle(l){
+    return `
+        <div style="grid-column:1/-1;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-weight:800">
+            <input type="checkbox" data-chorus-line="${esc(l.id)}" style="width:17px;height:17px;margin:0"
+              ${l.chorusId?'checked':''} ${readOnly?'disabled':''}> CHORUS
+          </label>
+          ${l.chorusId ? `<a href="/admin/sessions/facturation?view=chorus&amp;invoice=${encodeURIComponent(l.chorusId)}">Voir le suivi CHORUS →</a>`
+            : '<span class="muted">Suivre cette facture dans l’onglet CHORUS</span>'}
+        </div>`;
+  }
   function renderSummary(c){
     updateAccordionSummaries(currentLines,c);
     const personalFundingFact=statusFromRatio(c.personalFundingInvoiced,c.personalFundingPlanned,{none:'Non facturé',zero:'Non facturé',partial:'Partiellement facturé',done:'Facturé',over:'Surfacturé'});
@@ -2118,7 +2129,9 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     const hasCpfInvoice=Boolean(cpfInvoiceId||cpfWedofInvoiceNumber||['billed','paid'].includes(cpfWedofBillingState));
     const cpfInvoiceAmountHtml=cpfInvoiceId?`${fmtMoney(cpfInvoicePaid)} encaissé sur ${fmtMoney(cpfInvoiceTotal)}${cpfPaymentStatus==='paid'&&cpfInvoicePaidAt?` · Payée le ${formatIsoDateFr(cpfInvoicePaidAt.slice(0,10))}`:''}`:`Montant facturé : ${fmtMoney(cpfInvoiceTotal)}${cpfWedofBillingState==='paid'?' · Paiement confirmé par WEDOF':' · Paiement géré hors plateforme'}`;
     const cpfInvoiceLink=cpfInvoiceId?`<a class="finance-summary-card__cpf-invoice-link" href="/admin/qonto/invoices/${encodeURIComponent(cpfInvoiceId)}/pdf" target="_blank" rel="noopener"><span aria-hidden="true">👁</span> Visualiser la facture</a>`:(cpfWedofUrl?`<a class="finance-summary-card__cpf-invoice-link" href="${esc(cpfWedofUrl)}" target="_blank" rel="noopener"><span aria-hidden="true">↗</span> Ouvrir dans WEDOF</a>`:'');
-    const cpfInvoiceHtml=hasCpfInvoice?`<div class="finance-summary-card__cpf-invoice"><div class="finance-summary-card__cpf-invoice-head"><strong>Facture CPF</strong>${badge(cpfInvoiceState[0],cpfInvoiceState[1])}</div><div class="finance-summary-card__cpf-invoice-number">${esc(cpfInvoiceNumber||'Référence non communiquée')}</div><div class="finance-summary-card__cpf-invoice-amount">${cpfInvoiceAmountHtml}</div>${cpfInvoiceLink}</div>`:'';
+    const cpfSource=cpfLine || currentCpfWedofInvoice?.chorusLine;
+    const cpfChorus=typeof cpfSource?.chorusId === 'string' ? chorusToggle(cpfSource) : '';
+    const cpfInvoiceHtml=hasCpfInvoice?`<div class="finance-summary-card__cpf-invoice"><div class="finance-summary-card__cpf-invoice-head"><strong>Facture CPF</strong>${badge(cpfInvoiceState[0],cpfInvoiceState[1])}</div><div class="finance-summary-card__cpf-invoice-number">${esc(cpfInvoiceNumber||'Référence non communiquée')}</div><div class="finance-summary-card__cpf-invoice-amount">${cpfInvoiceAmountHtml}</div>${cpfInvoiceLink}${cpfChorus}</div>`:'';
     const methods = paymentMethodTotals(c,currentLines,currentFinancialSummary);
     const receiptsHtml = methods.map(([method,cents]) =>
       `<div><dt>${esc(method)}</dt><dd>${fmtMoney(cents/100)}</dd></div>`
@@ -3040,15 +3053,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const external = lineHasExternalInvoice(l);
       const rowTone = invoiceBadge(l)==='green'?'finance-line--paid':(invoiceBadge(l)==='orange'?'finance-line--unpaid':(invoiceBadge(l)==='red'?'finance-line--danger':'finance-line--info'));
       const id = esc(l.id);
-      const chorus = typeof l.chorusId === 'string' ? `
-        <div style="grid-column:1/-1;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-          <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-weight:800">
-            <input type="checkbox" data-chorus-line="${id}" style="width:17px;height:17px;margin:0"
-              ${l.chorusId?'checked':''} ${readOnly?'disabled':''}> CHORUS
-          </label>
-          ${l.chorusId ? `<a href="/admin/sessions/facturation?view=chorus&amp;invoice=${encodeURIComponent(l.chorusId)}">Voir le suivi CHORUS →</a>`
-            : '<span class="muted">Suivre cette facture dans l’onglet CHORUS</span>'}
-        </div>` : '';
+      const chorus = typeof l.chorusId === 'string' ? chorusToggle(l) : '';
       const view = has ? `<a class="qonto-action-btn qonto-action-btn--secondary" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener" data-action-control><span aria-hidden="true">👁</span> Voir</a>` : '';
       const create = !cpfTrackingOnly && !lineHasGeneratedInvoice(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-create="${id}" data-action-control><span aria-hidden="true">🧾</span> ${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer facture'}</button>` : '';
       const sync = has && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-sync-line="${id}" data-action-control><span aria-hidden="true">↻</span> Synchroniser</button>` : '';
@@ -3615,10 +3620,10 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     const row = btn.closest('.qonto-invoice-row');
     row?.querySelectorAll('[data-action-control]').forEach(control=>{ if('disabled' in control) control.disabled=busy; else control.setAttribute('aria-disabled', busy?'true':'false'); });
   }
-  box.addEventListener('change', async event => {
+  document.getElementById('conventionFinancementSection')?.addEventListener('change', async event => {
     const input = event.target.closest('[data-chorus-line]');
     if (!input || readOnly) return;
-    const line = currentLines.find(item => item.id === input.dataset.chorusLine);
+    const line = [...currentLines, currentCpfWedofInvoice?.chorusLine].find(item => item?.id === input.dataset.chorusLine);
     if (!line) return;
     const enabled = input.checked;
     input.disabled = true;

@@ -48243,12 +48243,12 @@ def api_billing_trainee_session(trainee_id: str, session_id: str):
         trainee or {'id': trainee_id}, fresh_lines, include_cancelled=True,
     )
     cpf_link = _cpf_active_link(data, session_id=str(session_id), trainee_id=str(trainee_id))
-    billing_chorus.annotate(sys.modules[__name__], fresh_lines)
+    cpf_view = billing_chorus.trainee_view(sys.modules[__name__], session_obj, trainee, cpf_link, fresh_lines)
     return jsonify({
         'ok': True,
         'lines': fresh_lines,
         'financial_summary': summary,
-        'cpf_wedof_invoice': _cpf_wedof_invoice_view(cpf_link),
+        'cpf_wedof_invoice': cpf_view,
         'cpf_invoice_discovery': (
             trainee.get('cpf_qonto_invoice_discovery')
             if isinstance((trainee or {}).get('cpf_qonto_invoice_discovery'), dict)

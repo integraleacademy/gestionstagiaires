@@ -124,6 +124,60 @@ def qid(line):
     return str(line.get('qontoInvoiceId') or line.get('qontoDraftId') or '')
 
 
+def wedof_key(host, link):
+    """Identify an existing invoice, never just a CPF registration."""
+    invoice, number = host._cpf_wedof_invoice_reference(link)
+    if not (number or invoice) or link.get('active') is not True:
+        return ''
+    fields = [str(link.get(k) or '') for k in ('session_id', 'trainee_id', 'external_id')]
+    return 'wedof-' + sha256(json.dumps([*fields, number or invoice]).encode()).hexdigest()[:40]
+
+
+def wedof_line(host, session_obj, trainee, link, key):
+    line = host._cpf_virtual_invoice_line(session_obj, trainee, link=link)
+    line['id'] = key
+    # updated_at and synced_at are not issue dates. A deposit may predate either.
+    line['invoiceGeneratedAt'] = ''
+    if (str(host._cpf_wedof_invoice_view(link).get('billing_state')).lower() == 'paid'
+            and line['invoiceStatus'] not in ('draft', 'cancelled', 'canceled')):
+        line.update(invoiceStatus='paid', paymentStatus='paid',
+                    qonto_amount_paid_cents=line['qonto_total_amount_cents'])
+    return line
+
+
+def wedof_lines(host, data, wanted):
+    if not wanted:
+        return []
+    sessions = {str(s.get('id')): s for s in data.get('sessions', []) if isinstance(s, dict)}
+    lines = []
+    for link in data.get('wedof_links', []):
+        if not isinstance(link, dict) or not link.get('active'):
+            continue
+        key = wedof_key(host, link)
+        if key not in wanted:
+            continue
+        session_obj = sessions.get(str(link.get('session_id')))
+        trainee = next((t for t in host._session_trainees_list(session_obj or {})
+                        if str(t.get('id')) == str(link.get('trainee_id'))), None)
+        if session_obj and trainee:
+            lines.append(wedof_line(host, session_obj, trainee, link, key))
+    return lines
+
+
+def trainee_view(host, session_obj, trainee, link, lines):
+    """Show the same switch on the CPF card even without a saved billing line."""
+    view = host._cpf_wedof_invoice_view(link)
+    key = wedof_key(host, link) if link and session_obj and trainee else ''
+    if not key or any(qid(line) and host.is_cpf_billing_context(line) for line in lines):
+        annotate(host, lines)
+        return view
+    virtual = wedof_line(host, session_obj, trainee, link, key)
+    annotate(host, [*lines, virtual])
+    if 'chorusId' in virtual:
+        view['chorusLine'] = dict(id=key, qontoInvoiceId=qid(virtual), chorusId=virtual['chorusId'])
+    return view
+
+
 def snapshot(host, line):
     """Take only the fields needed here. Do not copy mandates or bank details."""
     state = line.get('invoiceStatus')
@@ -132,11 +186,14 @@ def snapshot(host, line):
     recipient = line.get('companyName') or line.get('clientName') or ''
     if normalized(recipient) == normalized(trainee):
         recipient = ''
+    siret = line.get('siret') or ''
+    if not siret and line.get('financingType') == 'CPF' and recipient == host.CPF_QONTO_CLIENT_NAME:
+        siret = host.CPF_QONTO_CLIENT_TAX_ID
     return dict(
-        trainee=trainee,
+        trainee=trainee, wedof=bool(line.get('cpfWedofReferenceOnly')),
         traineeId=line['traineeId'], sessionId=line['sessionId'], training=line.get('formationName', ''),
         title=host.qonto_invoice_item_label(line), financing=line.get('financingType', ''),
-        recipient=recipient, siret=line.get('siret') or '',
+        recipient=recipient, siret=siret,
         street=line.get('clientAddress') if line.get('companyName') else '',
         postcode=line.get('clientZipCode') if line.get('companyName') else '',
         city=line.get('clientCity') if line.get('companyName') else '',
@@ -203,14 +260,18 @@ def annotate(host, lines):
         host.app.logger.exception('CHORUS indisponible sur la fiche stagiaire')
         return
     for line in lines:
-        if qid(line) or not host.is_cpf_billing_context(line):
+        if qid(line) or line.get('cpfWedofReferenceOnly') or not host.is_cpf_billing_context(line):
             line['chorusId'] = keys.get(qid(line)) or keys.get(line['id'], '')
 
 
 def listing(host, db):
     rows = db.execute('SELECT * FROM tracking WHERE enabled=1 ORDER BY created DESC').fetchall()
     linked = any(r['line_id'] for r in rows)
-    lines = host._billing_lines(host.load_data()) if linked else []
+    data = host.load_data() if linked else {}
+    wanted = {r['line_id'] for r in rows if (r['line_id'] or '').startswith('wedof-')}
+    lines = wedof_lines(host, data, wanted)
+    if any(r['line_id'] and (r['line_id'] not in wanted or r['qid']) for r in rows):
+        lines.extend(host._billing_lines(data))
     by_id = {line['id']: line for line in lines}
     by_invoice = {qid(line): line for line in lines if qid(line)}
     ids = {row['qid'] for row in rows if row['qid']}
@@ -223,6 +284,10 @@ def listing(host, db):
         linked = row['line_id'] and not details.get('document') and not pending
         if linked and line:
             live = snapshot(host, line)
+            # A manual Qonto refresh is more precise than an undated WEDOF snapshot.
+            if live['wedof'] and details.get('synced') and row['qid']:
+                for name in ('payment', 'paid', 'paidOn', 'state', 'synced', 'issued', 'total'):
+                    live[name] = details[name]
             if not live['recipient']:
                 live['recipient'] = details.get('recipient', '')
             if not live['siret']:
@@ -260,8 +325,21 @@ def import_pdf(host, db):
     if len(content) > MAX_PDF:
         raise Invalid('Le PDF dépasse 10 Mo.', 413)
     plain_pdf(content)
-    number = field(form, 'number', 100, True)
     digest = sha256(content).hexdigest()
+    if form.get('id'):
+        row = current(db, field(form, 'id', 36))
+        existing = json.loads(row['details'])
+        if existing.get('wedof'):
+            # Attaching a copy is independent of payment and deposit tracking.
+            lines = wedof_lines(host, host.load_data(), {row['line_id']})
+            if (not lines or row['qid'] or qid(lines[0]) or not existing.get('number')
+                    or existing.get('pdfAttached') or existing.get('state') == 'draft'):
+                raise Invalid('Cette facture a changé. Actualisez le suivi.', 409)
+            db.execute('INSERT INTO documents(id,digest,number,original) VALUES(?,?,?,?)',
+                       (row['id'], digest, existing['number'], content))
+            save(db, row, dict(existing, pdfAttached=True))
+            return row['id']
+    number = field(form, 'number', 100, True)
     details = dict(**destination(form), number=number, issued=day(form, 'issued', required=True),
                    title=field(form, 'title', 250), total=cents(form), state='imported',
                    document=True, paid=0, payment='unpaid', notes=field(form, 'notes', 3000))
@@ -304,7 +382,8 @@ def edit(db, row, data):
             details.update(number=number, issued=day(data, 'issued', required=True),
                            total=cents(data), title=field(data, 'title', 250))
         issued = details.get('issued')
-        if deposit and (not (row['qid'] or details.get('document')) or details.get('state') in ('draft','canceled','cancelled')):
+        if deposit and (not (row['qid'] or details.get('document') or details.get('wedof'))
+                        or details.get('state') in ('draft','canceled','cancelled')):
             raise Invalid('La facture doit être définitive avant le dépôt.')
         if deposit and issued and deposit < issued:
             raise Invalid('Le dépôt ne peut pas précéder la date de facture.')
@@ -332,8 +411,14 @@ def provider_details(host, invoice, details):
                    payment=paid['qonto_payment_status'], state=state,
                    paidOn=(paid['qonto_paid_at'] or '')[:10], synced=now(), warning='')
     client = invoice.get('client') or {}
-    if isinstance(client, dict) and client.get('kind') != 'individual' and not details.get('recipient'):
-        details['recipient'] = client.get('name') or ''
+    if isinstance(client, dict) and client.get('kind') != 'individual':
+        if not details.get('recipient'):
+            details['recipient'] = client.get('name') or ''
+        # A nine-digit SIREN cannot identify the receiving establishment.
+        siret = re.sub(r'[\s.\-]', '', str(client.get('tax_identification_number') or ''))
+        if (not details.get('siret') and re.fullmatch(r'[0-9]{14}', siret)
+                and normalized(details['recipient']) == normalized(client.get('name') or '')):
+            details['siret'] = siret
     if not details.get('commitment'):
         details['commitment'] = invoice.get('purchase_order') or ''
     return details
@@ -580,8 +665,12 @@ def register(host):
     @protected
     def chorus_link(db):
         data = body()
-        line = host._find_billing_line(host.load_data(), field(data, 'lineId', 80, True))
-        if not line or (not qid(line) and host.is_cpf_billing_context(line)):
+        key = field(data, 'lineId', 80, True)
+        if key.startswith('wedof-'):
+            line = next(iter(wedof_lines(host, host.load_data(), {key})), None)
+        else:
+            line = host._find_billing_line(host.load_data(), key)
+        if not line or (not qid(line) and not line.get('cpfWedofReferenceOnly') and host.is_cpf_billing_context(line)):
             raise Invalid('Ligne de facturation introuvable.', 404)
         if type(data.get('enabled')) is not bool or data.get('qontoId', '') != qid(line):
             raise Invalid('La facture de cette ligne a changé. Actualisez la fiche.', 409)

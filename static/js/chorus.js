@@ -22,7 +22,7 @@
   let rows = [], today, due, stat = '', saveAction, busy = false, sequence = 0;
   let focus = new URL(location.href).searchParams.get('invoice');
   const cancelled = r => ['cancelled','canceled','void','voided'].includes(r.state);
-  const ready = r => !!(r.document || r.qontoId) && !['pending','draft'].includes(r.state) && !cancelled(r);
+  const ready = r => !!(r.document || r.qontoId || r.wedof) && !['pending','draft'].includes(r.state) && !cancelled(r);
   const outstanding = r => Math.max(0, r.total - (r.paid || 0));
   const settled = r => ready(r) && r.payment === 'paid';
   const groups = {
@@ -90,7 +90,7 @@
     const balance = r.payment === 'partially_paid' ? sub('Solde ' + money(outstanding(r))) : '';
     return tag(...(labels[r.payment] || labels.control)) + balance +
       sub(settled(r) && r.paidOn ? 'Le ' + date(r.paidOn) : '') +
-      sub(r.qontoId ? (r.synced ? 'Vérifié le ' + date(r.synced) : 'Statut Qonto') : 'Saisie manuelle');
+      sub(r.wedof && !r.synced ? 'Statut WEDOF' : r.qontoId ? (r.synced ? 'Vérifié le ' + date(r.synced) : 'Statut Qonto') : 'Saisie manuelle');
   }
 
   function entry(r) {
@@ -98,7 +98,7 @@
       `<button class="ch-btn ${css}" type="button" data-action="${action}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${text}</button>`;
     const trainee = r.trainee && r.sessionId && r.traineeId
       ? `<a class="ch-sub" href="/admin/sessions/${encodeURIComponent(r.sessionId)}/stagiaires/${encodeURIComponent(r.traineeId)}#conventionFinancementSection">${esc(r.trainee)} · ${esc(r.training)}</a>` : '';
-    const description = r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
+    const description = r.wedof ? 'CPF · WEDOF' : r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
     const name = r.number || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
       : r.state === 'external_generated' ? 'PDF à importer' : r.qontoId ? 'Facture Qonto' : 'À créer');
     const status = r.deposited ? tag('Déposée','blue') + sub(date(r.deposited)) : ready(r) ? tag('À déposer','amber') : '—';
@@ -106,7 +106,8 @@
     if (!readonly && r.canIssue) actions.push(act('create','Créer dans Qonto','primary'));
     if (!readonly && !r.document && r.state === 'external_generated') actions.push(act('import','Importer le PDF','primary'));
     if (!readonly && r.state === 'pending') actions.push(act('recover','Vérifier le numéro','primary'));
-    if (ready(r)) actions.push(act('pdf',icon('pdf') + 'PDF','','Télécharger le PDF classique'));
+    if (r.wedof && ready(r) && !r.qontoId && !r.pdfAttached && !readonly) actions.push(act('import','Joindre le PDF'));
+    if (ready(r) && (r.document || r.qontoId || r.pdfAttached)) actions.push(act('pdf',icon('pdf') + 'PDF','','Télécharger le PDF classique'));
     if (r.state !== 'pending') actions.push(act('track',readonly ? 'Détails' : 'Suivi','primary'));
     if (r.qontoId && !readonly) actions.push(act('sync',icon('sync'),'','Actualiser le paiement Qonto'));
     const help = !ready(r) && !cancelled(r) && !r.canIssue && r.trainee && !['external_generated','pending'].includes(r.state)
@@ -130,7 +131,7 @@
     $('clear').hidden = !(focus || q || stat || pay || origin);
     const matches = rows.filter(r => (!focus || focus === r.id) && groups[stat || 'all'](r)
       && (!pay || (cancelled(r) ? pay === 'cancelled' : pay === r.payment))
-      && (!origin || ({qonto:r.qontoId, trainee:r.lineId, pdf:r.document})[origin])
+      && (!origin || ({qonto:r.qontoId, trainee:r.lineId, pdf:r.document || r.pdfAttached})[origin])
       && (!q || norm([r.number,r.trainee,r.recipient,r.siret,r.training,r.title,r.service,r.commitment,r.reference,r.notes].join(' ')).includes(q)));
     if (!matches.length) {
       $('rows').innerHTML = rows.length || focus
@@ -233,6 +234,8 @@
           <option value="partially_paid">Partiellement payée</option><option value="paid">Payée</option></select></label>
         <label id="ch-collected">Total encaissé (€)<input name="paid" type="number" step="0.01" min="0.01" max="${amount(r.total-1)}" required value="${r.payment==='partially_paid'?amount(r.paid):''}"></label>
         <label id="ch-paid-on">Date de règlement<input type="date" name="paidOn" max="${today}" value="${esc(r.paidOn)}"></label>`;
+    } else if (r.wedof && !r.synced) {
+      html += title('Paiement WEDOF') + `<div>${payment(r)}</div>`;
     } else if (r.qontoId) {
       html += title('Paiement Qonto') + `<div>${payment(r)}</div><div>Encaissé <b>${money(r.paid)}</b>${sub('Solde ' + money(outstanding(r)))}</div>`;
     }
@@ -257,19 +260,22 @@
   }
 
   function upload(r={}) {
-    modal('Importer une facture PDF', (r.id ? summary(r) : '') +
-      '<label class="wide">Facture PDF · 10 Mo maximum<input type="file" name="pdf" accept="application/pdf,.pdf" required></label>' +
+    const file = '<label class="wide">Facture PDF · 10 Mo maximum<input type="file" name="pdf" accept="application/pdf,.pdf" required></label>';
+    const send = (_, files) => {
+      if (files.get('pdf').size > 10 * 1024 * 1024) throw Error('Le PDF dépasse 10 Mo.');
+      if (r.id) files.set('id',r.id);
+      return request('/import',files);
+    };
+    if (r.wedof) return modal('Joindre le PDF', summary(r) + file +
+      '<p class="wide">Le paiement reste suivi dans WEDOF.</p>', send, 'Joindre le PDF');
+    modal('Importer une facture PDF', (r.id ? summary(r) : '') + file +
       field('number','Numéro de facture','','required maxlength="100"') +
       field('issued','Date de facture',today,`type="date" max="${today}" required`) +
       field('amount','Montant TTC (€)',r.id ? amount(r.total) : '', 'type="number" min="0.01" step="0.01" required') +
       field('title','Objet ou stagiaire',r.trainee,'maxlength="250"') + title('Destinataire') + routing(r) +
       area('notes','Notes de suivi',r.notes) +
       '<p class="wide">Le PDF reste dans ce suivi. Aucune facture ne sera émise dans Qonto.</p>',
-      (_, files) => {
-        if (files.get('pdf').size > 10 * 1024 * 1024) throw Error('Le PDF dépasse 10 Mo.');
-        if (r.id) files.set('id',r.id);
-        return request('/import',files);
-      }, 'Importer la facture');
+      send, 'Importer la facture');
   }
 
   function create(r={}) {
