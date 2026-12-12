@@ -72,6 +72,7 @@
 .ch-close{padding:3px 10px;font-size:22px;border:none;box-shadow:none}
 .chorus dialog footer{bottom:0;justify-content:flex-end;border-top:1px solid var(--edge)}
 #ch-fields{padding:18px 22px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+#ch-prediction:not([hidden]){display:contents}
 #ch-fields .wide{grid-column:1/-1}
 #ch-fields label{font-size:13px;font-weight:650;min-width:0;margin:0;text-align:left}
 #ch-fields label:not(.ch-inline){display:grid;gap:6px;align-content:start}

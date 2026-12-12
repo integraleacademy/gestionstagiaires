@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261212') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261212-import') }}">
 {% endblock %}
 {% block content %}
 <div class="chorus" id="chorus" data-readonly="{{ '1' if is_read_only else '0' }}">
@@ -62,5 +62,5 @@
     </form>
   </dialog>
 </div>
-<script src="{{ url_for('static', filename='js/chorus.js', v='20261212-chorus-cpf') }}" defer></script>
+<script src="{{ url_for('static', filename='js/chorus.js', v='20261212-import') }}" defer></script>
 {% endblock %}

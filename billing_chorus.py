@@ -16,6 +16,9 @@ from zoneinfo import ZoneInfo
 
 from flask import abort, jsonify, request, send_file, session
 from werkzeug.utils import secure_filename
+from itsdangerous import URLSafeTimedSerializer, BadSignature
+
+import chorus_pdf
 
 import billing_debit_scheduling
 import billing_invoice_parts
@@ -316,16 +319,70 @@ def listing(host, db):
     return result
 
 
-def import_pdf(host, db):
-    form = request.form
+def uploaded_pdf():
+    if request.content_length and request.content_length > MAX_PDF + 65536:
+        raise Invalid('Le PDF dépasse 10 Mo.', 413)
     file = request.files.get('pdf')
     if not file or not (file.filename or '').lower().endswith('.pdf'):
         raise Invalid('Sélectionnez une facture au format PDF.')
     content = file.read(MAX_PDF + 1)
     if len(content) > MAX_PDF:
         raise Invalid('Le PDF dépasse 10 Mo.', 413)
+    if not content.startswith(b'%PDF-'):
+        raise Invalid('Sélectionnez un fichier PDF valide.')
+    name = chorus_pdf.clean(file.filename.replace(chr(92), '/').rsplit('/', 1)[-1])[:180]
+    return content, name, sha256(content).hexdigest()
+
+
+def preview_signer(host):
+    return URLSafeTimedSerializer(host.app.secret_key, salt='chorus-preview-v1')
+
+
+def extract(host, content, filename, digest):
+    import pymupdf
+    try:
+        with pymupdf.open(stream=content, filetype='pdf') as doc:
+            if doc.is_encrypted or not 1 <= doc.page_count <= 200:
+                raise Invalid('Le PDF doit être lisible sans mot de passe et contenir de 1 à 200 pages.')
+    except (RuntimeError, ValueError):
+        raise Invalid('Ce PDF est endommagé ou illisible.') from None
+    try:
+        fields, method, printed = chorus_pdf.recognize(content, filename)
+    except Exception:
+        host.app.logger.warning('Lecture locale de la facture CHORUS indisponible')
+        fields, method, printed = {}, 'PDF', False
+    bank = {}
+    try:
+        suggestion, invoice = chorus_pdf.qonto_match(host, fields, filename)
+        if invoice:
+            # A filename can suggest fields. Only corroborating printed values
+            # may establish a live payment link.
+            match = (printed and fields.get('amount') == suggestion['amount']
+                     and fields.get('issued') == suggestion['issued'])
+            fields = {**suggestion, **fields, 'number':suggestion['number']}
+            method += ' + Qonto'
+            if match:
+                provider = provider_details(host, invoice, {'total':cents(fields), 'issued':fields['issued']})
+                bank = {k:provider[k] for k in ('number','issued','total','state','payment','paid','paidOn','synced')}
+                bank['qid'] = invoice['id']
+    except Exception:
+        host.app.logger.warning('Rapprochement Qonto indisponible pour le PDF CHORUS')
+    if fields.get('issued', '') > datetime.now(PARIS).date().isoformat():
+        fields.pop('issued', None)
+        bank = {}
+    proof = preview_signer(host).dumps([digest, bank])
+    return dict(fields=fields, method=method, proof=proof, linked=bool(bank))
+
+
+def document_key(number, key):
+    # A missing reference must not collide with another unrecognised invoice.
+    return number or '#document-' + key
+
+
+def import_pdf(host, db):
+    content, filename, digest = uploaded_pdf()
     plain_pdf(content)
-    digest = sha256(content).hexdigest()
+    form = request.form
     if form.get('id'):
         row = current(db, field(form, 'id', 36))
         existing = json.loads(row['details'])
@@ -339,11 +396,28 @@ def import_pdf(host, db):
                        (row['id'], digest, existing['number'], content))
             save(db, row, dict(existing, pdfAttached=True))
             return row['id']
-    number = field(form, 'number', 100, True)
-    details = dict(**destination(form), number=number, issued=day(form, 'issued', required=True),
-                   title=field(form, 'title', 250), total=cents(form), state='imported',
-                   document=True, paid=0, payment='unpaid', notes=field(form, 'notes', 3000))
+    bank = {}
+    if form.get('proof'):
+        try:
+            expected, bank = preview_signer(host).loads(form['proof'], max_age=3600)
+        except BadSignature:
+            raise Invalid('Sélectionnez à nouveau la facture pour actualiser la lecture.', 409) from None
+        if expected != digest:
+            raise Invalid('Le document a changé. Sélectionnez à nouveau le PDF.', 409)
+    elif not any(form.get(k) for k in ('number', 'issued', 'amount')):
+        preview = extract(host, content, filename, digest)
+        form = {**preview['fields'], **{k:v for k,v in form.items() if v}}
+        _, bank = preview_signer(host).loads(preview['proof'])
+    number = field(form, 'number', 100)
+    total = cents(form) if field(form, 'amount', 16) else None
+    details = dict(**destination(form), number=number, issued=day(form, 'issued'),
+                   title=field(form, 'title', 250), total=total, state='imported', sourceFile=filename,
+                   document=True, paid=0, payment='unpaid' if total else 'control', notes=field(form, 'notes', 3000))
     key = field(form, 'id', 36) or uuid4().hex
+    invoice = None
+    if bank and all(details[k] == bank[k] for k in ('number','issued','total')):
+        invoice = bank.pop('qid')
+        details.update(bank)
     if form.get('id'):
         row = current(db, key)
         line = host._find_billing_line(host.load_data(), row['line_id'])
@@ -352,14 +426,15 @@ def import_pdf(host, db):
             raise Invalid('Seule une facture marquée « Générée ailleurs » peut recevoir ce PDF.', 409)
         details = {**json.loads(row['details']), **details}
         details.pop('routing', None)
-        save(db, row, details)
+        save(db, row, details, qid=invoice)
     else:
-        db.execute('INSERT INTO tracking(id,details,created) VALUES(?,?,?)', (key, json.dumps(details), now()))
-    if db.execute('''SELECT id FROM tracking WHERE id<>? AND enabled=1
-                     AND json_extract(details,'$.number')=? COLLATE NOCASE''', (key, number)).fetchone():
+        db.execute('INSERT INTO tracking(id,details,created,qid) VALUES(?,?,?,?)',
+                   (key, json.dumps(details), now(), invoice))
+    if number and db.execute("""SELECT id FROM tracking WHERE id<>? AND enabled=1
+                     AND json_extract(details,'$.number')=? COLLATE NOCASE""", (key, number)).fetchone():
         raise Invalid('Ce numéro de facture existe déjà dans CHORUS.', 409)
     db.execute('INSERT INTO documents(id,digest,number,original) VALUES(?,?,?,?)',
-               (key, digest, number, content))
+               (key, digest, document_key(number, key), content))
     return key
 
 
@@ -373,14 +448,16 @@ def edit(db, row, data):
         details['routing'] = destination(data)
     elif data.get('section') == 'tracking':
         deposit = day(data, 'deposited')
-        if details.get('document') and 'number' in data:
-            number = field(data, 'number', 100, True)
-            if db.execute('''SELECT id FROM tracking WHERE id<>? AND enabled=1
+        manual = details.get('document') and not row['qid']
+        if manual and 'number' in data:
+            number = field(data, 'number', 100, bool(details.get('number')))
+            if number and db.execute('''SELECT id FROM tracking WHERE id<>? AND enabled=1
                              AND json_extract(details,'$.number')=? COLLATE NOCASE''', (row['id'],number)).fetchone():
                 raise Invalid('Ce numéro est déjà suivi dans CHORUS.', 409)
-            db.execute('UPDATE documents SET number=? WHERE id=?', (number, row['id']))
-            details.update(number=number, issued=day(data, 'issued', required=True),
-                           total=cents(data), title=field(data, 'title', 250))
+            db.execute('UPDATE documents SET number=? WHERE id=?', (document_key(number, row['id']), row['id']))
+            total = cents(data) if details.get('total') or field(data,'amount',16) else None
+            details.update(number=number, issued=day(data, 'issued', required=bool(details.get('issued'))),
+                           total=total, title=field(data, 'title', 250))
         issued = details.get('issued')
         if deposit and (not (row['qid'] or details.get('document') or details.get('wedof'))
                         or details.get('state') in ('draft','canceled','cancelled')):
@@ -389,12 +466,12 @@ def edit(db, row, data):
             raise Invalid('Le dépôt ne peut pas précéder la date de facture.')
         details.update(deposited=deposit, reference=field(data, 'reference', 120),
                        notes=field(data, 'notes', 3000))
-        if details.get('document'):
+        if manual:
             paid = cents(data, 'paid', True)
-            if paid > details['total']:
+            if paid > (details['total'] or 0):
                 raise Invalid('Le règlement dépasse le montant de la facture.')
             details.update(paid=paid, paidOn=day(data, 'paidOn') if paid else '',
-                           payment='paid' if paid == details['total'] else 'partially_paid' if paid else 'unpaid')
+                           payment='control' if not details['total'] else 'paid' if paid == details['total'] else 'partially_paid' if paid else 'unpaid')
     else:
         raise Invalid('Modification inconnue.')
     save(db, row, details)
@@ -602,7 +679,7 @@ def sync(host, db, row, payload):
 
 def download(host, db, row):
     details = json.loads(row['details'])
-    if row['qid'] and details.get('state') != 'draft':
+    if row['qid'] and details.get('state') != 'draft' and not details.get('document'):
         content, _ = host.fetch_qonto_client_invoice_pdf(row['qid'])
     else:
         doc = db.execute('SELECT original FROM documents WHERE id=?', (row['id'],)).fetchone()
@@ -678,11 +755,16 @@ def register(host):
         key = register_line(host, db, line, data['enabled'])
         return jsonify(ok=True, id=key if data['enabled'] else '')
 
+    @app.post(BASE + '/extract')
+    @protected
+    def chorus_extract(db):
+        result = jsonify(ok=True, **extract(host, *uploaded_pdf()))
+        result.headers['Cache-Control'] = 'private, no-store'
+        return result
+
     @app.post(BASE + '/import')
     @protected
     def chorus_import(db):
-        if request.content_length and request.content_length > MAX_PDF + 65536:
-            raise Invalid('Le PDF dépasse 10 Mo.', 413)
         return jsonify(ok=True, id=import_pdf(host, db))
 
     @app.post(BASE + '/qonto')
