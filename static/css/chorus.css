@@ -114,3 +114,14 @@
   .chorus dialog header,.chorus dialog footer{padding:12px 15px}
   .chorus dialog footer .ch-btn{white-space:normal}
 }
+
+.ch-student{display:flex;align-items:baseline;gap:3px 10px;flex-wrap:wrap;margin-top:7px;line-height:1.45}
+.ch-student .ch-link{font-size:12px;font-weight:650}
+.ch-student a,.ch-student strong{overflow-wrap:anywhere;min-width:0}
+.ch-student-field{min-width:0}
+.ch-student-meta{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px 12px;color:var(--soft);font-size:12px;margin-top:7px;overflow-wrap:anywhere}
+.ch-student-meta .ch-link{color:#a5363a}
+#ch-students{border:1px solid var(--edge);max-height:210px;overflow:auto;border-radius:10px;margin-top:10px;overscroll-behavior:contain}
+#ch-students button{background:#fff;text-align:left;color:var(--ink);border:0;border-bottom:1px solid var(--edge);border-radius:0;padding:10px 12px;display:block;width:100%;font-size:13px;overflow-wrap:anywhere}
+#ch-students button:last-child{border-bottom:0}
+#ch-students button:hover,#ch-students button:focus-visible{background:#eef4ff;outline-offset:-3px}

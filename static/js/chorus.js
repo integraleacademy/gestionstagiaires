@@ -16,6 +16,7 @@
   const icons = {
     sync:'M20 6v5h-5M4 18v-5h5M19 11a7.5 7.5 0 0 0-13-4M5 13a7.5 7.5 0 0 0 13 4',
     pdf:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+    person:'M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M3 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 3 .8M20 14v7M16.5 17.5h7',
     recipient:'M4 21h16M6 21V8h12v13M3 8l9-5 9 5H3M10 12v5m4-5v5'
   };
   const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
@@ -96,8 +97,16 @@
   function entry(r) {
     const act = (action, text, css='', title='') =>
       `<button class="ch-btn ${css}" type="button" data-action="${action}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${text}</button>`;
-    const trainee = r.trainee && r.sessionId && r.traineeId
-      ? `<a class="ch-sub" href="/admin/sessions/${encodeURIComponent(r.sessionId)}/stagiaires/${encodeURIComponent(r.traineeId)}#conventionFinancementSection">${esc(r.trainee)} · ${esc(r.training)}</a>` : '';
+    const student = r.assignment || r;
+    const dossier = student.sessionId && student.traineeId
+      ? `/admin/sessions/${encodeURIComponent(student.sessionId)}/stagiaires/${encodeURIComponent(student.traineeId)}#conventionFinancementSection` : '';
+    const label = dossier ? `<a href="${dossier}" title="Ouvrir la fiche stagiaire">${esc(student.trainee)}</a>`
+      : `<strong>${esc(student.trainee)}</strong>`;
+    const studentAction = readonly || r.state === 'pending' ? '' :
+      `<button class="ch-link" type="button" data-action="trainee">${student.trainee ? 'Modifier le stagiaire' : icon('person') + 'Associer un stagiaire'}</button>`;
+    const trainee = student.trainee || studentAction ? `<div class="ch-student">
+      ${student.trainee ? label : ''}${studentAction}</div>` : '';
+
     const description = r.wedof ? 'CPF · WEDOF' : r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
     const name = r.number || r.sourceFile || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
       : r.state === 'external_generated' ? 'PDF à importer' : r.qontoId ? 'Facture Qonto' : 'À créer');
@@ -114,7 +123,7 @@
       ? sub('À finaliser sur la fiche stagiaire') : '';
     return `<tr data-id="${esc(r.id)}">
       <td><strong>${esc(name)}</strong>${sub([description,date(r.issued)].filter(Boolean).join(' · '))}
-        ${trainee || sub(r.title,'ch-note')}${help}${sub(r.warning,'ch-warning')}</td>
+        ${trainee}${sub(r.lineId && !r.document ? r.training || r.title : r.title,'ch-note')}${help}${sub(r.warning,'ch-warning')}</td>
       <td data-label="Destinataire"><button type="button" data-action="recipient" class="ch-link" title="À qui déposer sur Chorus Pro ?">
         ${icon('recipient')}${esc(r.recipient || 'Destinataire à préciser')}</button>
         ${sub(r.service ? 'Service ' + r.service : r.siret)}${sub(r.commitment ? 'Engagement ' + r.commitment : '')}</td>
@@ -125,6 +134,14 @@
     </tr>`;
   }
 
+  function matchesQuery(r, query) {
+    const student = r.assignment || r;
+    const name = norm(student.trainee || '');
+    if (name && query.split(/\s+/).every(word => name.includes(word))) return true;
+    return norm([r.number,r.sourceFile,name,student.traineeId,student.training,r.recipient,r.siret,
+      r.training,r.title,r.service,r.commitment,r.reference,r.notes].join(' ')).includes(query);
+  }
+
   function render() {
     metrics();
     const q = norm($('query').value.trim()), pay = $('payment').value, origin = $('origin').value;
@@ -132,7 +149,7 @@
     const matches = rows.filter(r => (!focus || focus === r.id) && groups[stat || 'all'](r)
       && (!pay || (cancelled(r) ? pay === 'cancelled' : pay === r.payment))
       && (!origin || ({qonto:r.qontoId, trainee:r.lineId, pdf:r.document || r.pdfAttached})[origin])
-      && (!q || norm([r.number,r.sourceFile,r.trainee,r.recipient,r.siret,r.training,r.title,r.service,r.commitment,r.reference,r.notes].join(' ')).includes(q)));
+      && (!q || matchesQuery(r,q)));
     if (!matches.length) {
       $('rows').innerHTML = rows.length || focus
         ? '<div class="ch-empty"><strong>Aucun résultat</strong>Modifiez les filtres ou cliquez sur « Tout afficher ».</div>'
@@ -177,8 +194,8 @@
   const copyField = (name,label,value) => `<label>${label}<span class="ch-inline">
     <input name="${name}" value="${esc(value)}" maxlength="${name === 'siret' ? 24 : 80}" ${readonly?'readonly':''}>
     <button class="ch-btn" type="button" data-copy="${name}" aria-label="Copier ${label}">Copier</button></span></label>`;
-  const summary = r => `<div class="ch-callout wide"><strong>${esc(r.number || r.sourceFile || r.trainee || r.title || 'Facture')} · ${money(r.total)} TTC</strong>
-    ${esc(r.recipient || 'Destinataire à préciser')}${sub(r.trainee && r.number ? r.trainee : '')}</div>`;
+  const summary = r => `<div class="ch-callout wide"><strong>${esc(r.number || r.sourceFile || (r.assignment || r).trainee || r.title || 'Facture')} · ${money(r.total)} TTC</strong>
+    ${esc(r.recipient || 'Destinataire à préciser')}${sub(r.number ? (r.assignment || r).trainee : '')}</div>`;
   function routing(r={}, create=false) {
     const required = create ? 'required' : '';
     return field('recipient','Organisme destinataire',r.recipient,`${required} maxlength="160"`,true) +
@@ -216,9 +233,99 @@
       readonly || r.state === 'pending' ? null : data => modify(r, 'recipient', data));
   }
 
+  function traineeField(r) {
+    if (readonly) return '';
+    const student = r.assignment || r;
+    return `<div class="wide ch-student-field">
+      <label>Stagiaire de la facture
+        <input id="ch-student" type="text" autocomplete="off" maxlength="160" placeholder="Prénom et nom ou recherche d’une fiche" value="${esc(student.trainee)}" aria-describedby="ch-student-hint">
+      </label>
+      <div class="ch-student-meta">
+        <span id="ch-student-hint" role="status"></span>
+        ${r.assignment ? `<button id="ch-release" type="button" class="ch-link">${r.trainee?'Revenir au stagiaire d’origine':'Retirer l’association'}</button>` : ''}
+      </div>
+      <div id="ch-students" hidden></div>
+    </div>`;
+  }
+
+  function bindTrainee(r, standalone=false) {
+    if (readonly) return () => ({});
+    const input = $('student'), hint = $('student-hint'), results = $('students');
+    const initial = r.assignment || r;
+    const save = $('save');
+    let choice, timer, version = 0;
+    const context = item => [item.training, item.period, item.traineeId,
+      item.archived ? 'Session archivée' : '', item.cancelled ? 'Inscription annulée' : ''].filter(Boolean).join(' · ');
+    const message = item => item.traineeId ? 'Fiche sélectionnée · ' + context(item)
+      : item.trainee ? 'Nom saisi manuellement dans CHORUS.' : 'Sélectionnez une fiche ou saisissez simplement le nom.';
+    hint.textContent = message(initial);
+    const clear = () => {
+      clearTimeout(timer);
+      version++;
+      results.hidden = true;
+      results.replaceChildren();
+    };
+    const update = () => {
+      if (standalone) {
+        save.disabled = choice === undefined || (choice !== null && !input.value.trim());
+        save.textContent = choice === null ? (r.trainee ? 'Rétablir le stagiaire' : 'Retirer l’association')
+          : choice?.traineeId ? 'Associer la fiche' : 'Enregistrer le nom';
+      }
+    };
+    function select(item) {
+      clear();
+      choice = item ? {sessionId:item.sessionId, traineeId:item.traineeId} : null;
+      input.value = item?.trainee || r.trainee || '';
+      hint.textContent = item ? message(item) : r.trainee
+        ? 'Le stagiaire de la fiche d’origine sera rétabli à l’enregistrement.'
+        : 'L’association sera retirée à l’enregistrement.';
+      update();
+      if (standalone) save.focus();
+    }
+    $('release')?.addEventListener('click', () => select(null));
+    input.oninput = () => {
+      clear();
+      const seq = version, query = input.value.trim();
+      choice = query ? {trainee:query} : r.assignment ? null : undefined;
+      update();
+      const manual = 'Vous pouvez enregistrer le nom saisi sans choisir de fiche.';
+      hint.textContent = query ? manual : r.assignment ? 'L’association sera retirée à l’enregistrement.' : message(r);
+      if (query.length < 2) return;
+      timer = setTimeout(async () => {
+        if (!input.isConnected || !dialog.open) return;
+        try {
+          const {items} = await request('/trainees', {query});
+          if (!input.isConnected || !dialog.open || version !== seq) return;
+          hint.textContent = (items.length ? 'Fiches proposées. ' : 'Aucune fiche trouvée. ') + manual;
+          for (const item of items) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.innerHTML = `<strong>${esc(item.trainee)}</strong>${sub(context(item))}`;
+            button.onclick = () => select(item);
+            results.append(button);
+          }
+          results.hidden = !items.length;
+        } catch {
+          if (seq === version) hint.textContent = 'Recherche indisponible. ' + manual;
+        }
+      }, 260);
+    };
+    update();
+    if (standalone) { input.focus(); input.select(); }
+    return () => choice === undefined ? {} : {assignment:choice};
+  }
+
+  function assignTrainee(r) {
+    let pick;
+    modal('Stagiaire de la facture', summary(r) + traineeField(r) +
+      '<p class="wide">Cette association concerne uniquement le suivi CHORUS. La facture, son destinataire et son paiement restent inchangés.</p>',
+      () => modify(r, 'trainee', pick()));
+    pick = bindTrainee(r, true);
+  }
+
   function tracking(r) {
     const deposited = !!r.deposited, manual = r.document && !r.qontoId;
-    let html = summary(r);
+    let html = summary(r) + traineeField(r);
     if (manual) html += field('number','Numéro de facture',r.number,(r.number?'required ':'')+'maxlength="100"') +
       field('issued','Date de facture',r.issued,`type="date" max="${today}" ${r.issued?'required':''}`) +
       field('amount','Montant TTC (€)',amount(r.total),'type="number" min="0.01" step="0.01"'+(r.total?' required':'')) +
@@ -243,8 +350,9 @@
     modal('Suivi de la facture',html,readonly ? null : data => {
       if (!data.done) data.deposited = '';
       if (manual && data.status !== 'partially_paid') data.paid = data.status === 'paid' ? data.amount : '0';
-      return modify(r,'tracking',data);
+      return modify(r,'tracking',{...data,...pick()});
     });
+    const pick = bindTrainee(r);
     const f = form.elements;
     if (f.done) f.done.onchange = () => {
       $('deposit').hidden = f.deposited.disabled = !f.done.checked;
@@ -424,6 +532,7 @@
     button.disabled = true;
     try {
       switch (button.dataset.action) {
+        case 'trainee': assignTrainee(r); break;
         case 'recipient': recipient(r); break;
         case 'track': tracking(r); break;
         case 'import': upload(r); break;
