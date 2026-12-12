@@ -1,0 +1,619 @@
+"""Private CHORUS register. A deposit is recorded by the operator, never inferred
+from Qonto's invoice lifecycle. No CHORUS action sends an invoice or a debit.
+"""
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from functools import wraps
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+import sqlite3
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from flask import abort, jsonify, request, send_file, session
+from werkzeug.utils import secure_filename
+
+import billing_debit_scheduling
+import billing_invoice_parts
+from bts_mobility_invoices import company_client, normalized
+
+MAX_PDF = 10 * 1024 * 1024
+BASE = '/api/admin/chorus'
+PARIS = ZoneInfo('Europe/Paris')
+
+
+class Invalid(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def available(host):
+    return (session.get('admin_logged_in') and not session.get('assist_partner_id')
+            and not host._is_external_partner_session() and host._financing_partner_module_enabled())
+
+
+@contextmanager
+def database(host):
+    # Separate from data.json: a stale whole-dossier save cannot undo a deposit.
+    with closing(sqlite3.connect(Path(host.PERSIST_DIR) / 'chorus.sqlite3', timeout=8)) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript('''
+            CREATE TABLE IF NOT EXISTS tracking (
+                id TEXT PRIMARY KEY, line_id TEXT, qid TEXT UNIQUE, enabled INTEGER NOT NULL DEFAULT 1,
+                details TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                fingerprint TEXT UNIQUE, created TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS pending_line ON tracking(line_id) WHERE qid IS NULL;
+            CREATE TABLE IF NOT EXISTS documents (
+                id TEXT PRIMARY KEY REFERENCES tracking(id), digest TEXT NOT NULL UNIQUE,
+                number TEXT NOT NULL UNIQUE COLLATE NOCASE, original BLOB NOT NULL
+            );
+        ''')
+        with db:
+            yield db
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def field(data, key, size=160, required=False):
+    value = data.get(key, '')
+    if not isinstance(value, str) or len(value) > size or '\x00' in value:
+        raise Invalid('Un champ est invalide ou trop long.')
+    if required and not value.strip():
+        raise Invalid('Complétez les champs obligatoires.')
+    return value.strip()
+
+
+def day(data, key, *, future=False, required=False):
+    raw = field(data, key, 10, required)
+    if not raw:
+        return ''
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError:
+        raise Invalid('Date invalide.') from None
+    if parsed.isoformat() != raw or (not future and parsed > datetime.now(PARIS).date()):
+        raise Invalid('La date saisie est invalide ou à venir.')
+    return raw
+
+
+def cents(data, key='amount', allow_zero=False):
+    raw = field(data, key, 16, True).replace(',', '.')
+    if not re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,2})?', raw) or (not allow_zero and not Decimal(raw)):
+        raise Invalid('Indiquez un montant positif au centime près.')
+    return int(Decimal(raw) * 100)
+
+
+def destination(data, required=False):
+    siret = re.sub(r'[\s.\-]', '', field(data, 'siret', 24))
+    if (siret or required) and not re.fullmatch(r'[0-9]{14}', siret):
+        raise Invalid('Le SIRET du destinataire doit compter 14 chiffres.')
+    return dict(recipient=field(data, 'recipient', 160, required), siret=siret,
+                service=field(data, 'service', 80), commitment=field(data, 'commitment', 80),
+                contact=field(data, 'contact', 250))
+
+
+def plain_pdf(content):
+    """Copy the visible pages into a fresh PDF, without the Factur-X catalogue,
+    associated files, XML metadata, actions, links or file annotations.
+    """
+    import pymupdf
+    if not content.startswith(b'%PDF-'):
+        raise Invalid('Sélectionnez un fichier PDF valide.')
+    try:
+        with pymupdf.open(stream=content, filetype='pdf') as source, pymupdf.open() as out:
+            if source.is_encrypted or not 1 <= source.page_count <= 200:
+                raise Invalid('Le PDF doit être lisible sans mot de passe et contenir de 1 à 200 pages.')
+            source.bake(annots=True, widgets=True)
+            out.insert_pdf(source, links=False, annots=False, widgets=False)
+            return out.tobytes(garbage=4, deflate=True)
+    except Invalid:
+        raise
+    except Exception:
+        raise Invalid('Ce PDF est endommagé ou illisible.') from None
+
+
+def qid(line):
+    return str(line.get('qontoInvoiceId') or line.get('qontoDraftId') or '')
+
+
+def snapshot(host, line):
+    """Take only the fields needed here. Do not copy mandates or bank details."""
+    state = line.get('invoiceStatus')
+    total = line.get('qonto_total_amount_cents') or host.money_value_to_cents(line['amount'])
+    trainee = f"{line.get('traineeFirstName', '')} {line.get('traineeLastName', '')}".strip()
+    recipient = line.get('companyName') or line.get('clientName') or ''
+    if normalized(recipient) == normalized(trainee):
+        recipient = ''
+    return dict(
+        trainee=trainee,
+        traineeId=line['traineeId'], sessionId=line['sessionId'], training=line.get('formationName', ''),
+        title=host.qonto_invoice_item_label(line), financing=line.get('financingType', ''),
+        recipient=recipient, siret=line.get('siret') or '',
+        street=line.get('clientAddress') if line.get('companyName') else '',
+        postcode=line.get('clientZipCode') if line.get('companyName') else '',
+        city=line.get('clientCity') if line.get('companyName') else '',
+        number=line.get('qontoInvoiceNumber') or '', issued=(line.get('invoiceGeneratedAt') or '')[:10],
+        total=total, paid=line.get('qonto_amount_paid_cents') or 0,
+        payment=line.get('paymentStatus') or 'unpaid', state=state,
+        paidOn=(line.get('paidAt') or '')[:10], synced=line.get('qontoLastSyncedAt') or '',
+        canIssue=(not qid(line) and state == 'not_invoiced' and line.get('financingType') == 'AUTRE'
+                  and not host.is_cpf_billing_context(line) and not line.get('registrationCancelled')
+                  and not line.get('generationInProgress') and not line.get('directDebitInstallments')),
+        vat=str(line.get('vatRate') or 0), warning=line.get('syncWarning') or '',
+    )
+
+
+def current(db, key, *, enabled=True):
+    row = db.execute('SELECT * FROM tracking WHERE id=?', (key,)).fetchone()
+    if not row or (enabled and not row['enabled']):
+        raise Invalid('Suivi introuvable. Actualisez la page.', 404)
+    return row
+
+
+def save(db, row, details, **changes):
+    values = dict(details=json.dumps(details, ensure_ascii=False), **changes)
+    assignments = ', '.join(f'{key}=?' for key in values)
+    result = db.execute(f'UPDATE tracking SET {assignments}, revision=revision+1 WHERE id=? AND revision=?',
+                        (*values.values(), row['id'], row['revision']))
+    if result.rowcount != 1:
+        raise Invalid('Cette facture a été modifiée. Actualisez la page.', 409)
+
+
+def register_line(host, db, line, enabled):
+    invoice = qid(line)
+    found = db.execute('''SELECT * FROM tracking WHERE qid=? OR (line_id=? AND qid IS NULL)
+                          ORDER BY qid IS NULL LIMIT 1''', (invoice, line['id'])).fetchone()
+    if found:
+        details = json.loads(found['details'])
+        if details.get('state') == 'pending' and not invoice:
+            raise Invalid('Vérifiez la création dans Qonto avant de retirer le suivi.', 409)
+        if found['enabled'] != enabled or (invoice and (not found['qid'] or not found['line_id'])):
+            if invoice and not found['qid']:
+                details.update(snapshot(host, line))
+            save(db, found, details, enabled=int(enabled), qid=invoice or None, line_id=line['id'])
+        return found['id']
+    if not enabled:
+        return ''
+    number = line.get('qontoInvoiceNumber')
+    if number and db.execute('SELECT id FROM documents WHERE number=?', (number,)).fetchone():
+        raise Invalid('Ce numéro est déjà suivi comme PDF importé dans CHORUS.', 409)
+    key = uuid4().hex
+    db.execute('INSERT INTO tracking(id,line_id,qid,details,created) VALUES(?,?,?,?,?)',
+               (key, line['id'], invoice or None, json.dumps(snapshot(host, line)), now()))
+    return key
+
+
+def annotate(host, lines):
+    """Expose just checkbox state in the authenticated trainee view."""
+    if not lines or not available(host):
+        return
+    try:
+        with database(host) as db:
+            keys = {row['qid'] or row['line_id']: row['id'] for row in
+                    db.execute('SELECT id,qid,line_id FROM tracking WHERE enabled=1 AND line_id IS NOT NULL')}
+    except sqlite3.Error:
+        host.app.logger.exception('CHORUS indisponible sur la fiche stagiaire')
+        return
+    for line in lines:
+        if qid(line) or not host.is_cpf_billing_context(line):
+            line['chorusId'] = keys.get(qid(line)) or keys.get(line['id'], '')
+
+
+def listing(host, db):
+    rows = db.execute('SELECT * FROM tracking WHERE enabled=1 ORDER BY created DESC').fetchall()
+    linked = any(r['line_id'] for r in rows)
+    lines = host._billing_lines(host.load_data()) if linked else []
+    by_id = {line['id']: line for line in lines}
+    by_invoice = {qid(line): line for line in lines if qid(line)}
+    ids = {row['qid'] for row in rows if row['qid']}
+    result = []
+    for row in rows:
+        details = json.loads(row['details'])
+        line = by_invoice.get(row['qid']) if row['qid'] else by_id.get(row['line_id'])
+        # Keep an uncertain receipt visible even when the source line is still empty.
+        pending = details.get('state') == 'pending' and (not line or not qid(line))
+        linked = row['line_id'] and not details.get('document') and not pending
+        if linked and line:
+            live = snapshot(host, line)
+            if not live['recipient']:
+                live['recipient'] = details.get('recipient', '')
+            if not live['siret']:
+                live['siret'] = details.get('siret', '')
+            if not row['qid'] and qid(line):
+                # Bind a pre-selected line once. A later reset or reissue must
+                # never inherit the deposit date of a different invoice.
+                if qid(line) in ids:
+                    continue
+                details.update(live)
+                save(db, row, details, qid=qid(line))
+                row = current(db, row['id'])
+                ids.add(row['qid'])
+            elif row['qid'] and details.get('state') == 'draft' and live['state'] != 'draft':
+                details.update(live)
+                save(db, row, details)
+                row = current(db, row['id'])
+            details.update(live)
+        elif linked:
+            details.update(canIssue=False, warning='Ligne d’origine indisponible. Vérifiez le dossier.')
+        # Explicit CHORUS routing is independent from the invoice billing address.
+        details.update(details.pop('routing', {}))
+        details.pop('clientId', None)
+        result.append(dict(details, id=row['id'], revision=row['revision'], lineId=row['line_id'],
+                           qontoId=row['qid'], created=row['created']))
+    return result
+
+
+def import_pdf(host, db):
+    form = request.form
+    file = request.files.get('pdf')
+    if not file or not (file.filename or '').lower().endswith('.pdf'):
+        raise Invalid('Sélectionnez une facture au format PDF.')
+    content = file.read(MAX_PDF + 1)
+    if len(content) > MAX_PDF:
+        raise Invalid('Le PDF dépasse 10 Mo.', 413)
+    plain_pdf(content)
+    number = field(form, 'number', 100, True)
+    digest = sha256(content).hexdigest()
+    details = dict(**destination(form), number=number, issued=day(form, 'issued', required=True),
+                   title=field(form, 'title', 250), total=cents(form), state='imported',
+                   document=True, paid=0, payment='unpaid', notes=field(form, 'notes', 3000))
+    key = field(form, 'id', 36) or uuid4().hex
+    if form.get('id'):
+        row = current(db, key)
+        line = host._find_billing_line(host.load_data(), row['line_id'])
+        if (row['qid'] or not line or qid(line) or line['invoiceStatus'] != 'external_generated'
+                or json.loads(row['details']).get('document')):
+            raise Invalid('Seule une facture marquée « Générée ailleurs » peut recevoir ce PDF.', 409)
+        details = {**json.loads(row['details']), **details}
+        details.pop('routing', None)
+        save(db, row, details)
+    else:
+        db.execute('INSERT INTO tracking(id,details,created) VALUES(?,?,?)', (key, json.dumps(details), now()))
+    if db.execute('''SELECT id FROM tracking WHERE id<>? AND enabled=1
+                     AND json_extract(details,'$.number')=? COLLATE NOCASE''', (key, number)).fetchone():
+        raise Invalid('Ce numéro de facture existe déjà dans CHORUS.', 409)
+    db.execute('INSERT INTO documents(id,digest,number,original) VALUES(?,?,?,?)',
+               (key, digest, number, content))
+    return key
+
+
+def edit(db, row, data):
+    if data.get('revision') != row['revision']:
+        raise Invalid('Le suivi a changé. Actualisez la page avant de recommencer.', 409)
+    details = json.loads(row['details'])
+    if details.get('state') == 'pending':
+        raise Invalid('Vérifiez la création dans Qonto avant de modifier le suivi.', 409)
+    if data.get('section') == 'recipient':
+        details['routing'] = destination(data)
+    elif data.get('section') == 'tracking':
+        deposit = day(data, 'deposited')
+        if details.get('document') and 'number' in data:
+            number = field(data, 'number', 100, True)
+            if db.execute('''SELECT id FROM tracking WHERE id<>? AND enabled=1
+                             AND json_extract(details,'$.number')=? COLLATE NOCASE''', (row['id'],number)).fetchone():
+                raise Invalid('Ce numéro est déjà suivi dans CHORUS.', 409)
+            db.execute('UPDATE documents SET number=? WHERE id=?', (number, row['id']))
+            details.update(number=number, issued=day(data, 'issued', required=True),
+                           total=cents(data), title=field(data, 'title', 250))
+        issued = details.get('issued')
+        if deposit and (not (row['qid'] or details.get('document')) or details.get('state') in ('draft','canceled','cancelled')):
+            raise Invalid('La facture doit être définitive avant le dépôt.')
+        if deposit and issued and deposit < issued:
+            raise Invalid('Le dépôt ne peut pas précéder la date de facture.')
+        details.update(deposited=deposit, reference=field(data, 'reference', 120),
+                       notes=field(data, 'notes', 3000))
+        if details.get('document'):
+            paid = cents(data, 'paid', True)
+            if paid > details['total']:
+                raise Invalid('Le règlement dépasse le montant de la facture.')
+            details.update(paid=paid, paidOn=day(data, 'paidOn') if paid else '',
+                           payment='paid' if paid == details['total'] else 'partially_paid' if paid else 'unpaid')
+    else:
+        raise Invalid('Modification inconnue.')
+    save(db, row, details)
+
+
+def provider_details(host, invoice, details):
+    paid = host.normalize_qonto_invoice_payment_data(invoice, {'qonto_total_amount_cents': details['total']})
+    state = paid['qonto_status']
+    if not invoice.get('id') or not invoice.get('status') or not paid['qonto_total_amount_cents']:
+        raise Invalid('Réponse incomplète de Qonto. Vérifiez la facture avant toute nouvelle création.', 502)
+    details.update(number=host._qonto_invoice_number(invoice) or details.get('number', ''),
+                   issued=invoice.get('issue_date') or details['issued'],
+                   total=paid['qonto_total_amount_cents'], paid=paid['qonto_amount_paid_cents'],
+                   payment=paid['qonto_payment_status'], state=state,
+                   paidOn=(paid['qonto_paid_at'] or '')[:10], synced=now(), warning='')
+    client = invoice.get('client') or {}
+    if isinstance(client, dict) and client.get('kind') != 'individual' and not details.get('recipient'):
+        details['recipient'] = client.get('name') or ''
+    if not details.get('commitment'):
+        details['commitment'] = invoice.get('purchase_order') or ''
+    return details
+
+
+def qonto_terms(data):
+    issued = day(data, 'issued', required=True)
+    due = day(data, 'due', future=True, required=True)
+    vat = field(data, 'vat', 8, True)
+    if due < issued:
+        raise Invalid('L’échéance doit être postérieure ou égale à la date de facture.')
+    if vat not in {'0', '2.1', '5.5', '10', '20'}:
+        raise Invalid('Taux de TVA invalide.')
+    return dict(**destination(data, True), title=field(data, 'title', 250, True),
+                issued=issued, due=due, total=cents(data), vat=vat,
+                street=field(data, 'street', 160, True), postcode=field(data, 'postcode', 12, True),
+                city=field(data, 'city', 100, True), description=field(data, 'description', 1200))
+
+
+def invoice_body(host, terms, client_id, iban, line):
+    item = host._qonto_invoice_item_text(terms['title'], line.get('formationName') or 'Prestation de formation')
+    # Retain short, explicit titles. Preserve longer ones in the description.
+    item['description'] = '\n'.join(filter(None, (
+        terms['title'] if item['title'] != terms['title'] else '', terms['description'],
+        f"Service destinataire : {terms['service']}" if terms['service'] else '',
+        f"SIRET destinataire : {terms['siret']}")))
+    item.update(quantity='1', unit_price={'currency': 'EUR', 'value': billing_invoice_parts.unit_price(
+        terms['total'], terms['vat'])}, vat_rate=host.format_qonto_vat_rate(terms['vat']))
+    if terms['vat'] == '0':
+        item['vat_exemption_reason'] = 'S261'
+    body = dict(status='unpaid', currency='EUR', client_id=client_id, payment_methods={'iban': iban},
+                issue_date=terms['issued'], due_date=terms['due'], items=[item])
+    if terms['commitment']:
+        body['purchase_order'] = terms['commitment']
+    if line:
+        body.update(performance_start_date=line['dateStart'], performance_end_date=line['dateEnd'])
+    return body
+
+
+def record_linked_invoice(host, data, line, details, invoice):
+    """Reuse the existing billing and payment projection, never the debit workflow."""
+    line.update(qontoInvoiceId=invoice['id'], qontoInvoiceNumber=details['number'],
+                qontoClientId=details['clientId'], qontoCustomerId=details['clientId'],
+                clientName=details['recipient'], companyName=details['recipient'], siret=details['siret'],
+                clientAddress=details['street'], clientCity=details['city'], clientZipCode=details['postcode'],
+                invoiceGeneratedAt=details['issued'], finalizedAt=now(), generationInProgress=False, syncWarning='')
+    host._apply_qonto_invoice_payment_to_billing_line(line, invoice)
+    host._billing_log(line, 'Facture Qonto créée pour CHORUS', 'success', details['number'], invoice['id'])
+    host._save_billing_line(data, line)
+    host.save_data(data)
+
+
+def issue(host, db, payload):
+    """Reserve the operation durably before calling Qonto. A lost response must
+    be verified, never retried as a second invoice."""
+    terms = qonto_terms(payload)
+    linked_id = field(payload, 'id', 36)
+    target = current(db, linked_id) if linked_id else None
+    if target and (not target['line_id'] or target['qid'] or target['fingerprint']):
+        raise Invalid('Cette ligne possède déjà une facture ou une création en cours.', 409)
+    key = linked_id or field(payload, 'requestId', 32, True)
+    if not re.fullmatch('[0-9a-f]{32}', key):
+        raise Invalid('Identifiant de création invalide.')
+    fingerprint = sha256(json.dumps([linked_id, terms], sort_keys=True).encode()).hexdigest()
+    lock = target['line_id'] if target else 'chorus_' + fingerprint
+    with billing_debit_scheduling.exclusive_operation(host.PERSIST_DIR, lock):
+        prior = db.execute('SELECT * FROM tracking WHERE fingerprint=?', (fingerprint,)).fetchone()
+        if prior:
+            if prior['qid']:
+                if prior['id'] == key:
+                    return prior['id']
+                raise Invalid('Une facture identique a déjà été créée. Consultez le suivi CHORUS.', 409)
+            raise Invalid('Création déjà demandée. Vérifiez la facture dans Qonto.', 409)
+        if not target and db.execute('SELECT id FROM tracking WHERE id=?', (key,)).fetchone():
+            raise Invalid('Cette demande a déjà été traitée.', 409)
+        line, data = {}, {}
+        if target:
+            data = host.load_data()
+            line = host._find_billing_line(data, target['line_id'])
+            if not line or not snapshot(host, line)['canIssue']:
+                raise Invalid('Cette ligne n’est plus disponible pour la facturation. Vérifiez la fiche.', 409)
+            if (terms['total'] != host.money_value_to_cents(line['amount'])
+                    or Decimal(terms['vat']) != Decimal(str(line['vatRate']))):
+                raise Invalid('Le montant ou la TVA du dossier a changé. Actualisez la page.', 409)
+        iban = host.get_qonto_invoice_iban()
+        client = company_client(host, {**terms, 'tax': terms['siret']}, terms['recipient'])
+        if not client.get('id'):
+            raise Invalid('Aucun client Qonto identifié.')
+        if client.get('name') and normalized(client['name']) != normalized(terms['recipient']):
+            raise Invalid(f"Ce SIRET correspond à « {client['name']} » dans Qonto. Vérifiez le destinataire et reprenez le nom de sa fiche.")
+        address = client.get('billing_address') or {}
+        actual = [address.get('street_address') or client.get('address'),
+                  address.get('zip_code') or client.get('zip_code'), address.get('city') or client.get('city')]
+        entered = [terms['street'], terms['postcode'], terms['city']]
+        if all(actual) and list(map(normalized, actual)) != list(map(normalized, entered)):
+            raise Invalid(f"Adresse différente dans Qonto. Vérifiez la fiche client et reprenez son adresse « {', '.join(actual)} » avant de créer la facture.")
+        body = invoice_body(host, terms, client['id'], iban, line)
+        old = json.loads(target['details']) if target else {}
+        details = dict(old, **terms, state='pending', clientId=client['id'], payment='control', paid=0,
+                       canIssue=False, warning='Création à vérifier dans Qonto avant toute nouvelle demande.')
+        details['routing'] = destination(payload, True)
+        with db:
+            if target:
+                save(db, target, details, fingerprint=fingerprint)
+            else:
+                db.execute('INSERT INTO tracking(id,details,fingerprint,created) VALUES(?,?,?,?)',
+                           (key, json.dumps(details), fingerprint, now()))
+        reserved = current(db, key)
+        if line:
+            line['generationInProgress'] = True
+            host._save_billing_line(data, line)
+            host.save_data(data)
+        try:
+            response = host._qonto_request('POST', '/v2/client_invoices', body, idempotency_key='chorus-' + key)
+        except host.QontoApiError as exc:
+            if exc.status_code in {400, 401, 403, 404, 422, 429}:
+                with db:
+                    if target:
+                        save(db, reserved, old, fingerprint=None)
+                    else:
+                        db.execute('DELETE FROM tracking WHERE id=? AND qid IS NULL', (key,))
+                if line:
+                    line['generationInProgress'] = False
+                    host._save_billing_line(data, line)
+                    host.save_data(data)
+                raise
+            raise Invalid(details['warning'], 502) from None
+        except RuntimeError:
+            raise Invalid(details['warning'], 502) from None
+        invoice = host._qonto_invoice_payload(response)
+        provider_details(host, invoice, details)
+        with db:
+            save(db, reserved, details, qid=invoice['id'])
+        if line:
+            record_linked_invoice(host, data, line, details, invoice)
+        return key
+
+
+def sync(host, db, row, payload):
+    details = json.loads(row['details'])
+    if row['qid']:
+        invoice = host._qonto_invoice_payload(host.get_qonto_invoice(row['qid']))
+        if invoice.get('id') != row['qid']:
+            raise Invalid('La facture reçue ne correspond pas au suivi.', 409)
+    elif details.get('state') == 'pending':
+        # The operator supplies the invoice number after checking the bank.
+        found = host.find_qonto_invoice_by_number(field(payload, 'number', 100, True))
+        if not found or not found.get('id'):
+            raise Invalid('Numéro introuvable dans Qonto.', 404)
+        invoice = host._qonto_invoice_payload(host.get_qonto_invoice(found['id']))
+        if (invoice.get('id') != found['id'] or invoice.get('status') not in ('unpaid','paid','overdue')
+                or host._qonto_invoice_number(invoice).casefold() != payload['number'].strip().casefold()
+                or (invoice.get('client_id') or (invoice.get('client') or {}).get('id')) != details['clientId']
+                or host._qonto_invoice_total_cents_for_discovery(invoice) != details['total']
+                or invoice.get('issue_date') != details['issued']
+                or (invoice.get('purchase_order') or '') != details['commitment']):
+            raise Invalid('Le client, le montant, la date ou l’engagement ne correspondent pas.', 409)
+    else:
+        raise Invalid('Cette facture n’est pas liée à Qonto.')
+    if not row['qid']:
+        if db.execute('SELECT id FROM tracking WHERE qid=?', (invoice['id'],)).fetchone():
+            raise Invalid('Cette facture est déjà liée à un autre suivi.', 409)
+        if any(qid(item) == invoice['id'] and item.get('id') != row['line_id']
+               for item in host._billing_existing_map(host.load_data()).values()):
+            raise Invalid('Cette facture est déjà rattachée à un autre financement.', 409)
+    provider_details(host, invoice, details)
+    if row['line_id']:
+        with billing_debit_scheduling.exclusive_operation(host.PERSIST_DIR, row['line_id']):
+            data = host.load_data()
+            line = host._find_billing_line(data, row['line_id'])
+            if line and qid(line) == invoice['id']:
+                host._apply_qonto_invoice_payment_to_billing_line(line, invoice)
+                line['qontoInvoiceNumber'] = details['number']
+                line['syncWarning'] = ''
+                host._save_billing_line(data, line)
+                host.save_data(data)
+            elif line and not qid(line) and line.get('generationInProgress') and details.get('clientId'):
+                record_linked_invoice(host, data, line, details, invoice)
+    save(db, row, details, qid=invoice['id'])
+
+
+def download(host, db, row):
+    details = json.loads(row['details'])
+    if row['qid'] and details.get('state') != 'draft':
+        content, _ = host.fetch_qonto_client_invoice_pdf(row['qid'])
+    else:
+        doc = db.execute('SELECT original FROM documents WHERE id=?', (row['id'],)).fetchone()
+        if not doc:
+            raise Invalid('Aucun PDF définitif disponible pour cette ligne.', 409)
+        content = doc['original']
+    filename = secure_filename('Facture_' + (details.get('number') or row['id'])) + '.pdf'
+    result = send_file(BytesIO(plain_pdf(content)), mimetype='application/pdf', as_attachment=True,
+                       download_name=filename, max_age=0)
+    result.headers['X-Content-Type-Options'] = 'nosniff'
+    return result
+
+
+def register(host):
+    app = host.app
+
+    def protected(handler):
+        @wraps(handler)
+        @host.admin_login_required
+        def wrapper(*args, **kwargs):
+            if not available(host):
+                abort(403)
+            if request.method == 'POST':
+                # Require a same-origin custom header, including for multipart forms.
+                if (session.get('admin_role') == 'viewer' or request.headers.get('X-Chorus') != '1'
+                        or request.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
+                    abort(403)
+            try:
+                with database(host) as db:
+                    return handler(db, *args, **kwargs)
+            except Invalid as exc:
+                return jsonify(ok=False, error=str(exc)), exc.status
+            except host.QontoPdfUnavailableError as exc:
+                return jsonify(ok=False, error=str(exc)), exc.status_code
+            except (host.QontoConfigurationError, host.QontoApiError, RuntimeError) as exc:
+                return jsonify(ok=False, error=host.format_qonto_error_for_front(exc)), 502
+            except ValueError as exc:
+                return jsonify(ok=False, error=str(exc)), 400
+            except sqlite3.IntegrityError:
+                return jsonify(ok=False, error='Cette facture ou ce PDF figure déjà dans CHORUS.'), 409
+            except sqlite3.Error:
+                app.logger.exception('Erreur de stockage CHORUS')
+                return jsonify(ok=False, error='Le suivi est indisponible. Vérifiez Qonto avant de réessayer.'), 503
+        return wrapper
+
+    def body():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise Invalid('Requête invalide.')
+        return data
+
+    @app.get(BASE)
+    @protected
+    def chorus_index(db):
+        today = datetime.now(PARIS).date()
+        return jsonify(ok=True, rows=listing(host, db), today=today.isoformat(),
+                       due=(today + timedelta(days=30)).isoformat())
+
+    @app.post(BASE + '/link')
+    @protected
+    def chorus_link(db):
+        data = body()
+        line = host._find_billing_line(host.load_data(), field(data, 'lineId', 80, True))
+        if not line or (not qid(line) and host.is_cpf_billing_context(line)):
+            raise Invalid('Ligne de facturation introuvable.', 404)
+        if type(data.get('enabled')) is not bool or data.get('qontoId', '') != qid(line):
+            raise Invalid('La facture de cette ligne a changé. Actualisez la fiche.', 409)
+        db.execute('BEGIN IMMEDIATE')
+        key = register_line(host, db, line, data['enabled'])
+        return jsonify(ok=True, id=key if data['enabled'] else '')
+
+    @app.post(BASE + '/import')
+    @protected
+    def chorus_import(db):
+        if request.content_length and request.content_length > MAX_PDF + 65536:
+            raise Invalid('Le PDF dépasse 10 Mo.', 413)
+        return jsonify(ok=True, id=import_pdf(host, db))
+
+    @app.post(BASE + '/qonto')
+    @protected
+    def chorus_qonto_create(db):
+        return jsonify(ok=True, id=issue(host, db, body()))
+
+    @app.post(BASE + '/<key>')
+    @protected
+    def chorus_edit(db, key):
+        edit(db, current(db, key), body())
+        return jsonify(ok=True)
+
+    @app.post(BASE + '/<key>/sync')
+    @protected
+    def chorus_sync(db, key):
+        sync(host, db, current(db, key), body())
+        return jsonify(ok=True)
+
+    @app.get(BASE + '/<key>/pdf')
+    @protected
+    def chorus_pdf(db, key):
+        return download(host, db, current(db, key))

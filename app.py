@@ -13,6 +13,7 @@ import alternance_conventions
 import company_signature
 import admin_trainee_wedof_refresh
 import billing_invoice_parts
+import billing_chorus
 import billing_invoice_recovery
 import billing_persistence
 import sessions_dashboard
@@ -46600,7 +46601,12 @@ def _sync_billing_line_with_qonto(data: Dict[str, Any], line: Dict[str, Any]) ->
 @app.get('/admin/sessions/facturation')
 @admin_login_required
 def admin_sessions_billing():
-    return render_template('admin_sessions_billing.html')
+    can_use_chorus = billing_chorus.available(sys.modules[__name__])
+    if request.args.get('view') == 'chorus':
+        if not can_use_chorus:
+            abort(403)
+        return render_template('admin_chorus.html', title='CHORUS · Facturation')
+    return render_template('admin_sessions_billing.html', can_use_chorus=can_use_chorus)
 
 
 @app.get('/admin/billing/direct-debits')
@@ -48237,6 +48243,7 @@ def api_billing_trainee_session(trainee_id: str, session_id: str):
         trainee or {'id': trainee_id}, fresh_lines, include_cancelled=True,
     )
     cpf_link = _cpf_active_link(data, session_id=str(session_id), trainee_id=str(trainee_id))
+    billing_chorus.annotate(sys.modules[__name__], fresh_lines)
     return jsonify({
         'ok': True,
         'lines': fresh_lines,
@@ -60896,6 +60903,7 @@ import identity_photos
 identity_photos.register(app, sys.modules[__name__])
 afc_enrolments.register(app, sys.modules[__name__])
 afc_training_mail.register(sys.modules[__name__])
+billing_chorus.register(sys.modules[__name__])
 afc_hours.register(app, sys.modules[__name__])
 uv_questionnaires.register(app, sys.modules[__name__])
 aps_kickoff.register(app, sys.modules[__name__])

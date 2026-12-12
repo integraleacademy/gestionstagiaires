@@ -1,0 +1,449 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById('ch-' + id);
+  const readonly = document.getElementById('chorus').dataset.readonly === '1';
+  const api = '/api/admin/chorus';
+  const dialog = $('dialog'), form = $('form');
+  const esc = value => String(value ?? '').replace(/[&<>'"]/g, c =>
+    ({'&':'&amp;', '<':'&lt;', '>':'&gt;', "'":'&#39;', '"':'&quot;'}[c]));
+  const price = new Intl.NumberFormat('fr-FR', {style:'currency', currency:'EUR'});
+  const money = n => price.format(n / 100);
+  const amount = n => (n / 100).toFixed(2);
+  const date = value => value ? String(value).slice(0, 10).split('-').reverse().join('/') : '';
+  const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const sub = (s, cls='') => s ? `<span class="ch-sub ${cls}">${esc(s)}</span>` : '';
+  const tag = (s, cls='') => `<span class="ch-tag ${cls}">${esc(s)}</span>`;
+  const icons = {
+    sync:'M20 6v5h-5M4 18v-5h5M19 11a7.5 7.5 0 0 0-13-4M5 13a7.5 7.5 0 0 0 13 4',
+    pdf:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+    recipient:'M4 21h16M6 21V8h12v13M3 8l9-5 9 5H3M10 12v5m4-5v5'
+  };
+  const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
+  let rows = [], today, due, stat = '', saveAction, busy = false, sequence = 0;
+  let focus = new URL(location.href).searchParams.get('invoice');
+  const cancelled = r => ['cancelled','canceled','void','voided'].includes(r.state);
+  const ready = r => !!(r.document || r.qontoId) && !['pending','draft'].includes(r.state) && !cancelled(r);
+  const outstanding = r => Math.max(0, r.total - (r.paid || 0));
+  const settled = r => ready(r) && r.payment === 'paid';
+  const groups = {
+    all: () => true,
+    deposit: r => ready(r) && !r.deposited,
+    sent: r => !!r.deposited && !cancelled(r),
+    awaiting: r => ready(r) && ['unpaid','partially_paid'].includes(r.payment)
+  };
+  const labels = {
+    unpaid:['Non payée','amber'], paid:['Payée','green'], partially_paid:['Partielle','blue'],
+    control:['À vérifier','red'], cancelled:['Annulée','red']
+  };
+
+  function notice(message='', type='') {
+    $('status').className = type;
+    $('status').textContent = message;
+    $('status').hidden = !message;
+  }
+
+  async function request(path='', body, pdf=false) {
+    const headers = {Accept:pdf ? 'application/pdf' : 'application/json'};
+    const options = {headers, cache:'no-store'};
+    if (body !== undefined) {
+      options.method = 'POST';
+      headers['X-Chorus'] = '1';
+      if (body instanceof FormData) options.body = body;
+      else {
+        headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+    }
+    const response = await fetch(api + path, options);
+    if (response.status === 401 || response.redirected) throw Error('Reconnectez-vous à l’administration.');
+    if (response.status === 403) throw Error('Vous ne pouvez pas effectuer cette action.');
+    if (pdf && response.ok && response.headers.get('content-type')?.startsWith('application/pdf')) return response;
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) {
+      const error = Error(result.error || (response.status === 413 ? 'PDF trop volumineux.' : 'Opération impossible. Actualisez le suivi.'));
+      error.status = response.status;
+      throw error;
+    }
+    return result;
+  }
+
+  function metrics() {
+    const cards = [
+      ['all','Toutes les factures','#53709d'], ['deposit','À déposer','#dc831a'],
+      ['sent','Déposées','#3269ce'], ['awaiting','Reste à encaisser','#148270']
+    ];
+    $('count').textContent = rows.length;
+    $('stats').innerHTML = cards.map(([key,label,color]) => {
+      const items = rows.filter(groups[key]);
+      const sum = items.reduce((total,r) => total + (key === 'awaiting' ? outstanding(r) : (ready(r) ? r.total : 0)), 0);
+      const count = key === 'all' ? items.filter(ready).length : items.length;
+      const pending = key === 'all' && items.length > count ? ' · ' + (items.length-count) + ' hors total' : '';
+      return `<button class="ch-metric" style="--tone:${color}" data-stat="${key}" aria-pressed="${(stat || 'all') === key}">
+        <span>${label}</span><b>${money(sum)}</b><small>${count} ${count > 1 ? 'factures' : 'facture'}${pending}</small>
+      </button>`;
+    }).join('');
+  }
+
+  function payment(r) {
+    if (cancelled(r)) return tag(...labels.cancelled);
+    if (!ready(r)) return '—';
+    const balance = r.payment === 'partially_paid' ? sub('Solde ' + money(outstanding(r))) : '';
+    return tag(...(labels[r.payment] || labels.control)) + balance +
+      sub(settled(r) && r.paidOn ? 'Le ' + date(r.paidOn) : '') +
+      sub(r.qontoId ? (r.synced ? 'Vérifié le ' + date(r.synced) : 'Statut Qonto') : 'Saisie manuelle');
+  }
+
+  function entry(r) {
+    const act = (action, text, css='', title='') =>
+      `<button class="ch-btn ${css}" type="button" data-action="${action}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${text}</button>`;
+    const trainee = r.trainee && r.sessionId && r.traineeId
+      ? `<a class="ch-sub" href="/admin/sessions/${encodeURIComponent(r.sessionId)}/stagiaires/${encodeURIComponent(r.traineeId)}#conventionFinancementSection">${esc(r.trainee)} · ${esc(r.training)}</a>` : '';
+    const description = r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
+    const name = r.number || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
+      : r.state === 'external_generated' ? 'PDF à importer' : r.qontoId ? 'Facture Qonto' : 'À créer');
+    const status = r.deposited ? tag('Déposée','blue') + sub(date(r.deposited)) : ready(r) ? tag('À déposer','amber') : '—';
+    const actions = [];
+    if (!readonly && r.canIssue) actions.push(act('create','Créer dans Qonto','primary'));
+    if (!readonly && !r.document && r.state === 'external_generated') actions.push(act('import','Importer le PDF','primary'));
+    if (!readonly && r.state === 'pending') actions.push(act('recover','Vérifier le numéro','primary'));
+    if (ready(r)) actions.push(act('pdf',icon('pdf') + 'PDF','','Télécharger le PDF classique'));
+    if (r.state !== 'pending') actions.push(act('track',readonly ? 'Détails' : 'Suivi','primary'));
+    if (r.qontoId && !readonly) actions.push(act('sync',icon('sync'),'','Actualiser le paiement Qonto'));
+    const help = !ready(r) && !cancelled(r) && !r.canIssue && r.trainee && !['external_generated','pending'].includes(r.state)
+      ? sub('À finaliser sur la fiche stagiaire') : '';
+    return `<tr data-id="${esc(r.id)}">
+      <td><strong>${esc(name)}</strong>${sub([description,date(r.issued)].filter(Boolean).join(' · '))}
+        ${trainee || sub(r.title,'ch-note')}${help}${sub(r.warning,'ch-warning')}</td>
+      <td data-label="Destinataire"><button type="button" data-action="recipient" class="ch-link" title="À qui déposer sur Chorus Pro ?">
+        ${icon('recipient')}${esc(r.recipient || 'Destinataire à préciser')}</button>
+        ${sub(r.service ? 'Service ' + r.service : r.siret)}${sub(r.commitment ? 'Engagement ' + r.commitment : '')}</td>
+      <td data-label="Montant TTC"><span class="ch-money">${money(r.total)}</span></td>
+      <td data-label="Dépôt">${status}${sub(r.reference)}${sub(r.notes,'ch-note')}</td>
+      <td data-label="Paiement">${payment(r)}</td>
+      <td><div class="ch-entry-actions">${actions.join('')}</div></td>
+    </tr>`;
+  }
+
+  function render() {
+    metrics();
+    const q = norm($('query').value.trim()), pay = $('payment').value, origin = $('origin').value;
+    $('clear').hidden = !(focus || q || stat || pay || origin);
+    const matches = rows.filter(r => (!focus || focus === r.id) && groups[stat || 'all'](r)
+      && (!pay || (cancelled(r) ? pay === 'cancelled' : pay === r.payment))
+      && (!origin || ({qonto:r.qontoId, trainee:r.lineId, pdf:r.document})[origin])
+      && (!q || norm([r.number,r.trainee,r.recipient,r.siret,r.training,r.title,r.service,r.commitment,r.reference,r.notes].join(' ')).includes(q)));
+    if (!matches.length) {
+      $('rows').innerHTML = rows.length || focus
+        ? '<div class="ch-empty"><strong>Aucun résultat</strong>Modifiez les filtres ou cliquez sur « Tout afficher ».</div>'
+        : '<div class="ch-empty"><strong>Aucune facture à suivre pour le moment</strong>Créez une facture Qonto, importez un PDF ou cochez CHORUS sur une fiche stagiaire.</div>';
+      return;
+    }
+    $('rows').innerHTML = `<table aria-label="Factures CHORUS"><thead><tr>
+      <th>Facture</th><th>Destinataire</th><th>Montant TTC</th><th>Dépôt</th><th>Paiement</th><th>Actions</th>
+      </tr></thead><tbody>${matches.map(entry).join('')}</tbody></table>`;
+  }
+
+  function clearFocus() {
+    if (!focus) return;
+    focus = '';
+    const url = new URL(location.href);
+    url.searchParams.delete('invoice');
+    history.replaceState({}, '', url);
+  }
+
+  function reset() {
+    clearFocus();
+    stat = '';
+    for (const id of ['query','origin','payment']) $(id).value = '';
+    render();
+  }
+
+  async function load() {
+    const seq = ++sequence;
+    const data = await request();
+    if (seq !== sequence) return;
+    rows = data.rows;
+    today = data.today;
+    due = data.due;
+    render();
+  }
+
+  const field = (name,label,value='',attrs='',wide=false) => `<label class="${wide?'wide':''}">${label}
+    <input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+  const area = (name,label,value='',length=3000) =>
+    `<label class="wide">${label}<textarea name="${name}" maxlength="${length}">${esc(value)}</textarea></label>`;
+  const title = text => `<strong class="ch-section wide">${text}</strong>`;
+  const copyField = (name,label,value) => `<label>${label}<span class="ch-inline">
+    <input name="${name}" value="${esc(value)}" maxlength="${name === 'siret' ? 24 : 80}" ${readonly?'readonly':''}>
+    <button class="ch-btn" type="button" data-copy="${name}" aria-label="Copier ${label}">Copier</button></span></label>`;
+  const summary = r => `<div class="ch-callout wide"><strong>${esc(r.number || r.trainee || r.title || 'Facture')} · ${money(r.total)} TTC</strong>
+    ${esc(r.recipient || 'Destinataire à préciser')}${sub(r.trainee && r.number ? r.trainee : '')}</div>`;
+  function routing(r={}, create=false) {
+    const required = create ? 'required' : '';
+    return field('recipient','Organisme destinataire',r.recipient,`${required} maxlength="160"`,true) +
+      (create ? field('siret','SIRET (14 chiffres)',r.siret,'required maxlength="24" inputmode="numeric"') :
+        copyField('siret','SIRET',r.siret)) +
+      (create ? field('service','Code service',r.service,'maxlength="80"') : copyField('service','Code service',r.service)) +
+      (create ? field('commitment','N° d’engagement juridique',r.commitment,'maxlength="80"') :
+        copyField('commitment','N° d’engagement juridique',r.commitment)) +
+      field('contact','Contact ou consigne de dépôt',r.contact,'maxlength="250"');
+  }
+
+  function modal(heading, html, action, submit='Enregistrer') {
+    $('dialog-title').textContent = heading;
+    $('fields').innerHTML = html;
+    $('error').hidden = true;
+    $('save').hidden = !action;
+    $('save').textContent = submit;
+    saveAction = action;
+    if (readonly) form.querySelectorAll('input,textarea,select').forEach(el => {
+      if (el.type === 'checkbox' || el.tagName === 'SELECT') el.disabled = true;
+      else el.readOnly = true;
+    });
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
+  function modify(r, section, data) {
+    return request('/' + r.id, {...data, section, revision:r.revision});
+  }
+
+  function recipient(r) {
+    modal('Destinataire sur Chorus Pro', summary(r) + routing(r) +
+      '<p class="wide">Vérifiez ces informations sur le bon de commande. Les modifications restent dans ce suivi et ne modifient pas la facture.</p>',
+      readonly || r.state === 'pending' ? null : data => modify(r, 'recipient', data));
+  }
+
+  function tracking(r) {
+    const deposited = !!r.deposited;
+    let html = summary(r);
+    if (r.document) html += field('number','Numéro de facture',r.number,'required maxlength="100"') +
+      field('issued','Date de facture',r.issued,`type="date" max="${today}" required`) +
+      field('amount','Montant TTC (€)',amount(r.total),'type="number" min="0.01" step="0.01" required') +
+      field('title','Objet ou stagiaire',r.title,'maxlength="250"');
+    if (ready(r) || deposited) html += `
+      <label class="wide ch-inline"><input type="checkbox" name="done" ${deposited?'checked':''}>Facture déposée sur Chorus Pro</label>
+      <label id="ch-deposit" ${deposited?'':'hidden'}>Date du dépôt
+        <input type="date" name="deposited" max="${today}" value="${esc(r.deposited || today)}" required ${deposited?'':'disabled'}></label>
+      ${field('reference','Référence Chorus Pro',r.reference,'maxlength="120"')}`;
+    html += area('notes','Notes de suivi', r.notes);
+    if (r.document) {
+      html += title('Règlement de la facture importée') +
+        `<label>Paiement<select name="status"><option value="unpaid">Non payée</option>
+          <option value="partially_paid">Partiellement payée</option><option value="paid">Payée</option></select></label>
+        <label id="ch-collected">Total encaissé (€)<input name="paid" type="number" step="0.01" min="0.01" max="${amount(r.total-1)}" required value="${r.payment==='partially_paid'?amount(r.paid):''}"></label>
+        <label id="ch-paid-on">Date de règlement<input type="date" name="paidOn" max="${today}" value="${esc(r.paidOn)}"></label>`;
+    } else if (r.qontoId) {
+      html += title('Paiement Qonto') + `<div>${payment(r)}</div><div>Encaissé <b>${money(r.paid)}</b>${sub('Solde ' + money(outstanding(r)))}</div>`;
+    }
+    modal('Suivi de la facture',html,readonly ? null : data => {
+      if (!data.done) data.deposited = '';
+      if (r.document && data.status !== 'partially_paid') data.paid = data.status === 'paid' ? data.amount : '0';
+      return modify(r,'tracking',data);
+    });
+    const f = form.elements;
+    if (f.done) f.done.onchange = () => {
+      $('deposit').hidden = f.deposited.disabled = !f.done.checked;
+    };
+    if (r.document) {
+      f.amount.oninput = () => { f.paid.max = amount(Math.round(Number(f.amount.value) * 100) - 1); };
+      f.status.value = r.payment;
+      f.status.onchange = () => {
+        $('collected').hidden = f.paid.disabled = f.status.value !== 'partially_paid';
+        $('paid-on').hidden = f.paidOn.disabled = f.status.value === 'unpaid';
+      };
+      f.status.onchange();
+    }
+  }
+
+  function upload(r={}) {
+    modal('Importer une facture PDF', (r.id ? summary(r) : '') +
+      '<label class="wide">Facture PDF · 10 Mo maximum<input type="file" name="pdf" accept="application/pdf,.pdf" required></label>' +
+      field('number','Numéro de facture','','required maxlength="100"') +
+      field('issued','Date de facture',today,`type="date" max="${today}" required`) +
+      field('amount','Montant TTC (€)',r.id ? amount(r.total) : '', 'type="number" min="0.01" step="0.01" required') +
+      field('title','Objet ou stagiaire',r.trainee,'maxlength="250"') + title('Destinataire') + routing(r) +
+      area('notes','Notes de suivi',r.notes) +
+      '<p class="wide">Le PDF reste dans ce suivi. Aucune facture ne sera émise dans Qonto.</p>',
+      (_, files) => {
+        if (files.get('pdf').size > 10 * 1024 * 1024) throw Error('Le PDF dépasse 10 Mo.');
+        if (r.id) files.set('id',r.id);
+        return request('/import',files);
+      }, 'Importer la facture');
+  }
+
+  function create(r={}) {
+    const requestId = crypto.randomUUID().replaceAll('-','');
+    const vat = Number(r.vat || 0);
+    const rates = [0,2.1,5.5,10,20].filter(v => !r.id || v === vat);
+    modal('Créer une facture Qonto', (r.id ? summary(r) :
+      '<p class="wide">Facture indépendante. Pour facturer une ligne de financement existante, cochez CHORUS sur la fiche stagiaire puis utilisez « Créer dans Qonto » sur cette ligne.</p>') +
+      routing(r, true) + field('street','Adresse de facturation',r.street,'required maxlength="160"',true) +
+      field('postcode','Code postal',r.postcode,'required maxlength="12"') + field('city','Ville',r.city,'required maxlength="100"') +
+      title('Prestation') + field('title','Libellé',r.title,'required maxlength="250"',true) +
+      area('description','Précisions à faire figurer sur la facture','',1200) +
+      field('amount','Montant TTC (€)',r.id ? amount(r.total) : '',`type="number" min="0.01" step="0.01" required ${r.id?'readonly':''}`) +
+      `<label>TVA<select name="vat" required>${rates.map(v => `<option value="${v}">${v === 0 ? '0 % · Formation exonérée' : v+' %'}</option>`).join('')}</select></label>` +
+      field('issued','Date de facture',today,`type="date" max="${today}" required`) +
+      field('due','Échéance',due,'type="date" required') +
+      '<div class="ch-callout wide">Paiement par virement. Le dépôt sur Chorus Pro reste manuel. Aucun e-mail ne sera envoyé par cette action.</div>' +
+      '<label class="wide ch-inline"><input type="checkbox" required>Je confirme le destinataire, le montant et la création définitive dans Qonto.</label>',
+      data => request('/qonto',{...data, id:r.id || '', requestId}), 'Créer la facture définitive');
+  }
+
+  async function download(r) {
+    for (let attempt=0; ; attempt++) {
+      try {
+        const response = await request('/'+r.id+'/pdf',undefined,true);
+        const file = await response.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(file);
+        a.download = (response.headers.get('content-disposition') || '').match(/filename="?([^";]+)/i)?.[1] || 'Facture.pdf';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href),60000);
+        notice('PDF classique téléchargé.', 'success');
+        return;
+      } catch (error) {
+        if (error.status !== 409 || attempt >= 4) throw error;
+        notice('Qonto prépare le PDF… Le téléchargement démarrera dès qu’il sera prêt.');
+        await new Promise(resolve => setTimeout(resolve,2400));
+      }
+    }
+  }
+
+  form.addEventListener('submit',async event => {
+    event.preventDefault();
+    if (busy || !saveAction || readonly) return;
+    busy = true;
+    const label = $('save').textContent;
+    $('save').textContent = 'Enregistrement…';
+    $('error').hidden = true;
+    const data = new FormData(form);
+    form.inert = true;
+    try {
+      const result = await saveAction(Object.fromEntries(data), data);
+      dialog.close();
+      if (result.id) reset();
+      notice(result.id ? 'Facture ajoutée à CHORUS.' : 'Suivi enregistré.', 'success');
+      await load();
+      if (result.id) {
+        const created = [...$('rows').querySelectorAll('tr[data-id]')].find(row => row.dataset.id === result.id);
+        created?.scrollIntoView({block:'nearest'});
+      }
+    } catch (error) {
+      if (dialog.open) {
+        $('error').hidden = false;
+        $('error').textContent = error.message;
+        $('error').scrollIntoView({block:'center'});
+      } else notice('Enregistrement effectué. Actualisez la liste.', 'error');
+      if (error.status >= 500 || error.status === 409 || !error.status) {
+        await load().catch(() => {});
+        if (rows.some(r => r.state === 'pending') && label === 'Créer la facture définitive') {
+          dialog.close();
+          reset();
+          notice('Création non confirmée. Utilisez « Vérifier le numéro » après vérification dans Qonto.', 'error');
+        }
+      }
+    } finally {
+      busy = false;
+      form.inert = false;
+      $('save').textContent = label;
+    }
+  });
+  dialog.addEventListener('cancel',e => { if (busy) e.preventDefault(); });
+  dialog.addEventListener('click',async e => {
+    if (e.target.closest('[data-dismiss]') && !busy) dialog.close();
+    const button = e.target.closest('[data-copy]');
+    if (!button) return;
+    const input = form.elements.namedItem(button.dataset.copy);
+    input.select();
+    if (!input.value) return;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      button.textContent = 'Copié';
+      setTimeout(() => {button.textContent = 'Copier';},1500);
+    } catch {
+      input.focus();
+      input.select();
+    }
+  });
+  $('rows').addEventListener('click',async e => {
+    const button = e.target.closest('[data-action]');
+    if (!button || busy) return;
+    const r = rows.find(row => row.id === button.closest('tr').dataset.id);
+    if (!r) return;
+    notice();
+    button.disabled = true;
+    try {
+      switch (button.dataset.action) {
+        case 'recipient': recipient(r); break;
+        case 'track': tracking(r); break;
+        case 'import': upload(r); break;
+        case 'create': create(r); break;
+        case 'pdf': await download(r); break;
+        case 'recover':
+          modal('Vérifier la création dans Qonto',summary(r) +
+            field('number','Numéro de la facture retrouvée dans Qonto','','maxlength="100" required',true) +
+            '<p class="wide">Vérifiez le montant et le destinataire dans Qonto. Cette vérification ne crée aucune facture.</p>',
+            data => request('/'+r.id+'/sync',data),'Rattacher la facture');
+          break;
+        case 'sync':
+          notice('Vérification du paiement dans Qonto…');
+          await request('/'+r.id+'/sync',{});
+          await load();
+          notice('Paiement Qonto actualisé.', 'success');
+      }
+    } catch (error) {
+      notice(error.message,'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $('stats').addEventListener('click',event => {
+    const button = event.target.closest('[data-stat]');
+    if (!button) return;
+    const next = button.dataset.stat;
+    const previous = stat;
+    reset();
+    stat = next === 'all' || previous === next ? '' : next;
+    render();
+  });
+  for (const id of ['query','payment','origin']) $(id).addEventListener('input',() => {
+    clearFocus();
+    render();
+  });
+  $('clear').onclick = reset;
+  $('import')?.addEventListener('click',() => upload());
+  $('create')?.addEventListener('click',() => create());
+  async function refresh(force=false) {
+    $('refresh').disabled = true;
+    notice();
+    try {
+      await load();
+      // Linked invoices use the existing billing job/webhooks. Standalone
+      // invoices have no billing line, so reconcile stale open ones on visit.
+      if (!readonly) {
+        const stale = rows.filter(r => r.qontoId && !r.lineId && ready(r) && !settled(r)
+          && (force || !r.synced || Date.now() - Date.parse(r.synced) > 300000))
+          .sort((a,b) => (a.synced || '').localeCompare(b.synced || ''));
+        let errors = 0;
+        for (const row of stale.slice(0,20)) {
+          if (dialog.open || document.hidden) break;
+          try { await request('/'+row.id+'/sync',{}); } catch { errors++; }
+        }
+        if (stale.length && !dialog.open) await load();
+        if (errors) notice('Certaines factures n’ont pas pu être actualisées dans Qonto. Les derniers montants connus restent affichés.','error');
+      }
+    } catch (error) {
+      notice(error.message,'error');
+      if (!rows.length) $('rows').textContent = '';
+    } finally {
+      $('refresh').disabled = false;
+    }
+  }
+  $('refresh').onclick = () => refresh(true);
+  document.addEventListener('visibilitychange',() => {
+    if (!document.hidden && !dialog.open && !$('refresh').disabled) refresh();
+  });
+  refresh();
+})();
