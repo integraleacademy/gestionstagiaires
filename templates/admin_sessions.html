@@ -10,6 +10,10 @@
   .pill-financial-closed{background:#dcfce7;color:#166534;border:1px solid #86efac;}
   .pill-financial-open{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;}
 
+  .session-card.session-card--ended.session-card--financial-review{border-color:#b45309;}
+  .pill-financial-review{background:#fffbeb;color:#92400e;border:1px solid #fcd34d;}
+  .session-tags .pill-financial-open,.session-tags .pill-financial-closed{white-space:normal;overflow-wrap:anywhere;max-width:100%;}
+
   .sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important;}
 
   .admin-actions[hidden],
@@ -2563,7 +2567,7 @@
       const r = await fetch(`/api/sessions/${sid}/delete`, { method:"POST" });
       const res = await r.json();
       if(!r.ok || !res.ok){
-        alert("Erreur suppression session");
+        alert(res.error || "Erreur suppression session");
         return;
       }
       window.location.reload();

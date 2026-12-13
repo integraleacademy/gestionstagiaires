@@ -43,7 +43,9 @@
   {% set docs_total = s.total or 0 %}
   {% set cnaps_done = s.cnaps_accepted_count or 0 %}
   {% set cnaps_total = s.total or 0 %}
-  <article class="card session-card session-card--{{ s.status_key }}{% if s.status_key == "ended" and s.financial_overview %} session-card--financial-{{ "closed" if s.financial_overview.closed else "open" }}{% endif %} training-{{ s.training_type_class }}{% if 'VAE' in training_upper %} training-vae{% endif %}{% if s.show_cash_payment_alert %} has-cash-alert session-card--alert{% endif %}" data-session-id="{{ s.id }}" data-session-training-type="{{ training_upper }}">
+  {% set balance = s.financial_overview if s.status_key == 'ended' else none %}
+  {% set review = balance and (balance.checks or balance.unverified) %}
+  <article class="card session-card session-card--{{ s.status_key }}{% if s.status_key == "ended" and s.financial_overview %} session-card--financial-{{ "closed" if s.financial_overview.closed else "open" }}{% endif %}{% if review %} session-card--financial-review{% endif %} training-{{ s.training_type_class }}{% if 'VAE' in training_upper %} training-vae{% endif %}{% if s.show_cash_payment_alert %} has-cash-alert session-card--alert{% endif %}" data-session-id="{{ s.id }}" data-session-training-type="{{ training_upper }}">
     <div class="session-card__header">
       <div class="session-card__identity">
         <h2 class="session-card__title {% if not is_read_only and not s.get('catalogue_source', {}).get('name') %}session-name-editable{% endif %}"
@@ -57,8 +59,12 @@
           <span class="pill pill-training">{{ "AFC APS + SSIAP 1" if s.afc_enabled else ("CHAUFFEUR VTC" if training_upper == "VTC" else s.training_type) }}</span>
           <span class="pill pill-status pill-status--{{ s.status_key }}">{{ s.status_label }}</span>
           {% if s.tuition_label %}<span class="pill">Tarif · {{ s.tuition_label }}</span>{% endif %}
-          {% if s.status_key == 'ended' and s.financial_overview %}
-          <a class="pill pill-financial-{{ 'closed' if s.financial_overview.closed else 'open' }}" href="{{ url_for('admin_session_financial_report', session_id=s.id) }}" title="Reste à encaisser hors CPF : {{ '%.2f'|format(s.financial_overview.remaining) }} €{% if s.financial_overview.unverified %} · {{ '%.2f'|format(s.financial_overview.unverified) }} € à vérifier{% endif %}">{{ 'Clôturée' if s.financial_overview.closed else ('Paiements à vérifier' if s.financial_overview.unverified else 'Non clôturée') }}</a>
+          {% if balance %}
+          <a class="pill pill-financial-{{ 'closed' if balance.closed else 'open' }}{% if review %} pill-financial-review{% endif %}" href="{{ url_for('admin_session_financial_report', session_id=s.id) }}" title="Ouvrir le bilan financier. Les règlements CPF sont suivis séparément.">
+            Hors CPF
+            {% if balance.remaining or not review %} · Reste {{ ('%.2f'|format(balance.remaining))|replace('.', ',') }} €{% endif %}
+            {% if balance.unverified %} · {{ ('%.2f'|format(balance.unverified))|replace('.', ',') }} € à vérifier{% elif balance.checks %} · À vérifier{% endif %}
+          </a>
           {% endif %}
           {% if s.session_dossier_complete %}<span class="pill pill-complete">Dossier complet</span>{% endif %}
         </div>

@@ -312,7 +312,7 @@ if(financementDetails){
     const total = cpfVal + personalVal + otherVal;
 
     const priceRaw = parseAmount(trainingPrice?.value);
-    const price = priceRaw > 0 ? priceRaw : computeDefaultPrice();
+    const price = trainingPrice?.value?.trim() ? priceRaw : computeDefaultPrice();
 
     totalLine.textContent = `TOTAL (calcul automatique) : ${formatEuros(total)} € / ${formatEuros(price)} € (prix de la formation).`;
 
@@ -1931,6 +1931,12 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   function canonicalInvoiceEntry(l){return l?.qonto_invoice || null;}
   function lineHasExternalInvoice(l){return !(l.qontoInvoiceId||l.qontoDraftId)&&['external_generated','external','generated_externally'].includes(String(l.invoiceStatus||'').toLowerCase());}
   function lineHasGeneratedInvoice(l){return !!(l.qontoInvoiceId||l.qontoDraftId)||['external_generated','external','generated_externally'].includes(String(l.invoiceStatus||'').toLowerCase());}
+  function lineCountsAsInvoiced(line){
+    const status=String(line.invoiceStatus||line.qontoStatus||line.qonto_status||'').trim().toLowerCase();
+    if(['draft','canceled','cancelled','deleted'].includes(status))return false;
+    if(!status&&line.qontoDraftId&&!line.qontoInvoiceId)return false;
+    return lineHasGeneratedInvoice(line);
+  }
   function invoiceOriginBadges(lines){
     const generated=(lines||[]).filter(l=>!isCpfQontoLine(l)&&lineHasGeneratedInvoice(l));
     const hasQonto=generated.some(l=>!!(l.qontoInvoiceId||l.qontoDraftId));
@@ -1993,13 +1999,13 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   function computeFinance(lines){
     const parseMoneyValue=(value)=>{const n=parseFloat(String(value||'').replace(',','.').trim());return Number.isNaN(n)?0:n;};
     const defaultPrice=()=>parseMoneyValue(document.getElementById('financementDetails')?.dataset.defaultPrice);
-    const prixFormation=parseMoneyValue(trainingPrice?.value)||defaultPrice();
+    const prixFormation=trainingPrice?.value?.trim()?parseMoneyValue(trainingPrice.value):defaultPrice();
     const montantCpf=parseMoneyValue(cpfAmount?.value), montantPersonnel=parseMoneyValue(personalAmount?.value), montantAutre=parseMoneyValue(otherAmount?.value);
     const totalFinancement=montantCpf+montantPersonnel+montantAutre;
     const objectifFacturation=(montantPersonnel+montantAutre)>0?(montantPersonnel+montantAutre):(totalFinancement>0?0:prixFormation);
     const active=lines.filter(l=>!['canceled','cancelled','deleted'].includes(String(l.invoiceStatus||'').toLowerCase()));
     const billable=active.filter(l=>!isCpfQontoLine(l));
-    const invoiced=billable.filter(lineHasGeneratedInvoice);
+    const invoiced=billable.filter(lineCountsAsInvoiced);
     const totalFacture=invoiced.reduce((a,l)=>a+lineAmount(l),0);
     const qontoPaid=billable.reduce((a,l)=>a+linePaid(l),0);
     const cashInstallmentsTotal=window.getFinanceCashInstallmentsTotal?window.getFinanceCashInstallmentsTotal():0;
@@ -2098,6 +2104,21 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
             : '<span class="muted">Suivre cette facture dans l’onglet CHORUS</span>'}
         </div>`;
   }
+  function renderChorusControls(lines){
+    const area=document.getElementById('financeChorus');
+    const list=document.getElementById('financeChorusLines');
+    if(!area || !list) return false;
+    const available=lines.filter(line=>typeof line.chorusId==='string' && !isCpfQontoLine(line));
+    area.hidden=!available.length;
+    area.style.display=available.length?'':'none';
+    list.innerHTML=available.map(line=>{
+      const label=line.financeurName||line.financingLabel||line.financingType||'Financement';
+      const reference=line.qontoInvoiceNumber || (line.invoicePartIndex ? 'Partie '+line.invoicePartIndex : '');
+      const title=[label,reference,fmtMoney(lineAmount(line))].filter(Boolean).join(' · ');
+      return `<div style="padding:8px 0;overflow-wrap:anywhere"><strong>${esc(title)}</strong>${chorusToggle(line)}</div>`;
+    }).join('');
+    return true;
+  }
   function renderSummary(c){
     updateAccordionSummaries(currentLines,c);
     const personalFundingFact=statusFromRatio(c.personalFundingInvoiced,c.personalFundingPlanned,{none:'Non facturé',zero:'Non facturé',partial:'Partiellement facturé',done:'Facturé',over:'Surfacturé'});
@@ -2174,13 +2195,13 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     document.getElementById('financeProgressPanel').innerHTML=`<div class="finance-progress-row"><strong>Facturation</strong><div class="finance-progress-track"><div class="finance-progress-fill" style="width:${Math.min(c.progressFacturation,100)}%"></div></div><strong>${Math.round(c.progressFacturation)}%</strong></div><div class="finance-progress-row"><strong>Paiement</strong><div class="finance-progress-track"><div class="finance-progress-fill ${c.progressPaiement>=100?'finance-progress-fill--green':'finance-progress-fill--orange'}" style="width:${Math.min(c.progressPaiement,100)}%"></div></div><strong>${Math.round(c.progressPaiement)}%</strong></div>`;
   }
   function setAccordionHint(id,text,tone='blue'){const el=document.getElementById(id);if(!el)return;el.textContent=text;el.className=`finance-accordion-hint finance-badge--${tone}`;}
-  function updateAccordionSummaries(lines,c){const invoiceCount=lines.filter(lineHasGeneratedInvoice).length;setAccordionHint('financeSettingsSummary',`CPF ${fmtMoney(c.montantCpf)} · Personnel ${fmtMoney(c.montantPersonnel)}`,'blue');setAccordionHint('financeInvoicesSummary',`${invoiceCount}/${lines.length} factures générées`,invoiceCount===lines.length&&lines.length?'green':(invoiceCount?'orange':'red'));setAccordionHint('financePaymentsSummary',`${fmtMoney(c.totalPaye)} encaissé · reste ${fmtMoney(Math.max(c.resteAPayer,0))}`,c.resteAPayer<=0&&c.objectifFacturation>0?'green':(c.totalPaye>0?'orange':'red'));const installmentHint=c.totalMensualites?`${c.mensualitesPayees} mensualités payées sur ${c.totalMensualites}${c.nombreRejets?' · rejet à traiter':(c.nombreRejetsTraites?' · rejet traité':'')}`:'Aucun échéancier';setAccordionHint('financeInstallmentsSummary',installmentHint,c.nombreRejets?'red':(c.totalMensualites&&c.mensualitesPayees===c.totalMensualites?'green':(c.nombreRejetsTraites?'blue':(c.totalMensualites?'orange':'gray'))));}
+  function updateAccordionSummaries(lines,c){const invoiceCount=lines.filter(lineCountsAsInvoiced).length;setAccordionHint('financeSettingsSummary',`CPF ${fmtMoney(c.montantCpf)} · Personnel ${fmtMoney(c.montantPersonnel)}`,'blue');setAccordionHint('financeInvoicesSummary',`${invoiceCount}/${lines.length} factures générées`,invoiceCount===lines.length&&lines.length?'green':(invoiceCount?'orange':'red'));setAccordionHint('financePaymentsSummary',`${fmtMoney(c.totalPaye)} encaissé · reste ${fmtMoney(Math.max(c.resteAPayer,0))}`,c.resteAPayer<=0&&c.objectifFacturation>0?'green':(c.totalPaye>0?'orange':'red'));const installmentHint=c.totalMensualites?`${c.mensualitesPayees} mensualités payées sur ${c.totalMensualites}${c.nombreRejets?' · rejet à traiter':(c.nombreRejetsTraites?' · rejet traité':'')}`:'Aucun échéancier';setAccordionHint('financeInstallmentsSummary',installmentHint,c.nombreRejets?'red':(c.totalMensualites&&c.mensualitesPayees===c.totalMensualites?'green':(c.nombreRejetsTraites?'blue':(c.totalMensualites?'orange':'gray'))));}
   function renderBreakdown(lines,c){
     const defs=[['CPF',c.montantCpf,'finance-line--cpf'],['Personnel',c.montantPersonnel,'finance-line--personal'],['Autre financement',c.montantAutre,'finance-line--other']];
     document.getElementById('financeBreakdown').innerHTML=defs.map(([name,planned,typeClass])=>{
       const related=lines.filter(l=>(l.financeurName||l.financingLabel||l.financingType||'').toLowerCase().includes(name.split(' ')[0].toLowerCase())||(name==='Personnel'&&String(l.financingType).includes('PERSONNEL'))||(name==='CPF'&&isCpfQontoLine(l))||(name.startsWith('Autre')&&String(l.financingType).includes('AUTRE')));
       const bucket=currentFinancialSummary?.by_financer?.[name==='CPF'?'CPF':(name==='Personnel'?'PERSONNEL':'AUTRE')];
-      const inv=bucket?Number(bucket.invoiced_amount_cents||0)/100:related.filter(lineHasGeneratedInvoice).reduce((a,l)=>a+lineAmount(l),0);
+      const inv=bucket?Number(bucket.invoiced_amount_cents||0)/100:related.filter(lineCountsAsInvoiced).reduce((a,l)=>a+lineAmount(l),0);
       const paid=bucket?Number(bucket.paid_amount_cents||0)/100:related.reduce((a,l)=>a+linePaid(l),0);
       const external=Boolean(bucket?.externally_managed);
       const qontoTracked=external&&Boolean(bucket?.qonto_tracked);
@@ -3046,6 +3067,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       scheduleQontoDebitBtn.textContent=candidates.some(pendingQontoDebitScheduling)?'Reprendre la programmation':'Programmer un prélèvement';
     }
     const c=computeFinance(lines); renderFinancingValidation(c, lines); renderSummary(c); renderBreakdown(lines,c); renderAlerts(lines,c); renderPayments(lines,c); renderInstallments(c);
+    const hasChorusPanel=renderChorusControls(lines);
     if(!lines.length){ box.innerHTML = '<div class="finance-empty">Aucune ligne de facturation disponible. Vérifiez les montants de financement.</div>'; return; }
     box.innerHTML = lines.map(l=>{
       const has = !!(l.qontoInvoiceId || l.qontoDraftId);
@@ -3053,12 +3075,12 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const external = lineHasExternalInvoice(l);
       const rowTone = invoiceBadge(l)==='green'?'finance-line--paid':(invoiceBadge(l)==='orange'?'finance-line--unpaid':(invoiceBadge(l)==='red'?'finance-line--danger':'finance-line--info'));
       const id = esc(l.id);
-      const chorus = typeof l.chorusId === 'string' ? chorusToggle(l) : '';
+      const chorus = !hasChorusPanel && typeof l.chorusId === 'string' ? chorusToggle(l) : '';
       const view = has ? `<a class="qonto-action-btn qonto-action-btn--secondary" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener" data-action-control><span aria-hidden="true">👁</span> Voir</a>` : '';
       const create = !cpfTrackingOnly && !lineHasGeneratedInvoice(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-create="${id}" data-action-control><span aria-hidden="true">🧾</span> ${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer facture'}</button>` : '';
       const sync = has && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-sync-line="${id}" data-action-control><span aria-hidden="true">↻</span> Synchroniser</button>` : '';
       const finalize = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-finalize="${id}" data-action-control><span aria-hidden="true">✓</span> Finaliser le brouillon</button>` : '';
-      const reset = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--danger qonto-desktop-secondary" data-reset="${id}" data-action-control><span aria-hidden="true">✕</span> Annuler le brouillon</button>` : '';
+      const reset = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--danger qonto-desktop-secondary" data-reset="${id}" data-action-control><span aria-hidden="true">✕</span> Dissocier le brouillon</button>` : '';
       const send = !cpfTrackingOnly && has && ['finalized'].includes(l.invoiceStatus) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-send="${id}" data-action-control><span aria-hidden="true">✉</span> Envoyer par Qonto</button>` : '';
       const resendMandate = !cpfTrackingOnly && lineHasPendingMandate(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary qonto-desktop-secondary" data-mandate="${id}" data-action-control><span aria-hidden="true">✉</span> Renvoyer le mandat de prélèvement</button>` : '';
       const schedule = !cpfTrackingOnly && l.paymentMode==='sepa_direct_debit' ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-schedule="${id}" data-action-control><span aria-hidden="true">📅</span> Échéancier</button>` : '';
@@ -3651,7 +3673,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     try{
       if(action.dataset.create){ const line = currentLines.find(l=>l.id===id); if(line) openGenerateInvoiceModal(line); return; }
       if(action.dataset.schedule){ const line=currentLines.find(l=>l.id===id); if(line){document.body.insertAdjacentHTML('beforeend',`<div class="billing-modal-overlay no-print" role="dialog" aria-modal="true"><div class="billing-modal">${renderScheduleModal(line)}</div></div>`); document.querySelectorAll('[data-modal-close]').forEach(btn=>btn.onclick=closeBillingModal);} return; }
-      if(action.dataset.reset && !confirm('Voulez-vous vraiment annuler ce brouillon Qonto ? Cette action est irréversible.')) return;
+      if(action.dataset.reset && !confirm('Dissocier ce brouillon localement ? Aucune annulation dans Qonto. Vérifiez le brouillon dans Qonto avant toute nouvelle émission.')) return;
       const original = action.innerHTML;
       setRowBusy(action,true);
       action.innerHTML = '<span aria-hidden="true">⏳</span> Traitement…';
@@ -3660,7 +3682,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       if(action.dataset.syncLine){ const syncData=await billingApi('/api/billing/sync-qonto',{lineId:id,source:'admin_trainee'}); const paid=syncData?.invoice?.paid_amount_cents ?? syncData?.invoice?.amount_paid_cents; successMessage = paid!=null ? `Facture Qonto synchronisée — ${fmtMoney(paid/100)} encaissés` : 'Facture Qonto synchronisée.'; }
       if(action.dataset.finalize){ await billingApi('/api/billing/finalize',{lineId:id,source:'admin_trainee'}); successMessage = 'Brouillon Qonto finalisé.'; }
       if(action.dataset.send){ await billingApi('/api/billing/send',{lineId:id,source:'admin_trainee'}); successMessage = 'Facture envoyée par Qonto.'; }
-      if(action.dataset.reset){ await billingApi('/api/billing/cancel-or-reset',{lineId:id,source:'admin_trainee'}); successMessage = 'Brouillon Qonto annulé.'; }
+      if(action.dataset.reset){ await billingApi('/api/billing/cancel-or-reset',{lineId:id,source:'admin_trainee'}); successMessage = 'Brouillon dissocié localement. Aucune annulation dans Qonto.'; }
       action.innerHTML = original;
       await load();
       showQontoFeedback(successMessage);
@@ -4252,24 +4274,52 @@ phoneRelanceForm?.addEventListener("submit", async (e)=>{
     if(hash) history.replaceState(null, "", `#${hash}`);
   });
 
-  async function updateTrainee(payload){
-  const saveIndicator = document.getElementById("financeSaveIndicator");
-  if(saveIndicator){ saveIndicator.textContent = "Sauvegarde en cours…"; saveIndicator.className = "finance-save-indicator is-saving"; }
-  try{
-    const res = await fetch(`/api/sessions/${sheetContext.sessionId}/stagiaires/${sheetContext.traineeId}/update`, {
-      method:"POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify(payload)
-    });
-    const json = await res.json();
-    if(!res.ok || json.ok === false) throw new Error(json.error || json.message || "Erreur de sauvegarde");
-    if(saveIndicator){ saveIndicator.textContent = "Sauvegardé"; saveIndicator.className = "finance-save-indicator is-saved"; }
-    return json;
-  }catch(error){
-    if(saveIndicator){ saveIndicator.textContent = "Erreur de sauvegarde"; saveIndicator.className = "finance-save-indicator is-error"; }
-    throw error;
+  // Serialize edits made in this tab, including rapid changes to related funding fields.
+  let pendingSheetSave = Promise.resolve();
+  function updateTrainee(payload){
+    const job = pendingSheetSave.then(()=>persistTraineeEdit(payload));
+    pendingSheetSave = job.catch(()=>{});
+    return job;
   }
-}
+
+  async function persistTraineeEdit(payload){
+    const indicator = document.getElementById("financeSaveIndicator");
+    if(indicator){ indicator.textContent="Sauvegarde en cours…"; indicator.className="finance-save-indicator is-saving"; }
+    const fields = Object.keys(payload);
+    const field = fields.length===1 ? fields[0] : null;
+    const tokens = sheetContext.editRevisions || {};
+    const previous = field ? tokens[field] : null;
+    const headers = {"Content-Type":"application/json"};
+    if(previous) headers["X-Trainee-Revision"]=previous;
+    try{
+      const res = await fetch(`/api/sessions/${sheetContext.sessionId}/stagiaires/${sheetContext.traineeId}/update`, {
+        method:"POST", headers, body: JSON.stringify(payload)
+      });
+      const json = await res.json();
+      if(!res.ok || json.ok===false) throw new Error(json.message || json.error || "Erreur de sauvegarde");
+      if(previous && json.field_revisions){
+        // Do not advance fields changed in a different tab.
+        for(const [key, token] of Object.entries(tokens)){
+          if(token===previous && json.field_revisions[key]) tokens[key] = json.field_revisions[key];
+        }
+      }
+      if(indicator){ indicator.textContent="Sauvegardé"; indicator.className="finance-save-indicator is-saved"; }
+      return json;
+    }catch(error){
+      if(indicator){ indicator.textContent="Erreur de sauvegarde"; indicator.className="finance-save-indicator is-error"; }
+      let warning=document.getElementById("sheetSaveWarning");
+      if(!warning){
+        warning=document.createElement("div");
+        warning.id="sheetSaveWarning";
+        warning.setAttribute("role","alert");
+        warning.style.cssText="position:fixed;bottom:1rem;left:1rem;max-width:min(32rem,calc(100vw - 2rem));box-sizing:border-box;z-index:11000;background:#7f1d1d;color:white;padding:1rem;border-radius:.75rem;line-height:1.45";
+        document.body.appendChild(warning);
+      }
+      warning.textContent=error.message && /Rechargez/.test(error.message) ? error.message :
+        "Une modification n’a pas pu être confirmée. Gardez une copie de votre saisie et vérifiez la fiche avant de recommencer.";
+      throw error;
+    }
+  }
 
   const registrationCancelledCheckbox = document.getElementById("registrationCancelledCheckbox");
   const registrationCancelledControl = document.getElementById("registrationCancelledControl");

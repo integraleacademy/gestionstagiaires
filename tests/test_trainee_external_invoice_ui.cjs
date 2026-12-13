@@ -29,7 +29,7 @@ function setup() {
     renderFinancingValidation: () => {}, renderSummary: () => {},
     renderBreakdown: () => {}, renderAlerts: () => {}, renderPayments: () => {},
     renderInstallments: () => {},
-    document: {body: {insertAdjacentHTML() {context.opened++;}}},
+    document: {getElementById: () => null, body: {insertAdjacentHTML() {context.opened++;}}},
     window: {},
     showQontoFeedback: message => context.feedback.push(message),
     modalMessage: message => context.feedback.push(message),
@@ -39,11 +39,35 @@ function setup() {
   for (const name of ['statusFromRatio', 'paymentBadge', 'canonicalInvoiceEntry', 'lineHasExternalInvoice', 'lineHasGeneratedInvoice',
     'lineAmount', 'linePaid', 'lineRemaining', 'linePaymentStatus', 'invoiceStatusLabel',
     'invoiceBadge', 'badge', 'renderInvoiceModalContent', 'openGenerateInvoiceModal',
-    'createCurrentInvoice', 'financePaymentRows', 'render']) {
+    'createCurrentInvoice', 'financePaymentRows', 'chorusToggle', 'renderChorusControls', 'render']) {
     vm.runInContext(source(name), context);
   }
   return context;
 }
+
+test('CHORUS shows one control per eligible non-CPF line before the folded invoices', () => {
+  const ui = setup();
+  const panel = {style:{}}, items = {};
+  ui.document.getElementById = id => ({financeChorus:panel, financeChorusLines:items})[id];
+  const lines = [
+    {id:'first', financingType:'PERSONNEL', chorusId:'tracked', amount:700},
+    {id:'second', financingType:'AUTRE', chorusId:'', amount:950, financeurName:'<Exemple>'},
+    {id:'cpf', financingType:'CPF', chorusId:'cpf-id', amount:250},
+    {id:'hidden', financingType:'AUTRE', amount:120},
+  ];
+  ui.render(lines);
+  assert.equal(panel.hidden, false);
+  assert.equal((items.innerHTML.match(/data-chorus-line=/g)||[]).length, 2);
+  assert.doesNotMatch(ui.box.innerHTML, /data-chorus-line=/);
+  assert.match(items.innerHTML, /invoice=tracked/);
+  assert.match(items.innerHTML, /&lt;Exemple&gt;/);
+  ui.readOnly = true;
+  ui.renderChorusControls(lines);
+  assert.equal((items.innerHTML.match(/disabled/g)||[]).length, 2);
+  ui.renderChorusControls([]);
+  assert.equal(panel.hidden, true);
+  assert.equal(items.innerHTML, '');
+});
 
 for (const status of ['external_generated', 'external', 'generated_externally']) {
   test(`external invoice ${status} has no create/PDF action and is clearly labelled`, async () => {
@@ -206,4 +230,15 @@ test('the trainee sheet issues the chosen company invoice and reloads the billab
   ui.render(ui.currentLines);
   assert.match(ui.box.innerHTML, /data-create="company_p2"[^>]*>.*?Facturer le solde/);
   assert.doesNotMatch(ui.box.innerHTML, /data-create="company"/);
+});
+
+test('drafts block duplicate generation without inflating issued totals', () => {
+  const ui = setup();
+  vm.runInContext(source('lineCountsAsInvoiced'), ui);
+  const draft = {qontoInvoiceId: 'test', invoiceStatus: 'draft'};
+  assert.equal(ui.lineHasGeneratedInvoice(draft), true);
+  assert.equal(ui.lineCountsAsInvoiced(draft), false);
+  assert.equal(ui.lineCountsAsInvoiced({qontoDraftId:'A'}), false);
+  assert.equal(ui.lineCountsAsInvoiced({...draft, invoiceStatus:'finalized'}), true);
+  assert.equal(ui.lineCountsAsInvoiced({invoiceStatus:'external_generated'}), true);
 });
