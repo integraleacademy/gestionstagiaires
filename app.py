@@ -26875,6 +26875,35 @@ def _session_collection_overview(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _financial_status(line):
+    return str(line.get("invoiceStatus") or line.get("qontoStatus") or
+               line.get("qonto_status") or "").strip().lower()
+
+
+def _is_unissued_draft(line):
+    status = _financial_status(line)
+    return status == "draft" or (not status and bool(line.get("qontoDraftId")) and not line.get("qontoInvoiceId"))
+
+
+def _distinct_financial_lines(lines):
+    """Collapse identical copies within one registration, never by amount or name.
+
+    Do not select an arbitrary winner for conflicting snapshots. Leave those
+    visible for reconciliation. Never modify the invoice store or its history.
+    """
+    seen = {}
+    for line in lines:
+        bank_id = str(line.get("qontoInvoiceId") or line.get("qontoDraftId") or "").strip()
+        if bank_id:
+            copies = seen.setdefault(bank_id, [])
+            if copies:
+                snapshot = {k: v for k, v in line.items() if k != "id"}
+                if any(snapshot == {k: v for k, v in prior.items() if k != "id"} for prior in copies):
+                    continue
+            copies.append(line)
+        yield line
+
+
 def _session_financial_report(
     data: Dict[str, Any], session_item: Dict[str, Any], *,
     session_lines: Optional[List[Dict[str, Any]]] = None, include_cpf: bool = True,
@@ -26904,7 +26933,7 @@ def _session_financial_report(
         other = max(_parse_financial_amount(trainee.get("other_financing_amount") or trainee.get("other_amount")), 0)
         funding = cpf + personal + other
         gap = price - funding
-        trainee_lines = lines_by_trainee.get(trainee_id, [])
+        trainee_lines = list(_distinct_financial_lines(lines_by_trainee.get(trainee_id, [])))
         # Reuse the same rollup as the trainee's "Financement" tab.  Besides
         # Qonto invoice amounts, it includes cash instalments, manual payments
         # and paid direct-debit instalments.  The session report previously
@@ -26924,6 +26953,8 @@ def _session_financial_report(
         invoice_paid_by_financer = {"CPF": 0, "PERSONNEL": 0, "AUTRE": 0}
         row_has_unknown_payment = False
         for line in trainee_lines:
+            if _financial_status(line) in {"canceled", "cancelled", "deleted"}:
+                continue
             invoice_status = _normalize_billing_invoice_status(line.get("invoiceStatus") or "not_invoiced")
             external = invoice_status == "external_generated"
             financer_type = "CPF" if is_cpf_billing_context(line) else ("AUTRE" if "AUTRE" in str(line.get("financingType") or "").upper() else "PERSONNEL")
@@ -41915,7 +41946,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
     t["no_permis"] = bool(t.get("no_permis"))
     t["no_bac_diploma"] = bool(t.get("no_bac_diploma"))
     t["force_dossier_complete"] = bool(t.get("force_dossier_complete"))
-    if not (str(t.get("training_price") or "").strip()) and default_price is not None:
+    if (t.get("training_price") is None or not str(t["training_price"]).strip()) and default_price is not None:
         t["training_price"] = default_price
 
     # ✅ dossier_status cohérent avec les docs requis
@@ -45713,8 +45744,8 @@ def calculate_trainee_financial_summary(
         manual_paid_total_cents += cash_paid_total_cents
         by_financer['PERSONNEL']['paid_amount_cents'] += cash_paid_total_cents
 
-    for line in lines:
-        invoice_status = str(line.get('invoiceStatus') or line.get('qontoStatus') or '').lower()
+    for line in _distinct_financial_lines(lines):
+        invoice_status = _financial_status(line)
         if invoice_status in {'canceled', 'cancelled', 'deleted'}:
             continue
         financing_text = str(line.get('financingType') or line.get('financeurName') or '').upper()
@@ -45740,7 +45771,8 @@ def calculate_trainee_financial_summary(
                     bucket['invoiced_amount_cents'] = 0
                     bucket['paid_amount_cents'] = 0
                 bucket['qonto_tracked'] = True
-                bucket['invoiced_amount_cents'] += total_cents
+                if not _is_unissued_draft(line):
+                    bucket['invoiced_amount_cents'] += total_cents
                 bucket['paid_amount_cents'] += paid_cents
                 bucket['invoice_id'] = invoice_id
                 bucket['invoice_number'] = frontend_invoice.get('invoice_number') or invoice_id
@@ -45773,9 +45805,12 @@ def calculate_trainee_financial_summary(
             status = _tracked_payment_status(total_cents, paid_cents)
             if not paid_cents and frontend_invoice['payment_status'] in {'draft', 'canceled', 'cancelled', 'control'}:
                 status = frontend_invoice['payment_status']
-            invoiced_total_cents += total_cents
+            # A draft reserves a billing line but is not an issued invoice.
+            # Verified receipts remain independent from document finalization.
+            if not _is_unissued_draft(line):
+                invoiced_total_cents += total_cents
+                by_financer[financer]['invoiced_amount_cents'] += total_cents
             qonto_paid_total_cents += paid_cents
-            by_financer[financer]['invoiced_amount_cents'] += total_cents
             by_financer[financer]['paid_amount_cents'] += paid_cents
             if paid_cents > 0:
                 qonto_payment_entries.append({
@@ -56094,7 +56129,7 @@ def admin_trainee_summary(session_id: str, trainee_id: str):
         formation_dates=formation_dates,
         is_vtc=("VTC" in (_session_get(s, "training_type", "") or "").upper()),
         summary_training_badge=summary_training_badge,
-        summary_training_price=t.get("training_price") or default_price,
+        summary_training_price=default_price if t.get("training_price") in (None, "") else t["training_price"],
     )
 
 

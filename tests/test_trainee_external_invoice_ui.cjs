@@ -207,3 +207,14 @@ test('the trainee sheet issues the chosen company invoice and reloads the billab
   assert.match(ui.box.innerHTML, /data-create="company_p2"[^>]*>.*?Facturer le solde/);
   assert.doesNotMatch(ui.box.innerHTML, /data-create="company"/);
 });
+
+test('drafts block duplicate generation without inflating issued totals', () => {
+  const ui = setup();
+  vm.runInContext(source('lineCountsAsInvoiced'), ui);
+  const draft = {qontoInvoiceId: 'test', invoiceStatus: 'draft'};
+  assert.equal(ui.lineHasGeneratedInvoice(draft), true);
+  assert.equal(ui.lineCountsAsInvoiced(draft), false);
+  assert.equal(ui.lineCountsAsInvoiced({qontoDraftId:'A'}), false);
+  assert.equal(ui.lineCountsAsInvoiced({...draft, invoiceStatus:'finalized'}), true);
+  assert.equal(ui.lineCountsAsInvoiced({invoiceStatus:'external_generated'}), true);
+});

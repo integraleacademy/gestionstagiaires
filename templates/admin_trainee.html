@@ -1853,7 +1853,7 @@
             <div class="finance-field finance-field-card finance-field-card--other"><div class="label">Montant autre</div><input id="otherAmount" type="number" min="0" step="0.01" value="{{ trainee.other_amount or '' }}" {{ financing_read_only_attr }}><div class="hint">OPCO, entreprise, France Travail…</div></div>
           </div>
           <div class="finance-edit-grid finance-edit-grid--wide">
-            <div class="finance-field"><div class="label">Tarif formation</div><input id="trainingPrice" type="number" min="0" step="0.01" value="{{ trainee.training_price or default_training_price or '' }}" {{ financing_read_only_attr }}><div class="hint">Tarif par défaut automatiquement repris si le champ est vide.</div></div>
+            <div class="finance-field"><div class="label">Tarif formation</div><input id="trainingPrice" type="number" min="0" step="0.01" value="{{ trainee.training_price if trainee.training_price is defined and trainee.training_price not in (none, '') else (default_training_price if default_training_price is defined and default_training_price is not none else '') }}" {{ financing_read_only_attr }}><div class="hint">Tarif par défaut automatiquement repris si le champ est vide.</div></div>
             <div class="finance-field"><div class="label">Ajustement suivi des ventes</div><input id="salesTrackingAmount" type="number" min="0" step="0.01" value="{{ trainee.sales_tracking_amount or '' }}" placeholder="Ex : 1350" {{ financing_read_only_attr }}><div id="paymentTotalLine" class="hint" style="font-weight:900;margin-top:6px;"></div><div id="paymentDiffLine" class="hint"></div></div>
           </div>
           <div class="finance-field" style="margin-top:12px;"><div class="label">Commentaire financement</div><input id="financementComment" type="text" value="{{ trainee.financement_comment or '' }}" placeholder="Ex : France Travail en attente / OPCO validé / CPF…" {{ financing_read_only_attr }}></div>
@@ -2694,7 +2694,7 @@
   "isVae": ('VAE' in (session.training_type or '')|upper),
   "trainingType": (session.training_type or ''),
   "pathway": (trainee.ssiap_pathway or ("ssiap" if session.ssiap_pathways else "")),
-  "price": (trainee.training_price or trainee.montant_formation or (ssiap_pathway.price if ssiap_pathway else session.training_price) or ''),
+  "price": (trainee.training_price if trainee.training_price is defined and trainee.training_price not in (none, '') else (trainee.montant_formation or (ssiap_pathway.price if ssiap_pathway else session.training_price) or '')),
   "cpfAmount": (trainee.cpf_amount or trainee.montant_cpf or ''),
   "personalAmount": (trainee.personal_amount or trainee.montant_financement_personnel or trainee.montant_personnel or ''),
   "otherAmount": (trainee.other_amount or trainee.montant_autre or ''),
@@ -2738,7 +2738,7 @@
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261207-parts') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261212-chorus-cpf') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261213-finance-drafts') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 

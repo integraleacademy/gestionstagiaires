@@ -312,7 +312,7 @@ if(financementDetails){
     const total = cpfVal + personalVal + otherVal;
 
     const priceRaw = parseAmount(trainingPrice?.value);
-    const price = priceRaw > 0 ? priceRaw : computeDefaultPrice();
+    const price = trainingPrice?.value?.trim() ? priceRaw : computeDefaultPrice();
 
     totalLine.textContent = `TOTAL (calcul automatique) : ${formatEuros(total)} € / ${formatEuros(price)} € (prix de la formation).`;
 
@@ -1931,6 +1931,12 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   function canonicalInvoiceEntry(l){return l?.qonto_invoice || null;}
   function lineHasExternalInvoice(l){return !(l.qontoInvoiceId||l.qontoDraftId)&&['external_generated','external','generated_externally'].includes(String(l.invoiceStatus||'').toLowerCase());}
   function lineHasGeneratedInvoice(l){return !!(l.qontoInvoiceId||l.qontoDraftId)||['external_generated','external','generated_externally'].includes(String(l.invoiceStatus||'').toLowerCase());}
+  function lineCountsAsInvoiced(line){
+    const status=String(line.invoiceStatus||line.qontoStatus||line.qonto_status||'').trim().toLowerCase();
+    if(['draft','canceled','cancelled','deleted'].includes(status))return false;
+    if(!status&&line.qontoDraftId&&!line.qontoInvoiceId)return false;
+    return lineHasGeneratedInvoice(line);
+  }
   function invoiceOriginBadges(lines){
     const generated=(lines||[]).filter(l=>!isCpfQontoLine(l)&&lineHasGeneratedInvoice(l));
     const hasQonto=generated.some(l=>!!(l.qontoInvoiceId||l.qontoDraftId));
@@ -1993,13 +1999,13 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   function computeFinance(lines){
     const parseMoneyValue=(value)=>{const n=parseFloat(String(value||'').replace(',','.').trim());return Number.isNaN(n)?0:n;};
     const defaultPrice=()=>parseMoneyValue(document.getElementById('financementDetails')?.dataset.defaultPrice);
-    const prixFormation=parseMoneyValue(trainingPrice?.value)||defaultPrice();
+    const prixFormation=trainingPrice?.value?.trim()?parseMoneyValue(trainingPrice.value):defaultPrice();
     const montantCpf=parseMoneyValue(cpfAmount?.value), montantPersonnel=parseMoneyValue(personalAmount?.value), montantAutre=parseMoneyValue(otherAmount?.value);
     const totalFinancement=montantCpf+montantPersonnel+montantAutre;
     const objectifFacturation=(montantPersonnel+montantAutre)>0?(montantPersonnel+montantAutre):(totalFinancement>0?0:prixFormation);
     const active=lines.filter(l=>!['canceled','cancelled','deleted'].includes(String(l.invoiceStatus||'').toLowerCase()));
     const billable=active.filter(l=>!isCpfQontoLine(l));
-    const invoiced=billable.filter(lineHasGeneratedInvoice);
+    const invoiced=billable.filter(lineCountsAsInvoiced);
     const totalFacture=invoiced.reduce((a,l)=>a+lineAmount(l),0);
     const qontoPaid=billable.reduce((a,l)=>a+linePaid(l),0);
     const cashInstallmentsTotal=window.getFinanceCashInstallmentsTotal?window.getFinanceCashInstallmentsTotal():0;
@@ -2174,13 +2180,13 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     document.getElementById('financeProgressPanel').innerHTML=`<div class="finance-progress-row"><strong>Facturation</strong><div class="finance-progress-track"><div class="finance-progress-fill" style="width:${Math.min(c.progressFacturation,100)}%"></div></div><strong>${Math.round(c.progressFacturation)}%</strong></div><div class="finance-progress-row"><strong>Paiement</strong><div class="finance-progress-track"><div class="finance-progress-fill ${c.progressPaiement>=100?'finance-progress-fill--green':'finance-progress-fill--orange'}" style="width:${Math.min(c.progressPaiement,100)}%"></div></div><strong>${Math.round(c.progressPaiement)}%</strong></div>`;
   }
   function setAccordionHint(id,text,tone='blue'){const el=document.getElementById(id);if(!el)return;el.textContent=text;el.className=`finance-accordion-hint finance-badge--${tone}`;}
-  function updateAccordionSummaries(lines,c){const invoiceCount=lines.filter(lineHasGeneratedInvoice).length;setAccordionHint('financeSettingsSummary',`CPF ${fmtMoney(c.montantCpf)} · Personnel ${fmtMoney(c.montantPersonnel)}`,'blue');setAccordionHint('financeInvoicesSummary',`${invoiceCount}/${lines.length} factures générées`,invoiceCount===lines.length&&lines.length?'green':(invoiceCount?'orange':'red'));setAccordionHint('financePaymentsSummary',`${fmtMoney(c.totalPaye)} encaissé · reste ${fmtMoney(Math.max(c.resteAPayer,0))}`,c.resteAPayer<=0&&c.objectifFacturation>0?'green':(c.totalPaye>0?'orange':'red'));const installmentHint=c.totalMensualites?`${c.mensualitesPayees} mensualités payées sur ${c.totalMensualites}${c.nombreRejets?' · rejet à traiter':(c.nombreRejetsTraites?' · rejet traité':'')}`:'Aucun échéancier';setAccordionHint('financeInstallmentsSummary',installmentHint,c.nombreRejets?'red':(c.totalMensualites&&c.mensualitesPayees===c.totalMensualites?'green':(c.nombreRejetsTraites?'blue':(c.totalMensualites?'orange':'gray'))));}
+  function updateAccordionSummaries(lines,c){const invoiceCount=lines.filter(lineCountsAsInvoiced).length;setAccordionHint('financeSettingsSummary',`CPF ${fmtMoney(c.montantCpf)} · Personnel ${fmtMoney(c.montantPersonnel)}`,'blue');setAccordionHint('financeInvoicesSummary',`${invoiceCount}/${lines.length} factures générées`,invoiceCount===lines.length&&lines.length?'green':(invoiceCount?'orange':'red'));setAccordionHint('financePaymentsSummary',`${fmtMoney(c.totalPaye)} encaissé · reste ${fmtMoney(Math.max(c.resteAPayer,0))}`,c.resteAPayer<=0&&c.objectifFacturation>0?'green':(c.totalPaye>0?'orange':'red'));const installmentHint=c.totalMensualites?`${c.mensualitesPayees} mensualités payées sur ${c.totalMensualites}${c.nombreRejets?' · rejet à traiter':(c.nombreRejetsTraites?' · rejet traité':'')}`:'Aucun échéancier';setAccordionHint('financeInstallmentsSummary',installmentHint,c.nombreRejets?'red':(c.totalMensualites&&c.mensualitesPayees===c.totalMensualites?'green':(c.nombreRejetsTraites?'blue':(c.totalMensualites?'orange':'gray'))));}
   function renderBreakdown(lines,c){
     const defs=[['CPF',c.montantCpf,'finance-line--cpf'],['Personnel',c.montantPersonnel,'finance-line--personal'],['Autre financement',c.montantAutre,'finance-line--other']];
     document.getElementById('financeBreakdown').innerHTML=defs.map(([name,planned,typeClass])=>{
       const related=lines.filter(l=>(l.financeurName||l.financingLabel||l.financingType||'').toLowerCase().includes(name.split(' ')[0].toLowerCase())||(name==='Personnel'&&String(l.financingType).includes('PERSONNEL'))||(name==='CPF'&&isCpfQontoLine(l))||(name.startsWith('Autre')&&String(l.financingType).includes('AUTRE')));
       const bucket=currentFinancialSummary?.by_financer?.[name==='CPF'?'CPF':(name==='Personnel'?'PERSONNEL':'AUTRE')];
-      const inv=bucket?Number(bucket.invoiced_amount_cents||0)/100:related.filter(lineHasGeneratedInvoice).reduce((a,l)=>a+lineAmount(l),0);
+      const inv=bucket?Number(bucket.invoiced_amount_cents||0)/100:related.filter(lineCountsAsInvoiced).reduce((a,l)=>a+lineAmount(l),0);
       const paid=bucket?Number(bucket.paid_amount_cents||0)/100:related.reduce((a,l)=>a+linePaid(l),0);
       const external=Boolean(bucket?.externally_managed);
       const qontoTracked=external&&Boolean(bucket?.qonto_tracked);
