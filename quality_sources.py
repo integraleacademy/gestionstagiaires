@@ -59,16 +59,35 @@ def _invoice(host, source):
     if (isinstance(total, dict) and total.get("currency") not in (None, "", "EUR")
             or source.get("currency") not in (None, "", "EUR")):
         return None
-    normalized = host.normalize_qonto_invoice_payment_data(source)
-    if not normalized["qonto_total_amount_cents"]:
+    def cents(fields, cents_fields):
+        values = set()
+        for key in fields:
+            item = host._qonto_money_value(source.get(key))
+            if item is not None:
+                if isinstance(source.get(key), dict) and source[key].get("currency") not in (None, "", "EUR"):
+                    raise ValueError
+                values.add(host.money_value_to_cents(item))
+        for key in cents_fields:
+            if source.get(key) not in (None, ""):
+                values.add(int(str(source[key])))
+        if len(values) > 1:
+            raise ValueError
+        return next(iter(values), None)
+
+    total = cents(("total_amount",), ("total_amount_cents",))
+    paid = cents(("amount_paid", "paid_amount"), ("amount_paid_cents", "paid_amount_cents"))
+    due = cents(("remaining_amount", "amount_due"), ("remaining_amount_cents",))
+    if not total or total < 0:
         return None
     state = str(source.get("status") or "").lower()
-    paid_known = state == "paid" or any(source.get(k) is not None for k in (
-        "amount_paid", "paid_amount", "amount_paid_cents", "paid_amount_cents",
-        "remaining_amount", "remaining_amount_cents", "amount_due"))
+    if paid is None and due is not None:
+        paid = total - due
+    elif paid is None and state == "paid":
+        paid = total
+    conflict = ((paid is not None and not 0 <= paid <= total) or
+                (due is not None and due != total - paid) or (state == "paid" and paid != total))
     return dict(number=str(source.get("number") or ""), state=state,
-                total=normalized["qonto_total_amount_cents"],
-                paid=normalized["qonto_amount_paid_cents"] if paid_known else None)
+                total=total, paid=None if conflict else paid, conflict=conflict)
 
 
 def qonto_snapshot(host, stop):
@@ -103,6 +122,10 @@ def qonto_snapshot(host, stop):
                 except (TypeError, ValueError, ArithmeticError, AttributeError):
                     record = None
                 if record:
+                    existing = invoices.get(str(item["id"]))
+                    if existing and existing != record:
+                        partial = True
+                        record.update(conflict=True, paid=None)
                     invoices[str(item["id"])] = record
                 else:
                     partial = True

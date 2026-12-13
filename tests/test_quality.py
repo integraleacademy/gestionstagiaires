@@ -119,7 +119,8 @@ def test_cpf_share_not_automatic_income():
     d = dossier(cpf_amount=1000,personal_amount=650)
     r = scan(d)
     assert gaps(r) == [65000]
-    assert "CPF sans facture définitive retrouvée" in titles(r)
+    cpf = next(x for x in r["rows"] if x["title"]=="CPF · pièce non visible dans le suivi local")
+    assert cpf["priority"] == 3 and cpf["amount"] is None
 
 
 def test_duplicate_registration_and_crm():
@@ -142,8 +143,8 @@ def test_compare_invoice_and_schedule():
     data = linked(directDebitInstallments=[
         dict(status="scheduled",amount=3425,date="2027-01-15", index=1),
         dict(status="cancelled",amount=5000,date="2027-02-15", index=2)])
-    row = next(r for r in scan(data)["rows"] if r["title"]=="Trop programmé")
-    assert row["amount"] == 237500
+    row = next(r for r in scan(data)["rows"] if r["title"]=="Échéancier à confirmer")
+    assert row["priority"] == 1 and row["amount"] is None and "3425,00 €" in row["action"] and "1050,00 €" in row["action"]
     r = scan(data, {"q":{"total":165000,"paid":165000,"state":"paid"}})
     assert r["stats"]["matched"] == 1 and "Écart entre Qonto et la fiche" in titles(r)
 
@@ -154,7 +155,9 @@ def test_chorus_absent_deposit_and_manual_assignment():
     assert "Dépôt non renseigné" in titles(report)
     report = scan(dossier(), chorus=[("",None,dict(document=True,number="A",assignment=dict(sessionId="S",traineeId="T")))])
     assert not gaps(report)
-    assert "Pièce à rapprocher" in titles(report)
+    assert "Pièce à rapprocher" not in titles(report)
+    assert [r["title"] for r in report["explained"]] == ["Facture importée et affectée"]
+    assert "Dépôt non renseigné" in titles(report)
 
 
 def test_chorus_database_read_only(tmp_path):
