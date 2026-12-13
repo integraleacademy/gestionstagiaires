@@ -9,6 +9,7 @@ plain dictionaries.
 
 from copy import deepcopy
 import json
+import roster_persistence
 
 
 class BillingPersistenceConflict(ValueError):
@@ -28,6 +29,7 @@ class BillingPayload(dict):
 
     def __init__(self, value):
         super().__init__(value)
+        roster_persistence.capture(self)
         self._billing_baseline = deepcopy(value.get("billing_lines", []))
 
 
@@ -38,6 +40,7 @@ def track_payload(data):
 def mark_saved(payload):
     """Rebase the same live object after a successful write, not before it."""
     if isinstance(payload, BillingPayload):
+        roster_persistence.capture(payload)
         payload._billing_baseline = deepcopy(payload.get("billing_lines", []))
 
 

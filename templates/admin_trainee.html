@@ -2672,6 +2672,7 @@
 
 <script type="application/json" id="traineeSheetContext">
 {{ {
+  "editRevisions": (trainee_revisions|default({})),
   "entryAttestationUrl": url_for('admin_send_aps_entry_attestation', session_id=session.id, trainee_id=trainee.id),
   "endAttestationUrl": url_for('admin_send_aps_end_attestation', session_id=session.id, trainee_id=trainee.id),
   "convocationUrl": url_for('admin_send_aps_convocation', session_id=session.id, trainee_id=trainee.id),
@@ -2738,7 +2739,7 @@
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261207-parts') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261212-chorus-cpf') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261213-revisions') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 

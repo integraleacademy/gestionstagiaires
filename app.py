@@ -16,6 +16,7 @@ import billing_invoice_parts
 import billing_chorus
 import billing_invoice_recovery
 import billing_persistence
+import roster_persistence
 import sessions_dashboard
 import billing_debit_scheduling
 import re
@@ -408,6 +409,14 @@ def page_not_found(error):
         )
 
     return render_template("404.html", trainee_login_url=trainee_login_url), 404
+
+
+@app.errorhandler(roster_persistence.Conflict)
+def roster_write_conflict(_error):
+    message = "Modification non enregistrée. Cette fiche a changé entre-temps. Rechargez la page et vérifiez les données avant de recommencer."
+    if request.is_json or _request_expects_json():
+        return jsonify(ok=False, error=message, message=message, code="roster_conflict"), 409
+    return make_response(message, 409)
 
 
 @app.errorhandler(PartnerPostgresWriteConflict)
@@ -10262,6 +10271,12 @@ def save_data(
 
     def preserve_canonical_secure_state(payload: Dict[str, Any]) -> Dict[str, Any]:
         canonical = _load_valid_json_payload(DATA_FILE)
+        if isinstance(canonical, dict):
+            if scoped_partner_id:
+                roster_persistence.merge(payload, _filter_data_for_partner(canonical, scoped_partner_id), scoped_partner_id)
+            else:
+                roster_persistence.merge(payload, canonical, INTEGRALE_PARTNER_ID,
+                                         platform_only=_partner_postgres_active())
         if scoped_partner_id:
             payload = _merge_partner_scoped_payload(
                 payload,
@@ -28470,6 +28485,7 @@ def api_update_trainee(session_id: str, trainee_id: str):
         return jsonify({"ok": False, "error": "trainee_not_found"}), 404
 
     payload = request.get_json(silent=True) or {}
+    roster_persistence.check_revision(t, payload, request.headers.get("X-Trainee-Revision"))
     if "vae_unresponsive" in payload:
         flag = payload["vae_unresponsive"]
         if set(payload) != {"vae_unresponsive"} or not isinstance(flag, bool):
@@ -29062,6 +29078,7 @@ def api_update_trainee(session_id: str, trainee_id: str):
         "ok": True,
         "dossier_status": t.get("dossier_status"),
         "force_dossier_complete": bool(t.get("force_dossier_complete")),
+        "field_revisions": roster_persistence.revisions(t) if request.headers.get("X-Trainee-Revision") else {},
         "vae_status": t.get("vae_status"),
         "vae_unresponsive": bool(t.get("vae_unresponsive")),
         "docs_relance_auto_planned_date": t.get("docs_relance_auto_planned_date") or "",
@@ -41843,6 +41860,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
     if not t:
         abort(404)
 
+    edit_revisions = roster_persistence.revisions(t)
     if vtc_practice.supported(s):
         session_view["vtc_appointment"] = _vtc_practice_appointment(s, t)
 
@@ -41980,6 +41998,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         ssiap_initial_label=ssiap_pathways.pathway_labels(s)["ssiap"],
         ssiap_pathway=ssiap_pathways.resolve(s, t),
         training_dates=afc_schedule.participation_period(s, t) if afc_schedule.enabled(s) else _trainee_training_session(s, t),
+        trainee_revisions=edit_revisions,
         trainee=t,
         show_vae=show_vae,
         show_professional_experience_sheet=_professional_experience_sheet_is_available(s),

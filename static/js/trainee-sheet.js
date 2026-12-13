@@ -4252,24 +4252,52 @@ phoneRelanceForm?.addEventListener("submit", async (e)=>{
     if(hash) history.replaceState(null, "", `#${hash}`);
   });
 
-  async function updateTrainee(payload){
-  const saveIndicator = document.getElementById("financeSaveIndicator");
-  if(saveIndicator){ saveIndicator.textContent = "Sauvegarde en cours…"; saveIndicator.className = "finance-save-indicator is-saving"; }
-  try{
-    const res = await fetch(`/api/sessions/${sheetContext.sessionId}/stagiaires/${sheetContext.traineeId}/update`, {
-      method:"POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify(payload)
-    });
-    const json = await res.json();
-    if(!res.ok || json.ok === false) throw new Error(json.error || json.message || "Erreur de sauvegarde");
-    if(saveIndicator){ saveIndicator.textContent = "Sauvegardé"; saveIndicator.className = "finance-save-indicator is-saved"; }
-    return json;
-  }catch(error){
-    if(saveIndicator){ saveIndicator.textContent = "Erreur de sauvegarde"; saveIndicator.className = "finance-save-indicator is-error"; }
-    throw error;
+  // Serialize edits made in this tab, including rapid changes to related funding fields.
+  let pendingSheetSave = Promise.resolve();
+  function updateTrainee(payload){
+    const job = pendingSheetSave.then(()=>persistTraineeEdit(payload));
+    pendingSheetSave = job.catch(()=>{});
+    return job;
   }
-}
+
+  async function persistTraineeEdit(payload){
+    const indicator = document.getElementById("financeSaveIndicator");
+    if(indicator){ indicator.textContent="Sauvegarde en cours…"; indicator.className="finance-save-indicator is-saving"; }
+    const fields = Object.keys(payload);
+    const field = fields.length===1 ? fields[0] : null;
+    const tokens = sheetContext.editRevisions || {};
+    const previous = field ? tokens[field] : null;
+    const headers = {"Content-Type":"application/json"};
+    if(previous) headers["X-Trainee-Revision"]=previous;
+    try{
+      const res = await fetch(`/api/sessions/${sheetContext.sessionId}/stagiaires/${sheetContext.traineeId}/update`, {
+        method:"POST", headers, body: JSON.stringify(payload)
+      });
+      const json = await res.json();
+      if(!res.ok || json.ok===false) throw new Error(json.message || json.error || "Erreur de sauvegarde");
+      if(previous && json.field_revisions){
+        // Do not advance fields changed in a different tab.
+        for(const [key, token] of Object.entries(tokens)){
+          if(token===previous && json.field_revisions[key]) tokens[key] = json.field_revisions[key];
+        }
+      }
+      if(indicator){ indicator.textContent="Sauvegardé"; indicator.className="finance-save-indicator is-saved"; }
+      return json;
+    }catch(error){
+      if(indicator){ indicator.textContent="Erreur de sauvegarde"; indicator.className="finance-save-indicator is-error"; }
+      let warning=document.getElementById("sheetSaveWarning");
+      if(!warning){
+        warning=document.createElement("div");
+        warning.id="sheetSaveWarning";
+        warning.setAttribute("role","alert");
+        warning.style.cssText="position:fixed;bottom:1rem;left:1rem;max-width:min(32rem,calc(100vw - 2rem));box-sizing:border-box;z-index:11000;background:#7f1d1d;color:white;padding:1rem;border-radius:.75rem;line-height:1.45";
+        document.body.appendChild(warning);
+      }
+      warning.textContent=error.message && /Rechargez/.test(error.message) ? error.message :
+        "Une modification n’a pas pu être confirmée. Gardez une copie de votre saisie et vérifiez la fiche avant de recommencer.";
+      throw error;
+    }
+  }
 
   const registrationCancelledCheckbox = document.getElementById("registrationCancelledCheckbox");
   const registrationCancelledControl = document.getElementById("registrationCancelledControl");
