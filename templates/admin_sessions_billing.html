@@ -28,6 +28,7 @@
       <button type="button" class="billing-view-tab active" id="allInvoicesViewBtn" data-billing-view="all" aria-pressed="true">Toutes les factures <span class="billing-view-count" id="allInvoicesCount">0</span></button>
       <button type="button" class="billing-view-tab" id="cpfInvoicesViewBtn" data-billing-view="cpf" aria-pressed="false">Factures CPF <span class="billing-view-count" id="cpfInvoicesCount">0</span></button>
       {% if can_use_chorus %}<a class="billing-view-tab" style="text-decoration:none" href="{{ url_for('admin_sessions_billing', view='chorus') }}">CHORUS</a>{% endif %}
+      {% if quality_visible is defined and quality_visible() %}<a class="billing-view-tab" style="text-decoration:none" href="{{ url_for('admin_quality') }}">Contrôle qualité</a>{% endif %}
     </nav>
     <details id="billingReview" class="no-print" hidden style="background:#fff7e6;border:1px solid #e6bb6d;padding:12px 16px;border-radius:12px;margin:12px 0;color:#693f0b">
       <summary style="cursor:pointer;font-weight:700" id="reviewCount"></summary>

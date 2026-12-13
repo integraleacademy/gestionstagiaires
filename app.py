@@ -16,6 +16,7 @@ import billing_invoice_parts
 import billing_chorus
 import billing_invoice_recovery
 import billing_review
+import quality_dashboard
 import billing_persistence
 import roster_persistence
 import sessions_dashboard
@@ -3342,6 +3343,8 @@ def protect_sensitive_routes():
 
 @app.context_processor
 def inject_read_only():
+    if request.endpoint == 'admin_quality':
+        return {}
     if hasattr(g, "sessions_header"):
         # Flash messages and one-time notices always belong to this request.
         return {**g.sessions_header, "global_mail_sent_notice": bool(session.pop("_mail_sent_notice", False))}
@@ -46805,6 +46808,9 @@ def _sync_billing_line_with_qonto(data: Dict[str, Any], line: Dict[str, Any]) ->
             line['paymentStatus'] = 'control'
         _save_billing_line(data, line)
         raise
+
+
+quality_dashboard.register(sys.modules[__name__])
 
 
 @app.get('/admin/sessions/facturation')

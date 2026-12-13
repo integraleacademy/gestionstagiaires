@@ -50,11 +50,13 @@ def post_worker_init(worker):
     legacy_app.afc_training_mail.start_worker(legacy_app)
     legacy_app.qonto_webhook_inbox.start_worker(legacy_app)
     legacy_app.convocation_jobs.start_worker(legacy_app)
+    import quality_dashboard
+    quality_dashboard.start_worker(legacy_app)
 
 
 def worker_exit(server, worker):
     import app as legacy_app
-    for name in ("session_catalogue_worker", "campus_directory", "qonto_webhook_worker", "vtc_elearning_worker", "parcours_alternance_worker", "room_rental_worker", "exam_retakes_worker", "afc_training_mail_worker", "convocation_jobs"):
+    for name in ("quality_monitor", "session_catalogue_worker", "campus_directory", "qonto_webhook_worker", "vtc_elearning_worker", "parcours_alternance_worker", "room_rental_worker", "exam_retakes_worker", "afc_training_mail_worker", "convocation_jobs"):
         state = legacy_app.app.extensions.get(name)
         if state:
             state["stop"].set()

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Contrôle qualité · Intégrale Academy</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/quality.css') }}">
+  <script defer src="{{ url_for('static', filename='js/quality.js') }}"></script>
+</head>
+<body>
+<nav><div class="frame bar">
+  <a class="brand" href="{{ url_for('admin_sessions') }}"><img src="{{ url_for('static', filename='logo-integrale.png') }}" width="36" height="36" alt="">Gestion Stagiaires</a>
+  <div class="navlinks"><a href="{{ url_for('admin_sessions') }}">Sessions</a><a href="{{ url_for('admin_sessions_billing') }}">Facturation</a><a href="{{ url_for('admin_sessions_automations') }}">Automatisations</a></div>
+</div></nav>
+<main class="frame">
+  <header class="bar">
+    <div><span class="over">Intégrale Academy · Administration</span><h1>Contrôle qualité</h1>
+      <p id="subtitle">Vérification des inscriptions et des pièces associées</p></div>
+    <div class="stamp"><strong id="asof">Lecture du dernier contrôle…</strong>
+      <div>Tous les jours à 6 h 30 · Paris</div></div>
+  </header>
+  <div role="status" id="notice">Chargement du bilan…</div>
+  <section id="main" hidden>
+    <div class="grid" aria-label="Filtres rapides">
+      <button data-tab="activity"><span>Avec trace d’activité</span><b id="qActivity"></b><small id="nActivity"></small></button>
+      <button data-tab="calendar"><span>Présence à confirmer</span><b id="qCalendar"></b><small id="nCalendar"></small></button>
+      <button data-tab="priority"><span>Alertes prioritaires</span><b id="qPriority"></b><small>Tous domaines confondus</small></button>
+      <button data-tab="all" aria-pressed="true"><span>Tous les signalements</span><b id="qAll"></b><small id="nAll"></small></button>
+    </div>
+    <p class="explain"><strong>Les deux montants sont des écarts potentiels hors CPF.</strong> Ils comparent le prix attendu aux pièces liées des périodes terminées. Une trace d’activité ne prouve pas que le prix total est dû. Vérifier la réalisation, le financeur et les pièces externes avant de facturer.</p>
+    <div class="tools">
+      <details id="sources"><summary>Périmètre et état des sources</summary><div id="coverage"></div></details>
+      <details id="crm"><summary>Comparer un export CRM</summary><div>
+        <p>Choisissez un CSV UTF-8 séparé par des virgules ou des points-virgules. Utilisez les colonnes <strong>id, statut, prix_vente</strong> et, si possible, <strong>converted_at</strong>. Seules les lignes « Converti » sont comparées par référence CRM exacte. Les données restent dans cet onglet.</p>
+        <label class="upload">Fichier CSV <input id="crmfile" type="file" accept=".csv,text/csv"></label>
+        <button id="clearcrm" type="button" hidden>Retirer la comparaison</button><p role="status" id="crmstatus"></p>
+      </div></details>
+    </div>
+    <section class="panel">
+      <div class="bar"><h2 id="heading">Dossiers à vérifier</h2><button id="export" class="secondary">Exporter la sélection en CSV</button></div>
+      <div class="filters">
+        <label>Rechercher<input id="query" type="search" placeholder="Nom, formation, référence…"></label>
+        <label>Domaine<select id="domain"><option value="">Tous les domaines</option></select></label>
+        <label>Fin de formation<select id="year"><option value="">Toutes les années</option></select></label>
+        <label>Priorité<select id="priority"><option value="">Toutes</option><option value="1">Haute</option><option value="2">Normale</option><option value="3">Suivi</option></select></label>
+        <button id="reset">Effacer les filtres</button>
+      </div>
+      <div class="bar counter"><span aria-live="polite" id="count"></span><span id="subtotal"></span></div>
+      <div id="list"></div>
+      <div class="bar pager"><button id="prev">← Précédent</button><span id="page"></span><button id="next">Suivant →</button></div>
+    </section>
+    <footer>Lecture seule · Aucune émission de facture, relance ou modification de dossier depuis cet écran.</footer>
+  </section>
+</main></body></html>
