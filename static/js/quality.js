@@ -29,6 +29,8 @@ function compareCRM(text, registered) {
   const id = column('id', 'contact_id', 'crm_contact_id'), status = column('statut','status');
   const price = column('prix_vente','prix_de_vente'), converted = column('converted_at','date_conversion');
   if (Math.min(id,status,price)<0) throw Error('Colonnes attendues : id, statut, prix_vente.');
+  if ([id,status,price].some(k=>names.indexOf(names[k])!==names.lastIndexOf(names[k])))
+    throw Error('Une colonne obligatoire est présente plusieurs fois.');
   const grouped = new Map(), contacts = new Map(), result = [];
   let skipped = 0, matched = 0, convertedCount = 0;
   for (const entry of registered) {
@@ -74,7 +76,7 @@ if (typeof document !== 'undefined') {
   const cash = n=>new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(n/100);
   const date = x=>x ? x.slice(0,10).split('-').reverse().join('/') : '';
   const time = x=>date(x) + ' à ' + x.slice(11,16).replace(':',' h ');
-  const pill = ['','Haute','Normale','Suivi'];
+  const pill = ['','Haute','À vérifier','Suivi','Expliqué'];
   let report, rows=[], extras=[], selection=[], page=0, tab='all';
   const size=30;
   const count = (n,word)=>n+' '+word+(n>1?'s':'');
@@ -105,6 +107,7 @@ if (typeof document !== 'undefined') {
     el.append(area,target,reason,node('div',row.amount!=null ? cash(row.amount) : '', 'sum'));
     return el;
   }
+  let sourceSize=0;
   function draw() {
     const pages = Math.max(1,Math.ceil(selection.length/size));
     page=Math.min(page,pages-1);
@@ -112,23 +115,30 @@ if (typeof document !== 'undefined') {
     if (!selection.length) $('list').append(node('p','Aucun signalement dans cette sélection.','empty'));
     $('prev').disabled=!page; $('next').disabled=page===pages-1;
     $('page').textContent=(page+1)+' / '+pages;
-    $('count').textContent=count(selection.length,'signalement')+' sur '+rows.length;
+    const explainedCount=selection.filter(r=>r.priority===4).length;
+    $('count').textContent=count(selection.length,'résultat')+' sur '+sourceSize+(explainedCount?' · '+explainedCount+' hors alertes':'');
     $('subtotal').textContent=['activity','calendar'].includes(tab)?'Sélection · '+cash(sum(selection)):'';
     $('export').disabled=!selection.length;
   }
   function filter() {
     const q=clean($('query').value), domain=$('domain').value, priority=$('priority').value, yr=$('year').value;
-    selection=rows.filter(r=>(tab==='all'||(tab==='priority'?r.priority===1:tab===r.kind)) &&
+    let source=rows;
+    if (tab==='explained'||(tab==='all' && priority==='4')) source=report.explained||[];
+    else if (tab==='all' && q && !priority) source=[...rows,...(report.explained||[])];
+    selection=source.filter(r=>(tab==='explained'||tab==='all'||(tab==='priority'?r.priority===1:tab===r.kind)) &&
       (!domain||r.domain===domain) && (!priority || +priority===r.priority) && (!yr || r.end?.startsWith(yr)) &&
       (!q || clean([r.name,r.course,r.center,r.tid,r.sid,r.title,r.action,r.trace].join(' ')).includes(q)));
     page=0;
+    sourceSize=source.length;
     draw();
   }
   function activate(key) {
     tab=key;
     for(const id of ['query','domain','priority','year']) $(id).value='';
     for(const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
-    $('heading').textContent=({activity:'Écarts avec activité',calendar:'Présence à confirmer',priority:'Priorité haute',all:'Dossiers à vérifier',crm:'Comparaison CRM'})[tab];
+    $('priority').disabled=tab==='priority'||tab==='explained';
+    $('priority').value=tab==='priority'?'1':tab==='explained'?'4':'';
+    $('heading').textContent=({activity:'Écarts avec activité',calendar:'Présence à confirmer',priority:'Priorité haute',all:'Dossiers à vérifier',crm:'Comparaison CRM',explained:'Écarts expliqués · hors alertes'})[tab];
     filter();
   }
   function update() {
@@ -136,6 +146,13 @@ if (typeof document !== 'undefined') {
     $('qAll').textContent=rows.length;
     $('nAll').textContent='10 domaines' + (extras.length?' · comparaison CRM incluse':'');
     $('qPriority').textContent=report.priority;
+    $('levels').textContent=report.priority+' en priorité · '+rows.filter(r=>r.priority===2).length+' à vérifier · '+rows.filter(r=>r.priority===3).length+' en suivi';
+    const resolved=(report.explained || []).length;
+    $('explained').hidden=!resolved;
+    $('explained').textContent='Écarts expliqués ('+resolved+')';
+    $('orders').textContent=report.sepa==='lu' ?
+      'Contrôle SEPA · '+(report.stats.sepa_checked||0)+' échéanciers rapprochés · '+(report.stats.sepa_incomplete||0)+' à confirmer' :
+      'Ordres Qonto non vérifiés · '+(report.sepa||'lecture en attente')+'. Les échéances locales restent à confirmer.';
     for(const name of ['Activity','Calendar']) {
       const set = rows.filter(r=>r.kind===name.toLowerCase());
       $('q'+name).textContent=cash(sum(set));
@@ -151,6 +168,7 @@ if (typeof document !== 'undefined') {
       s.archived+' inscriptions en archives incluses. '+s.cancelled+' annulations et '+s.withdrawn+' interruptions hors cumul. '+s.unreadable+' contrôle(s) incomplet(s).',
       'Facturation suivie à partir du '+date(report.start)+'. '+s.legacy+' inscriptions terminées antérieures à cette date. Hors VAE, ces dossiers sont à reconstituer séparément.',
       'Qonto · '+report.bank+' le '+time(report.bank_at)+' · '+report.bank_size+' pièces lues, '+s.matched+' références rapprochées, '+s.unmatched+' non retrouvées. Comparaison des statuts et paiements de factures, hors rapprochement du relevé bancaire.',
+      'Prélèvements Qonto · '+(report.sepa||'non lus')+'. Les ordres et les encaissements sont distingués des totaux de facture. Contrôler les règlements hors plateforme.',
       'Chorus Pro · registre local '+report.chorus+' · '+report.chorus_size+' suivis actifs. Les réceptions et rejets doivent être confirmés sur le portail.',
       'CPF · pièces WEDOF enregistrées localement. Un accord de financement ne prouve ni l’émission ni le paiement.',
       'CNAPS et documents · pièces et dates disponibles sur la fiche et dans le dernier suivi local pour les entrées passées ou dans les 30 jours. Vérifier les dispenses et l’activité couverte.',
@@ -163,7 +181,7 @@ if (typeof document !== 'undefined') {
       for(const value of items) $(id).add(new Option(value,value));
       if(items.includes(prev)) $(id).value=prev;
     };
-    build('year',[...new Set(report.rows.map(r=>r.end?.slice(0,4)).filter(Boolean))].sort().reverse());
+    build('year',[...new Set([...report.rows,...(report.explained||[])].map(r=>r.end?.slice(0,4)).filter(Boolean))].sort().reverse());
     build('domain',report.domains);
     update();filter();
   }

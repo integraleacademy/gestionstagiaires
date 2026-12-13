@@ -6,8 +6,8 @@
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
   <title>Contrôle qualité · Intégrale Academy</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/quality.css') }}">
-  <script defer src="{{ url_for('static', filename='js/quality.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/quality.css', v=2) }}">
+  <script defer src="{{ url_for('static', filename='js/quality.js', v=2) }}"></script>
 </head>
 <body>
 <nav><div class="frame bar">
@@ -29,6 +29,10 @@
       <button data-tab="priority"><span>Alertes prioritaires</span><b id="qPriority"></b><small>Tous domaines confondus</small></button>
       <button data-tab="all" aria-pressed="true"><span>Tous les signalements</span><b id="qAll"></b><small id="nAll"></small></button>
     </div>
+    <div class="bar review">
+      <div><strong id="levels"></strong><p id="orders"></p></div>
+      <button data-tab="explained" aria-pressed="false" id="explained" hidden>Écarts expliqués</button>
+    </div>
     <p class="explain"><strong>Les deux montants sont des écarts potentiels hors CPF.</strong> Ils comparent le prix attendu aux pièces liées des périodes terminées. Une trace d’activité ne prouve pas que le prix total est dû. Vérifier la réalisation, le financeur et les pièces externes avant de facturer.</p>
     <div class="tools">
       <details id="sources"><summary>Périmètre et état des sources</summary><div id="coverage"></div></details>
@@ -44,7 +48,7 @@
         <label>Rechercher<input id="query" type="search" placeholder="Nom, formation, référence…"></label>
         <label>Domaine<select id="domain"><option value="">Tous les domaines</option></select></label>
         <label>Fin de formation<select id="year"><option value="">Toutes les années</option></select></label>
-        <label>Priorité<select id="priority"><option value="">Toutes</option><option value="1">Haute</option><option value="2">Normale</option><option value="3">Suivi</option></select></label>
+        <label>Priorité<select id="priority"><option value="">Toutes</option><option value="1">Haute</option><option value="2">À vérifier</option><option value="3">Suivi</option><option value="4">Expliqué</option></select></label>
         <button id="reset">Effacer les filtres</button>
       </div>
       <div class="bar counter"><span aria-live="polite" id="count"></span><span id="subtotal"></span></div>

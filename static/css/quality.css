@@ -50,3 +50,9 @@ article a{font-weight:720;color:var(--sea);text-decoration:underline;text-underl
   .filters{gap:10px 6px}input,select{padding:7px;font-size:16px}
   .pager{gap:4px;font-size:12px}.pager button{font-size:12px;padding:7px}.sum:empty{display:none}
 }
+
+.review{margin-top:16px;gap:12px}
+.review p{font-size:13px;color:var(--sub);margin:4px 0}
+.review button,.p4{background:#e5f6ef;color:#135b46;border-color:#bcded1}
+.review button[aria-pressed=true]{color:white;background:var(--sea)}
+article>div{min-width:0;overflow-wrap:anywhere}

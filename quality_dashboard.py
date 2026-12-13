@@ -10,6 +10,7 @@ from flask import abort, jsonify, render_template, session
 
 import quality_controls as controls
 import quality_sources as sources
+import quality_sepa
 
 
 def allowed(host):
@@ -30,6 +31,8 @@ def counters(report):
     summary = {**report["stats"], "qonto": report["bank"], "chorus": report["chorus"],
                "invoices_read": report["bank_size"], "chorus_read": report["chorus_size"],
                "priority": sum(r["priority"] == 1 for r in rows),
+               "sepa": report.get("sepa"), "explained": len(report.get("explained", [])),
+               "levels": dict(Counter(r["priority"] for r in rows)),
                "categories": dict(Counter(r["domain"] for r in rows))}
     for kind in ("activity", "calendar", "excluded", "unknown"):
         items = [r for r in rows if r["kind"] == kind]
@@ -40,11 +43,11 @@ def counters(report):
     return summary
 
 
-def build(host, stop, bank):
+def build(host, stop, bank, sepa=None, bank_at=None):
     data = sources.read_snapshot(host)
     now = sources.clock()
     report = controls.analyze(host, data, now, bank, sources.chorus_snapshot(host.PERSIST_DIR),
-                              sources.backup_age(host, now))
+                              sources.backup_age(host, now), sepa=sepa, bank_at=bank_at)
     return report
 
 
@@ -57,6 +60,9 @@ class Monitor:
         self.thread = threading.Thread(target=self.loop, name="quality-daily", daemon=True)
         self.report = None
         self.bank = ({}, "en attente")
+        self.sepa = (None, "en attente")
+        self.bank_at = None
+        self.full_try = None
         self.last_day = None
         self.last_try = None
         self.failed = False
@@ -71,17 +77,23 @@ class Monitor:
         self.last_try = time.monotonic()
         try:
             if full:
-                self.bank = sources.qonto_snapshot(self.host, self.stop)
-                self.bank_at = sources.clock().isoformat(timespec="seconds")
+                self.full_try = self.last_try
+                at = sources.clock()
+                invoices = sources.qonto_snapshot(self.host, self.stop)
+                if self.stop.is_set():
+                    return
+                debits = quality_sepa.snapshot(self.host, sources.read_snapshot(self.host), self.stop)
+                self.bank, self.sepa, self.bank_at = invoices, debits, at
             if self.stop.is_set():
                 return
-            report = build(self.host, self.stop, self.bank)
-            report["bank_at"] = self.bank_at
+            report = build(self.host, self.stop, self.bank, self.sepa, self.bank_at)
+            report["bank_at"] = self.bank_at.isoformat(timespec="seconds") if self.bank_at else None
             report["priority"] = sum(r["priority"] == 1 for r in report["rows"])
             self.report = report
             if full:
                 self.last_day = business_day(sources.clock())
-                self.attempts = self.attempts + 1 if self.bank[1] in ("indisponible", "partiel") else 0
+                retry = self.bank[1] in ("indisponible", "partiel") or self.sepa[1] in ("session expirée", "lecture incomplète")
+                self.attempts = self.attempts + 1 if retry else 0
             self.failed = False
             logging.getLogger("gunicorn.error").info("QUALITY_SUMMARY %s", json.dumps(counters(report), ensure_ascii=False))
         except Exception as exc:
@@ -107,7 +119,7 @@ class Monitor:
                     self.scan(True)
             elif self.failed and elapsed >= 300:
                 self.scan(True)
-            elif 0 < self.attempts < 3 and elapsed >= 900:
+            elif 0 < self.attempts < 3 and time.monotonic() - self.full_try >= 900:
                 self.scan(True)
             elif self.wake.is_set() and elapsed >= 60:
                 self.scan(False)

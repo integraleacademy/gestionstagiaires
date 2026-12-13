@@ -23,3 +23,12 @@ test('les montants illisibles ne deviennent pas des zéros',()=>{
   assert.equal(r.skipped,2);
   assert.equal(r.result.length,0);
 });
+
+test('un CSV ambigu ne rapproche jamais un prix pris au hasard',()=>{
+  assert.throws(()=>compareCRM('id,statut,prix_vente,prix_vente\n001,Converti,1650,1800',list));
+});
+
+test('la gratuité saisie reste différente d’un prix absent',()=>{
+  assert.equal(compareCRM('id,statut,prix_vente\n001,Converti,0',[{...list[0],sale:0}]).matched,1);
+  assert.match(compareCRM('id,statut,prix_vente\n001,Converti,0',[{...list[0],sale:null}]).result[0].title,/absent/);
+});
