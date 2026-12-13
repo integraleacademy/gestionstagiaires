@@ -319,3 +319,79 @@ def test_same_rejection_after_successful_transfer_is_not_a_free_retry(monkeypatc
     r=scan(d,bank,orders)
     assert not r['explained']
     assert any(a['priority']==1 and a['amount']==40000 for a in finance(r))
+
+
+def test_same_invoice_and_local_amount_but_other_collections():
+    d, bank, orders = registration()
+    # Local invoice amounts are recalculated from one settled collection.
+    bank['I']['paid'] = 40000
+    orders[1]['A']['amount_cents'] = 92000
+    orders[1]['B']['status'] = 'cancelled'
+    alerts = finance(scan(d, bank, orders))
+    assert not any(a["title"] == "Écart entre Qonto et la fiche" for a in alerts)
+    detail = next(a["action"] for a in alerts if a["title"] == "Règlements différents du cumul de facture")
+    assert detail.count("400,00 €") == 2 and "920,00 €" in detail
+
+
+def test_inconsistent_invoice_keeps_figures_for_display_only():
+    d, bank, orders = registration()
+    bank["I"] = sources._invoice(app, dict(number='F-TEST', status='paid', total_amount_cents=120000,
+                                          amount_paid_cents=140000, remaining_amount_cents=0))
+    assert bank["I"]["paid"] is None
+    r = scan(d, bank, orders)
+    issue = next(a for a in finance(r) if a["title"] == "Montants ou statut Qonto à rapprocher")
+    assert issue["priority"] == 1 and issue["amount"] is None and not r['explained']
+    assert all(v in issue["action"] for v in ("1200,00 €", "1400,00 €", "400,00 €", "solde indiqué 0,00 €"))
+    assert "1400,00" not in str(dashboard.counters(r))
+
+
+def test_same_warning_and_reversal_once_but_keep_duplicate():
+    d, bank, orders = registration(extra={'qontoDirectDebitSyncWarning':'PRIVATE'})
+    r=scan(d,bank,orders)
+    row, = finance(r)
+    assert 'synchronisation' in row['action'] and 'PRIVATE' not in row['action']
+    assert row['title']=='Rejet et solde à rapprocher' and not r['explained']
+    d['billing_lines'][0]['directDebitInstallments'].append(
+        dict(index=3, amount=400, status="scheduled", date=NEXT, qonto_direct_debit_subscription_id="other"))
+    orders[0]['other'] = subscription('other')
+    assert any(a['title']=='Prélèvements à rapprocher' and a['priority']==1 for a in finance(scan(d,bank,orders)))
+
+
+def test_late_and_unverified_only_one_notice_for_past_dates():
+    rows=[]
+    line=dict(amount=120,invoiceStatus='paid',qonto_amount_paid_cents=12000,
+              directDebitInstallments=[dict(date="2026-10-31",amount=120,status="scheduled")])
+    q._check_line(app,line,None,lambda *a:rows.append(a),NOW.date(),verified={'uncertain':True})
+    assert len(rows)==1 and rows[0][1]=='Échéance passée sans résultat'
+    assert 'Ordres non confirmés' in rows[0][2]
+
+
+def test_detached_draft_has_searchable_details_and_no_payment_claim():
+    d=data()
+    d['billing_lines']=[dict(id='orphan', qontoDraftId='00000000-0000-0000-0000-00000000abcd',
+                             invoiceStatus='draft',amount='352.51',createdAt='2026-10-12',
+                             traineeFirstName='PRIVATE')]
+    review, = app.billing_review.collect(d,[],app.INTEGRALE_PARTNER_ID,app.money_value_to_cents)
+    assert 'details' not in review
+    r=scan(d)
+    row, = [a for a in r['rows'] if a['title']=='Brouillon hors liste']
+    assert row['amount'] is None and row['priority']==2 and 'PRIVATE' not in str(r)
+    assert all(s in row['action'] for s in ('352,51 €','0000abcd','12/10/2026'))
+    assert d['billing_lines'][0]['qontoDraftId'] not in str(r)
+
+
+def test_detached_remote_active_cannot_be_cleared_as_old_draft():
+    d=data()
+    d['billing_lines']=[dict(id='extra',qontoDraftId='D',invoiceStatus='draft',amount=300)]
+    r=scan(d,{'D':dict(number='INV-TEST',state='finalized',paid=0,total=30000)})
+    row, = [a for a in r['rows'] if 'hors de la liste de facturation' in a['title']]
+    assert row['priority']==1 and 'INV-TEST' in row['action'] and '300,00 €' in row['action']
+    assert row['amount'] is None and not row.get('tid')
+
+
+def test_detached_cancelled_with_payment_stays_high():
+    d=data()
+    d['billing_lines']=[dict(id='extra',qontoInvoiceId='D',invoiceStatus='canceled',qontoAmountPaidCents=52500)]
+    r=scan(d)
+    row, = [a for a in r['rows'] if a['title']=='Pièce annulée hors liste']
+    assert row['priority']==1 and '525,00 €' in row['action']

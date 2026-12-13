@@ -31,7 +31,7 @@ def _positive(value):
         return 0
 
 
-def collect(data, lines, tenant, cents):
+def collect(data, lines, tenant, cents, *, describe_detached=None):
     def own(row):
         return isinstance(row,dict) and str(row.get('partner_id') or tenant)==tenant
     people={}
@@ -66,6 +66,8 @@ def collect(data, lines, tenant, cents):
             number=str(row.get('qontoInvoiceNumber') or row.get('invoiceNumber') or '')[:96],
             invoiceCents=_positive(row.get('qonto_total_amount_cents') or row.get('qontoTotalAmountCents')) or None,
             localCents=expected))
+        if kind == 'detached' and describe_detached is not None:
+            reviews[-1]['details'] = describe_detached(row)
 
     for row in raw:
         if row.get('id') in known or row.get('id') in prohibited:
