@@ -204,7 +204,7 @@ def snapshot(host, line):
         total=total, paid=line.get('qonto_amount_paid_cents') or 0,
         payment=line.get('paymentStatus') or 'unpaid', state=state,
         paidOn=(line.get('paidAt') or '')[:10], synced=line.get('qontoLastSyncedAt') or '',
-        canIssue=(not qid(line) and state == 'not_invoiced' and line.get('financingType') == 'AUTRE'
+        canIssue=(not qid(line) and not line.get('fundingConflict') and state == 'not_invoiced' and line.get('financingType') == 'AUTRE'
                   and not host.is_cpf_billing_context(line) and not line.get('registrationCancelled')
                   and not line.get('generationInProgress') and not line.get('directDebitInstallments')),
         vat=str(line.get('vatRate') or 0), warning=line.get('syncWarning') or '',

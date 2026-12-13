@@ -15,6 +15,7 @@ import admin_trainee_wedof_refresh
 import billing_invoice_parts
 import billing_chorus
 import billing_invoice_recovery
+import billing_review
 import billing_persistence
 import sessions_dashboard
 import billing_debit_scheduling
@@ -45084,6 +45085,10 @@ def _trainee_billing_sources(session_id, trainee, existing, cpf_by_trainee, spli
     if not trainee_id or not (trainee.get('last_name') or trainee.get('first_name')):
         return
     financing_entries = _financing_entries(trainee)
+    review = billing_review.funding_review(trainee, financing_entries, money_value_to_cents)
+    if review:
+        for item in financing_entries:
+            item['fundingReview'] = review
     historical = split_financings.get((session_id, trainee_id))
     if historical:
         current_refs = {(f['type'], str(f['ref'])) for f in financing_entries}
@@ -45308,6 +45313,9 @@ def buildBillingLinesFromSessions(
                 line['directDebitInstallments'] = _sepa_installments(line)
                 line['initialDebitSchedule'] = _initial_debit_schedule(line)
                 line['debitRejectionReview'] = _reviewed_debit_rejections(line)
+                if financing.get('fundingReview'):
+                    line['fundingReview'] = True
+                    line['fundingConflict'] = financing['fundingReview'] == 'block'
                 line['qontoCollectedAmountCents'] = sum(money_value_to_cents(row.get('amount') or 0) for row in _paid_sepa_collections(line))
                 line['mandateAvailableCents'] = _mandate_available_cents(line)
                 line['nextDirectDebitDate'] = _next_direct_debit_date(line)
@@ -46626,9 +46634,14 @@ def api_admin_billing_lines():
         frontend_line = dict(line)
         frontend_line['nextDirectDebitDate'] = _next_direct_debit_date(line)
         frontend_lines.append(frontend_line)
+    review = []
+    if (session.get('admin_role') in ('admin','super_admin') and not _is_partner_data_scope_session()
+            and _current_partner_id() in ('', INTEGRALE_PARTNER_ID) and _financing_partner_module_enabled()):
+        review = billing_review.collect(data, lines, INTEGRALE_PARTNER_ID, money_value_to_cents)
     return jsonify({
         'ok': True,
         'lines': frontend_lines,
+        'billing_review': review,
         'cpf_invoice_lines': _cpf_wedof_invoice_lines(data, lines),
         'start_date': BILLING_START_DATE.isoformat(),
         'reset_count': 0,
@@ -46715,6 +46728,9 @@ def _create_invoice_for_billing_line(data, line, payment_plan_payload=None, *, i
 
 
 def _issue_billing_invoice(data, current, payment_plan_payload, choice, displayed_cents):
+    if current.get('fundingConflict'):
+        message = 'Deux sources de financement se recoupent. Vérifiez la répartition sur la fiche avant de facturer.'
+        return False, {'error': message, 'message': message}
     if current.get('registrationCancelled'):
         message = 'Facturation bloquée : cette inscription est annulée.'
         _billing_log(current, 'Génération facture bloquée', 'ignored', message)
