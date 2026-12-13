@@ -40291,6 +40291,46 @@ def _certificate_realization_wrapped_lines(value: str, max_width: float, max_lin
     return lines or [""]
 
 
+def _certificate_realization_preview(context: Dict[str, str]) -> BytesIO:
+    """Never load the signed background or the signatory for a future course."""
+    if not REPORTLAB_LIBRARY_AVAILABLE:
+        raise RuntimeError("Le moteur PDF est indisponible.")
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+    out = BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, title="Brouillon de formation à venir",
+                            leftMargin=48, rightMargin=48, topMargin=68, bottomMargin=60)
+    accent = colors.HexColor("#834209")
+    heading = ParagraphStyle("heading", fontName="Helvetica-Bold", fontSize=20, leading=26,
+                             textColor=accent, spaceAfter=12)
+    text = ParagraphStyle("text", fontName="Helvetica", fontSize=12, leading=17,
+                          textColor=colors.HexColor("#182E42"), spaceAfter=14)
+    story = [
+        Paragraph("BROUILLON", heading),
+        Paragraph("Préparation du certificat de réalisation", heading),
+        Paragraph("La formation n’a pas encore commencé. Cet aperçu non signé ne vaut pas certificat de réalisation.", text),
+        Spacer(1, 15),
+    ]
+    for label, key in (("Stagiaire", "beneficiary"), ("Entreprise", "employer"),
+                       ("Formation", "training_title"), ("Début prévu", "start_date"),
+                       ("Fin prévue", "end_date"), ("Durée prévue", "duration")):
+        if context.get(key):
+            story.append(Paragraph(f"<b>{label}</b><br/>{html.escape(str(context[key]))}", text))
+    story.append(Paragraph("Avant toute attestation, vérifiez les dates et les heures effectivement réalisées.", text))
+
+    def footer(canvas, _doc):
+        canvas.setFillColor(accent)
+        canvas.setFont("Helvetica-Bold", 10)
+        canvas.drawString(48, 34, "BROUILLON   /   Formation à venir   /   Document non signé")
+
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    out.seek(0)
+    return out
+
+
 def _build_certificate_realization_pdf(context: Dict[str, str]) -> BytesIO:
     if not (PYPDF_LIBRARY_AVAILABLE and REPORTLAB_LIBRARY_AVAILABLE):
         raise RuntimeError("Le moteur PDF nécessaire au certificat de réalisation est indisponible.")
@@ -53595,7 +53635,13 @@ def admin_trainee_certificate_realization(session_id: str, trainee_id: str):
             billing_lines,
             employer_override=request.form.get("company_name", "").strip()[:180],
         )
-        certificate = _build_certificate_realization_pdf(context)
+        start = _parse_date_safe(context["start_date"])
+        end = _parse_date_safe(context["end_date"])
+        if not start or not end or end < start:
+            raise ValueError("Vérifiez les dates de début et de fin de la formation.")
+        preview = start > datetime.datetime.now(ZoneInfo("Europe/Paris")).date()
+        certificate = (_certificate_realization_preview(context) if preview
+                       else _build_certificate_realization_pdf(context))
     except (FileNotFoundError, RuntimeError) as exc:
         app.logger.exception("[CERTIFICAT REALISATION] Génération impossible")
         return make_response(f"Certificat de réalisation indisponible : {html.escape(str(exc))}", 503)
@@ -53610,7 +53656,7 @@ def admin_trainee_certificate_realization(session_id: str, trainee_id: str):
         certificate,
         mimetype="application/pdf",
         as_attachment=False,
-        download_name=f"certificat-realisation-{name or trainee_id}.pdf",
+        download_name=("brouillon-" if preview else "") + f"certificat-realisation-{name or trainee_id}.pdf",
     )
 
 
