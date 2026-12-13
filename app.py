@@ -10274,10 +10274,12 @@ def save_data(
         canonical = _load_valid_json_payload(DATA_FILE)
         if isinstance(canonical, dict):
             if scoped_partner_id:
-                roster_persistence.merge(payload, _filter_data_for_partner(canonical, scoped_partner_id), scoped_partner_id)
+                roster_persistence.merge(payload, _filter_data_for_partner(canonical, scoped_partner_id),
+                                         scoped_partner_id, preserve_reports=_preserve_aps_elearning_report_state)
             else:
                 roster_persistence.merge(payload, canonical, INTEGRALE_PARTNER_ID,
-                                         platform_only=_partner_postgres_active())
+                                         platform_only=_partner_postgres_active(),
+                                         preserve_reports=_preserve_aps_elearning_report_state)
         if scoped_partner_id:
             payload = _merge_partner_scoped_payload(
                 payload,

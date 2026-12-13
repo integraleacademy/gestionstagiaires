@@ -178,3 +178,37 @@ def test_finance_labels_do_not_leak_internal_state(store):
     assert '_roster_baseline' not in json.dumps(a)
     assert '_roster_baseline' not in store.read_text()
     assert set(app.roster_persistence.revisions(person(a))).isdisjoint({'password','token','public_token'})
+
+
+def test_latest_digiforma_report_invalidates_stale_signature_and_keeps_both_events(store):
+    base = app.load_data()
+    person(base)['aps_elearning_tracking'] = {'file': 'old', 'uploaded_at': '2026-03-01T10:00:00Z'}
+    app.append_trainee_history_event(person(base), 'Création')
+    app.save_data(base)
+    update, comment = app.load_data(), app.load_data()
+    person(update)['aps_elearning_tracking'] = {'file': 'new', 'uploaded_at': '2026-03-02T10:00:00Z'}
+    person(update)['aps_elearning_signature'] = {}
+    app.append_trainee_history_event(person(update), 'Attestation d’assiduité Digiforma remplacée')
+    app.save_data(update)
+    person(comment)['comment'] = 'À revoir'
+    person(comment)['aps_elearning_signature'] = {'status': 'done', 'signature_request_id': 'OLD'}
+    app.append_trainee_history_event(person(comment), 'Commentaire ajouté')
+    app.save_data(comment)
+    live = person(app.load_data())
+    assert live['aps_elearning_tracking']['file'] == 'new' and live['aps_elearning_signature'] == {}
+    assert live['comment'] == 'À revoir'
+    assert [e['label'] for e in live['activity_history']] == [
+        'Commentaire ajouté', 'Attestation d’assiduité Digiforma remplacée', 'Création']
+
+
+def test_history_edit_cannot_replace_newer_event(store):
+    base = app.load_data()
+    app.append_trainee_history_event(person(base), 'Création')
+    app.save_data(base)
+    update, remove = app.load_data(), app.load_data()
+    app.append_trainee_history_event(person(update), 'Mise à jour')
+    app.save_data(update)
+    person(remove)['activity_history'] = []
+    with pytest.raises(app.roster_persistence.Conflict):
+        app.save_data(remove)
+    assert len(person(app.load_data())['activity_history']) == 2

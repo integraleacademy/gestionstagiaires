@@ -58,6 +58,24 @@ def _fields(row, keys):
     return {k: row[k] for k in keys if k in row}
 
 
+def _merge_activity(before, local, disk):
+    """Combine prepended events only. An edit or removal needs review."""
+    if local == before or disk == before or local == disk:
+        return _select(before, local, disk)
+    original = [] if before is _MISSING else before
+    if not all(isinstance(events, list) for events in (original, local, disk)):
+        raise Conflict()
+    def additions(events):
+        n = len(events) - len(original)
+        if n <= 0 or events[n:] != original:
+            raise Conflict()
+        return events[:n]
+    current, incoming = additions(disk), additions(local)
+    # The report handler can already have copied a canonical event.
+    extra = [event for event in incoming if event not in current]
+    return (extra + disk)[:1000]
+
+
 def _row(old, proposed, stored, owner, is_session):
     if not is_session:
         # Never silently combine two independently changed funding plans.
@@ -72,6 +90,8 @@ def _row(old, proposed, stored, owner, is_session):
         if (is_session and k in _ROSTERS and isinstance(local, list) and isinstance(disk, list)
                 and (isinstance(before, list) or before is _MISSING)):
             value = _collection([] if before is _MISSING else before, local, disk, owner, False)
+        elif not is_session and k == 'activity_history':
+            value = _merge_activity(before, local, disk)
         else:
             value = _select(before, local, disk)
         if value is not _MISSING:
@@ -130,7 +150,7 @@ def _adopt(target, merged, owner, is_session):
     target[:] = revised
 
 
-def merge(payload, canonical, default_owner, *, platform_only=False):
+def merge(payload, canonical, default_owner, *, platform_only=False, preserve_reports=None):
     """Merge using the committed disk image while holding both storage locks."""
     snapshot = getattr(payload, '_roster_baseline', None)
     if snapshot is None or 'sessions' not in payload:
@@ -150,6 +170,10 @@ def merge(payload, canonical, default_owner, *, platform_only=False):
         local = proposed
     if old == stored:
         return
+    # A replaced document invalidates its old signature as a group. Resolve
+    # that evidence before treating the individual fields as independent edits.
+    if preserve_reports is not None:
+        preserve_reports({'sessions': local}, {'sessions': stored})
     merged = _collection(old, local, stored, default_owner, True)
     if platform_only:
         merged = [*merged, *(row for row in proposed if not internal(row))]
