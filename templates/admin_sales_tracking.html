@@ -203,6 +203,14 @@
       </div>
     </div>
 
+    {% if repeated_sales or conflicting_sales %}
+    <aside role="status" style="border-radius:12px;padding:12px 16px;margin:12px 0;background:#fff2d6;color:#633e04">
+      <strong>Inscriptions à vérifier sur l’ensemble des années</strong>
+      {% if repeated_sales %}<div>Copies identiques écartées des ventes affichées · {{ repeated_sales }}</div>{% endif %}
+      {% if conflicting_sales %}<div>Inscriptions avec plusieurs dates, formations ou tarifs · {{ conflicting_sales }}. Les valeurs différentes restent incluses. Contrôlez les dossiers avant d’utiliser les totaux.</div>{% endif %}
+    </aside>
+    {% endif %}
+
     <div class="current-month-panel" aria-label="Performance du mois en cours">
       <section class="current-month-main">
         <div class="current-eyebrow"><span class="live-dot" aria-hidden="true"></span> Mois en cours · {{ current_month_name }} {{ selected_year }}</div>

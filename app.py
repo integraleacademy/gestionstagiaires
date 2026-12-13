@@ -21494,13 +21494,42 @@ def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_l
     return academy_tariffs.public_fee(training_label or training_type, trainee.get("created_at"), default_year=2026) or 0
 
 
+class _SalesRegistrations:
+    """Suppress replays in a report only. Never infer identity from a name or email."""
+    def __init__(self):
+        self.by_id = {}
+        self.repeated = 0
+        self.conflicts = set()
+
+    def include(self, training, person, day, label, price):
+        if not training.get("id") or not person.get("id"):
+            return True
+        owner = training.get("partner_id") or INTEGRALE_PARTNER_ID
+        key = (str(owner), str(person.get("partner_id") or owner), str(training["id"]), str(person["id"]))
+        entry = (day, label, price)
+        previous = self.by_id.setdefault(key, set())
+        if entry in previous:
+            self.repeated += 1
+            return False
+        if previous:
+            # Contradictory valuations need a decision. Keep them visible and flag them.
+            self.conflicts.add(key)
+        previous.add(entry)
+        return True
+
+
 def _sales_today_count(data):
     today = _sales_today()
     total = 0
+    sales = _SalesRegistrations()
     for training in _sales_sessions(data):
-        label = _sales_training_label(_session_get(training, "training_type", ""))
-        total += sum(1 for trainee in _registered_trainees(training)
-                     if _sales_trainee_anchor_date(training, trainee, label) == today)
+        training_type = _session_get(training, "training_type", "")
+        label = _sales_training_label(training_type)
+        for trainee in _registered_trainees(training):
+            if _sales_trainee_anchor_date(training, trainee, label) == today:
+                price = _sales_trainee_price(trainee, training_type, label, training)
+                if sales.include(training, trainee, today, label, price):
+                    total += 1
     return total
 
 
@@ -21535,6 +21564,7 @@ def _build_sales_tracking_metrics(
     yesterday_sales_names: List[Dict[str, str]] = []
     week_sales_names: List[Dict[str, str]] = []
     sale_markers: List[str] = []
+    registrations = _SalesRegistrations()
     annual_trainings_map: Dict[str, Dict[str, Any]] = {}
 
     for session in _sales_sessions(data):
@@ -21551,6 +21581,8 @@ def _build_sales_tracking_metrics(
                 continue
 
             training_price = _sales_trainee_price(trainee, training_type_raw, training_label, session)
+            if not registrations.include(session, trainee, anchor_date, training_label, training_price):
+                continue
             trainee_ref = str(trainee.get("id") or trainee.get("email") or trainee.get("nom") or trainee.get("name") or "")
             sale_markers.append(f"{session_id}|{trainee_ref}|{anchor_date.isoformat()}|{training_price}")
             trainee_item = _sales_trainee_item(trainee, session_id, session) if include_trainee_details else None
@@ -21689,6 +21721,8 @@ def _build_sales_tracking_metrics(
         "today_iso": today.isoformat(),
         "yesterday_iso": yesterday.isoformat(),
         "week_start_iso": week_start.isoformat(),
+        "repeated_sales": registrations.repeated,
+        "conflicting_sales": len(registrations.conflicts),
         "sales_count": len(sale_markers),
         "sales_signature": "|".join(sorted(sale_markers)),
     }
@@ -55071,6 +55105,7 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
     }
     vae_follow_up_names = {key: [] for key in vae_follow_up}
     today = report_date + datetime.timedelta(days=1)
+    registrations = _SalesRegistrations()
 
     validated_cnaps = {"valide", "validé", "validee", "validée", "accepted", "accepte", "accepté", "active", "actif", "favorable", "done"}
     for session_obj in data.get("sessions", []) or []:
@@ -55123,6 +55158,7 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
             sale_date = _sales_trainee_anchor_date(session_obj, trainee, training_label)
             if sale_date:
                 price = _sales_trainee_price(trainee, training_type, training_label, session_obj)
+            if sale_date and registrations.include(session_obj, trainee, sale_date, training_label, price):
                 if sale_date.year == report_date.year and sale_date.month == report_date.month and sale_date <= report_date:
                     month_revenue += price
                 if sale_date == report_date:
