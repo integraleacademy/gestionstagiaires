@@ -50453,13 +50453,44 @@ def api_billing_mark_external():
 @admin_login_required
 @admin_write_required
 def api_billing_cancel_or_reset():
-    data = load_data(); payload = request.get_json(silent=True) or {}; line = _line_from_payload(data, payload)
-    if not line: return jsonify({'ok': False, 'error': 'Ligne de facturation introuvable'}), 404
-    old = line.get('invoiceStatus'); _reset_missing_qonto_invoice(line); line['cancelledAt'] = _now_iso()
-    _billing_log(line, 'Brouillon annulé / remise à zéro', 'success', f'{old} -> not_invoiced', '')
-    _save_billing_line(data, line); save_data(data)
-    return jsonify({'ok': True, 'line': _find_billing_line(data, line['id'])})
+    payload = request.get_json(silent=True) or {}
+    message = "Réinitialisation locale uniquement. Aucune annulation dans Qonto. Vérifiez le brouillon avant toute nouvelle émission."
 
+    class ResetRefused(Exception):
+        pass
+
+    def reset(data):
+        line = _line_from_payload(data, payload)
+        if not line:
+            raise ResetRefused('Ligne de facturation introuvable', 404)
+        stored = _billing_existing_map(data).get(line['id']) or {}
+        for record in (line, stored):
+            status = _normalize_billing_invoice_status(record.get('invoiceStatus'))
+            remote = _normalize_billing_invoice_status(record.get('qonto_status') or record.get('qontoStatus'))
+            evidence = any(record.get(k) for k in (
+                'generationInProgress', 'finalizedAt', 'sentAt', 'paidAt', 'qontoPaidAt',
+                'directDebitInstallments', 'qonto_direct_debit_subscription_id', 'qontoBankTransfers',
+                'qontoCreditNoteId', 'creditNoteStatus', 'initialDebitSchedule', 'reservedInvoicePartCents'))
+            received = any(_money(record.get(k)) > 0 for k in (
+                'qonto_amount_paid_cents', 'qontoRemoteAmountPaidCents', 'qontoInvoiceAmountPaid',
+                'amount_paid', 'amountPaid'))
+            if (status not in {'draft', 'not_invoiced', 'control', 'external_generated'}
+                    or remote in {'finalized', 'sent', 'paid', 'partially_paid'}
+                    or record.get('paymentStatus') in {'paid', 'partial', 'partially_paid'}
+                    or evidence or received):
+                raise ResetRefused("Réinitialisation bloquée. Vérifiez l’émission, les paiements et l’échéancier avant toute correction.", 409)
+        previous = line.get('qontoInvoiceId') or line.get('qontoDraftId') or ''
+        old_status = line.get('invoiceStatus')
+        _reset_missing_qonto_invoice(line)
+        line['cancelledAt'] = _now_iso()
+        _billing_log(line, 'Réinitialisation locale', 'success', f'{old_status} — {message}', previous)
+        _save_billing_line(data, line)
+        return {'ok': True, 'line': _find_billing_line(data, line['id']), 'message': message}
+
+    try:
+        return jsonify(_atomic_update_data(reset))
+    except ResetRefused as exc:
+        return jsonify(ok=False, error=exc.args[0]), exc.args[1]
 
 
 def _linked_qonto_collection_matches(rows):
@@ -53114,10 +53145,27 @@ def api_admin_billing_bulk_download():
 @admin_login_required
 @admin_write_required
 def api_admin_billing_credit_note(line_id: str):
-    data = load_data(); line = _find_billing_line(data, line_id)
-    if not line or not line.get('qontoInvoiceId'): return jsonify({'ok': False, 'error': 'Un avoir nécessite une facture existante'}), 400
-    line['creditNoteStatus'] = 'requested'; _billing_log(line, 'Avoir généré', 'success', 'Demande enregistrée localement; création Qonto à connecter selon API disponible.', line.get('qontoInvoiceId') or '')
-    _save_billing_line(data, line); save_data(data); return jsonify({'ok': True, 'line': line})
+    message = "Demande enregistrée localement. Aucun avoir émis dans Qonto."
+
+    class RequestRefused(Exception):
+        pass
+
+    def record_request(data):
+        line = _find_billing_line(data, line_id)
+        if not line or not line.get('qontoInvoiceId'):
+            raise RequestRefused("Un avoir nécessite une facture existante", 400)
+        if line.get('qontoCreditNoteId') or line.get('creditNoteStatus') not in (None, '', 'requested'):
+            raise RequestRefused("Un avoir est déjà enregistré. Vérifiez son statut dans Qonto.", 409)
+        if line.get('creditNoteStatus') != 'requested':
+            line['creditNoteStatus'] = 'requested'
+            _billing_log(line, 'Demande d’avoir enregistrée', 'pending', message, line['qontoInvoiceId'])
+            _save_billing_line(data, line)
+        return dict(ok=True, issued=False, message=message, line=line)
+
+    try:
+        return jsonify(_atomic_update_data(record_request))
+    except RequestRefused as exc:
+        return jsonify(ok=False, error=exc.args[0]), exc.args[1]
 
 
 @app.get("/api/admin/trainees/<trainee_id>/qonto-invoice/preview")

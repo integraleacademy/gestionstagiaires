@@ -3058,7 +3058,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const create = !cpfTrackingOnly && !lineHasGeneratedInvoice(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-create="${id}" data-action-control><span aria-hidden="true">🧾</span> ${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer facture'}</button>` : '';
       const sync = has && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-sync-line="${id}" data-action-control><span aria-hidden="true">↻</span> Synchroniser</button>` : '';
       const finalize = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-finalize="${id}" data-action-control><span aria-hidden="true">✓</span> Finaliser le brouillon</button>` : '';
-      const reset = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--danger qonto-desktop-secondary" data-reset="${id}" data-action-control><span aria-hidden="true">✕</span> Annuler le brouillon</button>` : '';
+      const reset = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--danger qonto-desktop-secondary" data-reset="${id}" data-action-control><span aria-hidden="true">✕</span> Dissocier le brouillon</button>` : '';
       const send = !cpfTrackingOnly && has && ['finalized'].includes(l.invoiceStatus) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-send="${id}" data-action-control><span aria-hidden="true">✉</span> Envoyer par Qonto</button>` : '';
       const resendMandate = !cpfTrackingOnly && lineHasPendingMandate(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary qonto-desktop-secondary" data-mandate="${id}" data-action-control><span aria-hidden="true">✉</span> Renvoyer le mandat de prélèvement</button>` : '';
       const schedule = !cpfTrackingOnly && l.paymentMode==='sepa_direct_debit' ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-schedule="${id}" data-action-control><span aria-hidden="true">📅</span> Échéancier</button>` : '';
@@ -3651,7 +3651,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     try{
       if(action.dataset.create){ const line = currentLines.find(l=>l.id===id); if(line) openGenerateInvoiceModal(line); return; }
       if(action.dataset.schedule){ const line=currentLines.find(l=>l.id===id); if(line){document.body.insertAdjacentHTML('beforeend',`<div class="billing-modal-overlay no-print" role="dialog" aria-modal="true"><div class="billing-modal">${renderScheduleModal(line)}</div></div>`); document.querySelectorAll('[data-modal-close]').forEach(btn=>btn.onclick=closeBillingModal);} return; }
-      if(action.dataset.reset && !confirm('Voulez-vous vraiment annuler ce brouillon Qonto ? Cette action est irréversible.')) return;
+      if(action.dataset.reset && !confirm('Dissocier ce brouillon localement ? Aucune annulation dans Qonto. Vérifiez le brouillon dans Qonto avant toute nouvelle émission.')) return;
       const original = action.innerHTML;
       setRowBusy(action,true);
       action.innerHTML = '<span aria-hidden="true">⏳</span> Traitement…';
@@ -3660,7 +3660,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       if(action.dataset.syncLine){ const syncData=await billingApi('/api/billing/sync-qonto',{lineId:id,source:'admin_trainee'}); const paid=syncData?.invoice?.paid_amount_cents ?? syncData?.invoice?.amount_paid_cents; successMessage = paid!=null ? `Facture Qonto synchronisée — ${fmtMoney(paid/100)} encaissés` : 'Facture Qonto synchronisée.'; }
       if(action.dataset.finalize){ await billingApi('/api/billing/finalize',{lineId:id,source:'admin_trainee'}); successMessage = 'Brouillon Qonto finalisé.'; }
       if(action.dataset.send){ await billingApi('/api/billing/send',{lineId:id,source:'admin_trainee'}); successMessage = 'Facture envoyée par Qonto.'; }
-      if(action.dataset.reset){ await billingApi('/api/billing/cancel-or-reset',{lineId:id,source:'admin_trainee'}); successMessage = 'Brouillon Qonto annulé.'; }
+      if(action.dataset.reset){ await billingApi('/api/billing/cancel-or-reset',{lineId:id,source:'admin_trainee'}); successMessage = 'Brouillon dissocié localement. Aucune annulation dans Qonto.'; }
       action.innerHTML = original;
       await load();
       showQontoFeedback(successMessage);
