@@ -144,15 +144,7 @@ def register(host):
     def monitor():
         return app.extensions.get("quality_monitor", {}).get("monitor")
 
-    def badge():
-        state = monitor()
-        if not state or not allowed(host):
-            return ""
-        if state.stale():
-            return "!" if state.report or state.failed else ""
-        return state.report.get("priority") or ""
-
-    app.jinja_env.globals.update(quality_visible=lambda: allowed(host), quality_badge=badge)
+    app.jinja_env.globals.update(quality_visible=lambda: allowed(host))
 
     @app.get("/admin/controle-qualite")
     @host.admin_login_required

@@ -25,7 +25,7 @@
 ]} %}
 {% set admin_tools_notifications_count = sales_today_notification_count if (sales_today_notification_count or 0) > 0 else 0 %}
 {% set admin_quality_items = [
-  {"label":"Contrôle qualité","icon":"clipboard","href":url_for('admin_quality'),"endpoints":["admin_quality"],"badge":quality_badge(),"locked":False}
+  {"label":"Contrôle qualité","icon":"clipboard","href":url_for('admin_quality'),"endpoints":["admin_quality"],"locked":False}
 ] if quality_visible is defined and quality_visible() else [] %}
 {% set admin_tools_menu = {"label":"Outils","icon":"tool","badge":admin_tools_notifications_count if admin_tools_notifications_count > 0 else "","badge_id":"sidebarToolsConventionsSignedBadge","children":admin_quality_items + [
   {"label":"AFC","icon":"file","href":url_for('admin_afc'),"endpoints":["admin_afc"],"locked":False},
