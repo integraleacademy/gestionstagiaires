@@ -220,6 +220,25 @@ def test_private(local,auth):
     assert not app.load_data.called
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_quality_menu_only_in_tools(visible):
+    badge = Mock(return_value=7)
+    with app.app.test_request_context("/admin/sessions"):
+        html = app.app.jinja_env.get_template("admin_sidebar.html").render(
+            quality_visible=lambda: visible, quality_badge=badge, partner_has_module=lambda _: True,
+            is_read_only=False, sales_today_notification_count=3)
+    tools = html.split('aria-label="Outils">', 1)[1].split('</details>', 1)[0]
+    link = 'href="/admin/controle-qualite"'
+    assert html.count(link) == tools.count(link) == int(visible)
+    assert 'aria-label="AFC"' in tools and 'aria-label="Facturation"' in tools
+    assert "location-poissonniere" not in html and "parcours-alternance" not in html
+    if visible:
+        badge.assert_called_once_with()
+        assert 'partner-sidebar__badge">7</span>' in tools.split(link, 1)[1].split('</a>', 1)[0]
+    else:
+        badge.assert_not_called()
+
+
 def test_does_not_save_or_normalize_even_on_error(local):
     c,m,f=local
     old=f.read_bytes()

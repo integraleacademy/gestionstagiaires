@@ -15,7 +15,10 @@ class WedofGlobalNotificationUiTests(unittest.TestCase):
         self.assertIn('"badge":""', self.admin_sidebar)
         self.assertNotIn('"badge":wedof_new_requests_count', self.admin_sidebar)
 
-        self.assertIn('sidebar_cpf_item = {"label":"CPF"', self.base)
+        partner_cpf = next(line for line in self.base.splitlines() if 'set sidebar_cpf_item =' in line)
+        self.assertIn('"label":"CPF · connexion dédiée requise"', partner_cpf)
+        self.assertIn('"badge":""', partner_cpf)
+        self.assertIn('"locked":True', partner_cpf)
         self.assertNotIn('"badge":wedof_new_requests_count', self.base)
 
     def test_sessions_dashboard_has_plain_cpf_navigation_without_alert_count(self):
