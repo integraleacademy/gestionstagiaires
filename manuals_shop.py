@@ -197,6 +197,8 @@ def register(host):
 
     @app.before_request
     def start_order_worker():
+        if request.endpoint in {"admin_quality", "api_admin_quality"}:
+            return  # The read-only audit must never start order processing.
         if request.endpoint != "static" and request.endpoint not in mac_aps_demo.PUBLIC_ENDPOINTS:
             kick_worker(notify=False)
 

@@ -255,3 +255,17 @@ def test_invalid_bill_does_not_hide_unrelated_enrolments():
     data["sessions"][0]["trainees"].append(dict(id="T2",first_name="Test",training_price=10))
     r=scan(data)
     assert r["stats"]["unreadable"] and gaps(r)==[1000]
+
+
+def test_dashboard_does_not_wake_order_processing(local,monkeypatch):
+    c,m,_=local
+    with c.session_transaction() as auth:
+        auth.update(admin_logged_in=True,admin_role="admin")
+    hook=next(fn for fn in app.app.before_request_funcs[None] if fn.__name__=="start_order_worker")
+    cell=dict(zip(hook.__code__.co_freevars,hook.__closure__))["kick_worker"]
+    spy=Mock()
+    monkeypatch.setattr(cell,"cell_contents",spy)
+    m.scan(True)
+    assert c.get("/admin/controle-qualite").status_code==200
+    assert c.get("/api/admin/controle-qualite").status_code==200
+    spy.assert_not_called()
