@@ -32728,6 +32728,16 @@ def admin_transfer_trainee(session_id: str, trainee_id: str):
     trainee["updated_at"] = _now_iso()
 
     save_data(data)
+    # A failed roster save must never move the local CHORUS selection.
+    try:
+        review_chorus = billing_chorus.transfer_selection(
+            sys.modules[__name__], data, trainee_id, session_id, target_session_id
+        )
+    except Exception:
+        app.logger.exception("CHORUS indisponible après le transfert")
+        review_chorus = True
+    if review_chorus:
+        flash("Transfert effectué. Vérifiez le rattachement dans CHORUS avant toute nouvelle émission.", "warning")
     finance_message = (
         f" Les informations de facturation et de prélèvement ont été conservées ({transferred_billing_lines} ligne(s))."
         if transferred_billing_lines

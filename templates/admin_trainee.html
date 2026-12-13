@@ -1879,6 +1879,11 @@
         </div>
       </details>
 
+      <section class="finance-section" id="financeChorus" hidden>
+        <div class="finance-section__head"><h3>Suivi CHORUS</h3></div>
+        <div id="financeChorusLines" class="finance-list"></div>
+      </section>
+
       <div id="financeSummaryCards" class="finance-kpi-groups"></div>
       <div id="financeProgressPanel" class="finance-progress-panel"></div>
 
@@ -2738,7 +2743,7 @@
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261207-parts') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261212-chorus-cpf') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261213-chorus-suivi') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 

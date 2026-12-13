@@ -2098,6 +2098,21 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
             : '<span class="muted">Suivre cette facture dans l’onglet CHORUS</span>'}
         </div>`;
   }
+  function renderChorusControls(lines){
+    const area=document.getElementById('financeChorus');
+    const list=document.getElementById('financeChorusLines');
+    if(!area || !list) return false;
+    const available=lines.filter(line=>typeof line.chorusId==='string' && !isCpfQontoLine(line));
+    area.hidden=!available.length;
+    area.style.display=available.length?'':'none';
+    list.innerHTML=available.map(line=>{
+      const label=line.financeurName||line.financingLabel||line.financingType||'Financement';
+      const reference=line.qontoInvoiceNumber || (line.invoicePartIndex ? 'Partie '+line.invoicePartIndex : '');
+      const title=[label,reference,fmtMoney(lineAmount(line))].filter(Boolean).join(' · ');
+      return `<div style="padding:8px 0;overflow-wrap:anywhere"><strong>${esc(title)}</strong>${chorusToggle(line)}</div>`;
+    }).join('');
+    return true;
+  }
   function renderSummary(c){
     updateAccordionSummaries(currentLines,c);
     const personalFundingFact=statusFromRatio(c.personalFundingInvoiced,c.personalFundingPlanned,{none:'Non facturé',zero:'Non facturé',partial:'Partiellement facturé',done:'Facturé',over:'Surfacturé'});
@@ -3046,6 +3061,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       scheduleQontoDebitBtn.textContent=candidates.some(pendingQontoDebitScheduling)?'Reprendre la programmation':'Programmer un prélèvement';
     }
     const c=computeFinance(lines); renderFinancingValidation(c, lines); renderSummary(c); renderBreakdown(lines,c); renderAlerts(lines,c); renderPayments(lines,c); renderInstallments(c);
+    const hasChorusPanel=renderChorusControls(lines);
     if(!lines.length){ box.innerHTML = '<div class="finance-empty">Aucune ligne de facturation disponible. Vérifiez les montants de financement.</div>'; return; }
     box.innerHTML = lines.map(l=>{
       const has = !!(l.qontoInvoiceId || l.qontoDraftId);
@@ -3053,7 +3069,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const external = lineHasExternalInvoice(l);
       const rowTone = invoiceBadge(l)==='green'?'finance-line--paid':(invoiceBadge(l)==='orange'?'finance-line--unpaid':(invoiceBadge(l)==='red'?'finance-line--danger':'finance-line--info'));
       const id = esc(l.id);
-      const chorus = typeof l.chorusId === 'string' ? chorusToggle(l) : '';
+      const chorus = !hasChorusPanel && typeof l.chorusId === 'string' ? chorusToggle(l) : '';
       const view = has ? `<a class="qonto-action-btn qonto-action-btn--secondary" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener" data-action-control><span aria-hidden="true">👁</span> Voir</a>` : '';
       const create = !cpfTrackingOnly && !lineHasGeneratedInvoice(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-create="${id}" data-action-control><span aria-hidden="true">🧾</span> ${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer facture'}</button>` : '';
       const sync = has && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-sync-line="${id}" data-action-control><span aria-hidden="true">↻</span> Synchroniser</button>` : '';
