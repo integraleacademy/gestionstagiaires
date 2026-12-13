@@ -2563,7 +2563,7 @@
       const r = await fetch(`/api/sessions/${sid}/delete`, { method:"POST" });
       const res = await r.json();
       if(!r.ok || !res.ok){
-        alert("Erreur suppression session");
+        alert(res.error || "Erreur suppression session");
         return;
       }
       window.location.reload();

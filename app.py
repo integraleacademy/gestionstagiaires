@@ -25017,6 +25017,23 @@ def _reconcile_ssiap_diploma_numbers(data, training, *, deleted=(), years=()):
     )
 
 
+class _DeletionBlocked(Exception):
+    """Abort the transaction before persisting a partial change."""
+
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+
+
+def _has_saved_billing(data, session_id, trainee_id=None):
+    return any(
+        isinstance(row, dict)
+        and str(row.get("sessionId") or "") == str(session_id)
+        and (trainee_id is None or str(row.get("traineeId") or row.get("studentId") or "") == str(trainee_id))
+        for row in data.get("billing_lines") or []
+    )
+
+
 def _delete_trainee_from_session(
     data: Dict[str, Any], session_item: Dict[str, Any], trainee_id: str
 ) -> bool:
@@ -25026,6 +25043,20 @@ def _delete_trainee_from_session(
     ]
     if not deleted_trainees:
         return False
+
+    # Some earlier rows carry only the derived billing key.
+    stored = _billing_existing_map(data)
+    legacy_link = any(
+        _billing_line_id(session_item["id"], trainee_id, source["type"], source.get("ref")) in stored
+        for person in deleted_trainees for source in _financing_entries(person)
+    )
+    if legacy_link or _has_saved_billing(data, session_item["id"], trainee_id) or any(
+        person.get("cash_payment_installments") or person.get("cash_payment_settled")
+        for person in deleted_trainees
+    ):
+        raise _DeletionBlocked(
+            "Ce dossier contient un suivi financier. Utilisez l’annulation de l’inscription pour conserver son historique."
+        )
 
     session_item["trainees"] = [
         trainee for trainee in trainees if str(trainee.get("id") or "") != str(trainee_id)
@@ -27967,12 +27998,35 @@ def _apply_session_update(data, session_id, payload, *, persist=None, from_catal
 @admin_login_required
 @admin_write_required
 def api_delete_session(session_id: str):
-    data = load_data()
-    _force_backup_snapshot(DATA_FILE)
-    before = len(data.get("sessions", []))
-    data["sessions"] = [s for s in data.get("sessions", []) if s.get("id") != session_id]
-    save_data(data)
-    return jsonify({"ok": True, "deleted": (len(data["sessions"]) != before)})
+    class SessionAbsent(Exception):
+        pass
+
+    def remove(data):
+        matches = [item for item in data.get("sessions", []) if item.get("id") == session_id]
+        if not matches:
+            raise SessionAbsent
+        training = matches[0]
+        if (len(matches) != 1 or training.get("trainees") or training.get("stagiaires")
+                or _has_saved_billing(data, session_id)):
+            raise _DeletionBlocked(
+                "Suppression bloquée. Vérifiez les inscriptions, la facturation et les doublons. "
+                "Vous pouvez conserver cette session dans les archives."
+            )
+        # Partner bundles in PostgreSQL use a separate transaction. The platform
+        # JSON snapshot only protects a deletion from the local data file.
+        if not (_partner_postgres_active() and _is_partner_data_scope_session()):
+            if not _force_backup_snapshot(DATA_FILE):
+                raise _DeletionBlocked("Sauvegarde impossible. La session est conservée.", 503)
+        data["sessions"].remove(training)
+        return {"deleted": True}
+
+    try:
+        return jsonify(ok=True, **_atomic_update_data(remove))
+    except SessionAbsent:
+        return jsonify(ok=True, deleted=False)
+    except _DeletionBlocked as exc:
+        return jsonify(ok=False, error=str(exc)), exc.status
+
 
 @app.post("/api/sessions/<session_id>/archive")
 @admin_login_required
@@ -29760,7 +29814,10 @@ def api_delete_trainee(session_id: str, trainee_id: str):
         if not training:
             abort(404)
         return {"ok": True, "deleted": _delete_trainee_from_session(data, training, trainee_id)}
-    return jsonify(_atomic_update_data(remove))
+    try:
+        return jsonify(_atomic_update_data(remove))
+    except _DeletionBlocked as exc:
+        return jsonify(ok=False, error=str(exc)), exc.status
 
 
 # =========================
@@ -32667,7 +32724,11 @@ def admin_delete_trainee(session_id: str, trainee_id: str):
         if not training:
             abort(404)
         return {"deleted": _delete_trainee_from_session(data, training, trainee_id)}
-    _atomic_update_data(remove)
+    try:
+        _atomic_update_data(remove)
+    except _DeletionBlocked as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
     return redirect(url_for("admin_trainees", session_id=session_id))
 
 
