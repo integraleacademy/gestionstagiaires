@@ -86,8 +86,12 @@ def _invoice(host, source):
         paid = total
     conflict = ((paid is not None and not 0 <= paid <= total) or
                 (due is not None and due != total - paid) or (state == "paid" and paid != total))
-    return dict(number=str(source.get("number") or ""), state=state,
-                total=total, paid=None if conflict else paid, conflict=conflict)
+    record = dict(number=str(source.get("number") or ""), state=state,
+                  total=total, paid=None if conflict else paid, conflict=conflict)
+    if conflict:
+        # Display the contradictory figures, but never use them as a receipt.
+        record.update(reported_paid=paid, reported_due=due)
+    return record
 
 
 def qonto_snapshot(host, stop):

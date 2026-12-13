@@ -233,8 +233,6 @@ def _check_line(host, row, actual, add, today, verified=None, stale=False, ambig
             add(BANK, "Total de facture différent", prefix + "Fiche " + label(total) + " · facture Qonto " +
                 label(actual["total"]) + ". Comparer les pièces et les avoirs.", 1)
         if actual.get("conflict"):
-            add(BANK, "Règlement Qonto incohérent", prefix +
-                "Le total, le montant payé et le solde fournis ne concordent pas. Comparer les pièces.", 1)
             conflict = True
         if (actual["state"] in CANCELLED) != (state in CANCELLED) or (actual["state"] == "draft") != (state == "draft"):
             add(BANK, "Statuts de facture contradictoires", prefix + "Vérifier la pièce active avant toute relance.", 1)
@@ -259,6 +257,21 @@ def _check_line(host, row, actual, add, today, verified=None, stale=False, ambig
     transfer = host.bank_transfer_paid_cents(row, today=today)
     net = (verified["paid"] + transfer if sepa else
            host._reconciled_qonto_paid_cents(working, saved or 0) if items or returned or transfer else saved)
+    inconsistent = actual and not stale and actual.get("conflict")
+    if inconsistent:
+        details = ["Total " + label(total)]
+        if actual.get("reported_paid") is not None:
+            details.append("cumul indiqué " + label(actual["reported_paid"]))
+        if actual.get("reported_due") is not None:
+            details.append("solde indiqué " + label(actual["reported_due"]))
+        if actual.get("state") == "paid":
+            details.append("statut payé")
+        if sepa:
+            details.append("règlements rapprochés " + label(net))
+            if rejected:
+                details.append("rejets ou retours " + label(rejected))
+        add(BANK, "Montants ou statut Qonto à rapprocher", prefix + " · ".join(details) +
+            ". Vérifier les règlements, rejets et avoirs avant toute relance.", 1)
     uncertain = ((not sepa and (uncertain or late or bool(verified))) or stale or ambiguous or
                  conflict or has_credit or bool(row.get("specificCase")))
     if stale:
@@ -275,13 +288,20 @@ def _check_line(host, row, actual, add, today, verified=None, stale=False, ambig
             add(BANK, "Brouillon avec opérations", prefix + "Retrouver la pièce définitive et contrôler les rattachements.", 2)
         return 0
     warning = row.get("qontoDirectDebitSyncWarning") or row.get("qontoDuplicateDebitWarning")
-    if warning:
+    # Keep a duplicate-order warning independent. Fold a generic local sync
+    # warning into a more precise warning for this same invoice when possible.
+    sync_note = ""
+    reversal = (gross is not None and net is not None and rejected and 0 < gross - net <= rejected)
+    if warning and not row.get("qontoDuplicateDebitWarning") and reversal:
+        sync_note = " La fiche signale aussi une difficulté de synchronisation."
+    elif warning:
         add(FIN, "Prélèvements à rapprocher", prefix + ("Plusieurs ordres possibles sur une même échéance. Vérifier leurs identifiants."
             if row.get("qontoDuplicateDebitWarning") else "Le dernier rapprochement local signale une difficulté. Vérifier le mandat et les échéances."),
             1 if row.get("qontoDuplicateDebitWarning") else 2)
     if late:
         add(FIN, "Échéance passée sans résultat", prefix + label(late) +
-            " avec date dépassée. Montant exclu des échéances futures. Vérifier l’encaissement ou le rejet.", 2)
+            " avec date dépassée sur la fiche. Montant exclu des échéances futures. "
+            "Ordres non confirmés. Vérifier l’encaissement ou le rejet dans Qonto.", 2)
     if total is not None:
         local_diff = gross is not None and saved is not None and gross != saved
         if net is not None and (sepa or rejected or transfer):
@@ -294,7 +314,6 @@ def _check_line(host, row, actual, add, today, verified=None, stale=False, ambig
             delta = planned - balance
             # A matching amount alone cannot prove that the order was retried
             # or remains unpaid. Require independent SEPA evidence for clearance.
-            reversal = bool(rejected and mismatch and 0 < gross - paid <= rejected)
             if reversal:
                 detail = (prefix + "Solde de facture " + label(bank_balance) + ". Rejets ou retours " + label(rejected) +
                           ". Solde après règlements nets identifiés " + label(balance) + ". " +
@@ -303,14 +322,16 @@ def _check_line(host, row, actual, add, today, verified=None, stale=False, ambig
                         and gross-paid == rejected and saved in (net, gross)):
                     add(FIN, "Échéancier cohérent après rejet", detail + " Les ordres couvrent ce solde. Vérifier tout règlement séparé.", 4)
                 else:
-                    add(FIN, "Rejet et solde à rapprocher", detail + " Vérifier les règlements séparés et les ordres actifs.", 2)
+                    add(FIN, "Rejet et solde à rapprocher", detail + sync_note +
+                        " Vérifier les règlements séparés et les ordres actifs.", 2)
             elif mismatch or local_diff:
                 text = prefix + "Cumul facture Qonto " + label(gross)
                 if saved is not None:
                     text += " · fiche " + label(saved)
                 if sepa or transfer:
                     text += " · règlements rapprochés " + label(paid)
-                add(BANK, "Écart entre Qonto et la fiche", text + ". Vérifier les règlements et avoirs avant toute relance.", 2)
+                title = "Écart entre Qonto et la fiche" if local_diff else "Règlements différents du cumul de facture"
+                add(BANK, title, text + ". Vérifier les règlements et avoirs avant toute relance.", 2)
             if paid > total:
                 add(BANK, "Encaissement supérieur au total", prefix + "Contrôler l’affectation des règlements et avoirs.", 1, paid - total)
             if sepa and local_plan != planned and not reversal and not delta and not (warning or local_diff or mismatch) and direct:
@@ -332,7 +353,7 @@ def _check_line(host, row, actual, add, today, verified=None, stale=False, ambig
             elif direct and delta < 0 and local_plan == planned and not (warning or mismatch or reversal) and rejected:
                 add(FIN, "Solde à rapprocher après rejet", prefix + "Ordres " + label(planned) +
                     " · solde " + label(balance) + ". Vérifier les autres moyens de paiement avant toute reprise.", 2)
-            elif not sepa and not reversal and (rejected or verified) and (planned or late) and not (warning or mismatch or local_diff):
+            elif not sepa and not reversal and (rejected or verified) and planned and not (warning or mismatch or local_diff):
                 add(FIN, "Lecture des ordres à compléter", prefix + "Historique bancaire ou rattachement incomplet. Vérifier les ordres actifs.", 3)
         elif planned:
             add(FIN, "Solde non vérifiable", prefix + "Échéances présentes sans règlement fiable. Contrôler les encaissements.", 2)
@@ -592,6 +613,43 @@ def _wedof(data, tenant, today, note, metrics):
         note((), AUTO, "Échéances WEDOF en simulation", f"{delays} dossier(s) signalé(s) en simulation. Vérifier le statut réel avant toute déclaration.", 3)
 
 
+def _detached_info(row, invoices, at):
+    """Make an unlinked piece identifiable without guessing a learner from an amount or name."""
+    identifier = bank_id(row)
+    remote = invoices.get(identifier) if identifier and not quality_sepa._newer(row, at) else None
+    local = string(row.get("invoiceStatus") or row.get("qonto_status")).lower()
+    state = string((remote or {}).get("state") or local).lower()
+    ref = string((remote or {}).get("number") or row.get("qontoInvoiceNumber") or row.get("invoiceNumber"))
+    total = (remote or {}).get("total") or raw_cents(row.get("qonto_total_amount_cents") or row.get("qontoTotalAmountCents"))
+    pieces = [ref[:80] or "Numéro non renseigné"]
+    if not ref and len(identifier) >= 16 and identifier.replace("-", "").isalnum():
+        pieces.append("fin de référence Qonto …" + identifier[-8:])
+    elif not ref and string(row.get("id")).startswith("bill_") and len(string(row["id"])) == 29:
+        pieces.append("fin de ligne locale …" + string(row["id"])[-8:])
+    if total:
+        pieces.append("total " + label(total))
+    elif money(row.get("amount")):
+        pieces.append("part locale " + label(money(row["amount"])))
+    issued = day(row.get("qontoInvoiceCreatedAt") or row.get("createdAt"))
+    if issued:
+        pieces.append("création enregistrée le " + issued.strftime("%d/%m/%Y"))
+    if state in CANCELLED:
+        title = "Pièce annulée hors liste"
+        action = "Vérifier l’annulation, les avoirs et les éventuels règlements."
+    elif state == "draft" or (not state and row.get("qontoDraftId") and not row.get("qontoInvoiceId")):
+        title = "Brouillon hors liste"
+        action = "Rechercher une éventuelle facture définitive avant de reprendre ce brouillon."
+    else:
+        title = "Pièce hors de la liste de facturation"
+        action = "Vérifier le rattachement au dossier et au financeur avant toute émission."
+    paid = (remote or {}).get("paid") or raw_cents(row.get("qonto_amount_paid_cents") or row.get("qontoAmountPaidCents"))
+    if paid:
+        pieces.append("règlement enregistré " + label(paid))
+    active = state in ISSUED or local in ISSUED or (ref and state not in CANCELLED and state != "draft")
+    priority = 1 if active or paid or (remote or {}).get("conflict") or row.get("directDebitInstallments") else 2
+    return title, " · ".join(pieces) + ". " + action, priority
+
+
 def analyze(host, data, now, bank, chorus, backup_hours, *, sepa=None, bank_at=None):
     today = now.date()
     invoices, bank_state = bank
@@ -714,13 +772,17 @@ def analyze(host, data, now, bank, chorus, backup_hours, *, sepa=None, bank_at=N
             note(pair(l), BILL, "Référence de ligne répétée", "Rapprocher les versions avant toute nouvelle émission.", 1)
     index, shown = _line_index(host, subset, registrations, note)
     observations = quality_sepa.compare(host, index, (sepa or (None,))[0], today, bank_at)
-    reviews = billing_review.collect(subset, shown, tenant, host.money_value_to_cents)
+    reviews = billing_review.collect(subset, shown, tenant, host.money_value_to_cents,
+                                     describe_detached=lambda row: _detached_info(row, invoices, bank_at))
     for check in reviews:
         if check["kind"] == "receipt" and pair(check) in active_keys:
             continue  # Covered with the invoice status, receipts and schedule in _check_line.
         domain, title, action = REVIEW[check["kind"]]
         key = pair(check)
-        note(key, domain, title, (check["number"] + " · " if check["number"] else "") + action, 1)
+        if check["kind"] == "detached":
+            note(key, domain, *check["details"])
+        else:
+            note(key, domain, title, (check["number"] + " · " if check["number"] else "") + action, 1)
         ambiguous.add(key)
     affected = _chorus(host, index, register, note, registrations, subset["wedof_links"], today)
     bank_keys = defaultdict(set)
