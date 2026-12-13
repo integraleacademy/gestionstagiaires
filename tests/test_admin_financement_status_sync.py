@@ -274,9 +274,11 @@ process.stdout.write(JSON.stringify(states));
 const financeValidationManualMode = false;
 const financeValidationManualStatus = '';
 {validation_function}
-const paid = financingValidationFrom({json.dumps({**base_case, "totalPaye": 4300})}, []);
-const unpaid = financingValidationFrom({json.dumps({**base_case, "totalPaye": 0})}, []);
-process.stdout.write(JSON.stringify({{paid, unpaid}}));
+// Use the balance supplied by computeFinance, including unresolved payment evidence.
+const paid = financingValidationFrom({json.dumps({**base_case, "totalPaye": 4300, "resteAPayer": 0})}, []);
+const unpaid = financingValidationFrom({json.dumps({**base_case, "totalPaye": 0, "resteAPayer": 4300})}, []);
+const unknown = financingValidationFrom({json.dumps({**base_case, "totalPaye": 4300})}, []);
+process.stdout.write(JSON.stringify({{paid, unpaid, unknown}}));
 """
 
         completed = subprocess.run(
@@ -287,6 +289,7 @@ process.stdout.write(JSON.stringify({{paid, unpaid}}));
         )
         states = json.loads(completed.stdout)
 
+        self.assertEqual(states["unknown"]["label"], "Financement à valider")
         self.assertEqual(states["paid"]["label"], "Financement validé")
         self.assertEqual(states["paid"]["tone"], "green")
         self.assertEqual(states["unpaid"]["label"], "Financement à valider")

@@ -15,7 +15,9 @@ import admin_trainee_wedof_refresh
 import billing_invoice_parts
 import billing_chorus
 import billing_invoice_recovery
+import billing_review
 import billing_persistence
+import roster_persistence
 import sessions_dashboard
 import billing_debit_scheduling
 import re
@@ -408,6 +410,14 @@ def page_not_found(error):
         )
 
     return render_template("404.html", trainee_login_url=trainee_login_url), 404
+
+
+@app.errorhandler(roster_persistence.Conflict)
+def roster_write_conflict(_error):
+    message = "Modification non enregistrée. Cette fiche a changé entre-temps. Rechargez la page et vérifiez les données avant de recommencer."
+    if request.is_json or _request_expects_json():
+        return jsonify(ok=False, error=message, message=message, code="roster_conflict"), 409
+    return make_response(message, 409)
 
 
 @app.errorhandler(PartnerPostgresWriteConflict)
@@ -10262,6 +10272,12 @@ def save_data(
 
     def preserve_canonical_secure_state(payload: Dict[str, Any]) -> Dict[str, Any]:
         canonical = _load_valid_json_payload(DATA_FILE)
+        if isinstance(canonical, dict):
+            if scoped_partner_id:
+                roster_persistence.merge(payload, _filter_data_for_partner(canonical, scoped_partner_id), scoped_partner_id)
+            else:
+                roster_persistence.merge(payload, canonical, INTEGRALE_PARTNER_ID,
+                                         platform_only=_partner_postgres_active())
         if scoped_partner_id:
             payload = _merge_partner_scoped_payload(
                 payload,
@@ -21494,13 +21510,42 @@ def _sales_trainee_price(trainee: Dict[str, Any], training_type: str, training_l
     return academy_tariffs.public_fee(training_label or training_type, trainee.get("created_at"), default_year=2026) or 0
 
 
+class _SalesRegistrations:
+    """Suppress replays in a report only. Never infer identity from a name or email."""
+    def __init__(self):
+        self.by_id = {}
+        self.repeated = 0
+        self.conflicts = set()
+
+    def include(self, training, person, day, label, price):
+        if not training.get("id") or not person.get("id"):
+            return True
+        owner = training.get("partner_id") or INTEGRALE_PARTNER_ID
+        key = (str(owner), str(person.get("partner_id") or owner), str(training["id"]), str(person["id"]))
+        entry = (day, label, price)
+        previous = self.by_id.setdefault(key, set())
+        if entry in previous:
+            self.repeated += 1
+            return False
+        if previous:
+            # Contradictory valuations need a decision. Keep them visible and flag them.
+            self.conflicts.add(key)
+        previous.add(entry)
+        return True
+
+
 def _sales_today_count(data):
     today = _sales_today()
     total = 0
+    sales = _SalesRegistrations()
     for training in _sales_sessions(data):
-        label = _sales_training_label(_session_get(training, "training_type", ""))
-        total += sum(1 for trainee in _registered_trainees(training)
-                     if _sales_trainee_anchor_date(training, trainee, label) == today)
+        training_type = _session_get(training, "training_type", "")
+        label = _sales_training_label(training_type)
+        for trainee in _registered_trainees(training):
+            if _sales_trainee_anchor_date(training, trainee, label) == today:
+                price = _sales_trainee_price(trainee, training_type, label, training)
+                if sales.include(training, trainee, today, label, price):
+                    total += 1
     return total
 
 
@@ -21535,6 +21580,7 @@ def _build_sales_tracking_metrics(
     yesterday_sales_names: List[Dict[str, str]] = []
     week_sales_names: List[Dict[str, str]] = []
     sale_markers: List[str] = []
+    registrations = _SalesRegistrations()
     annual_trainings_map: Dict[str, Dict[str, Any]] = {}
 
     for session in _sales_sessions(data):
@@ -21551,6 +21597,8 @@ def _build_sales_tracking_metrics(
                 continue
 
             training_price = _sales_trainee_price(trainee, training_type_raw, training_label, session)
+            if not registrations.include(session, trainee, anchor_date, training_label, training_price):
+                continue
             trainee_ref = str(trainee.get("id") or trainee.get("email") or trainee.get("nom") or trainee.get("name") or "")
             sale_markers.append(f"{session_id}|{trainee_ref}|{anchor_date.isoformat()}|{training_price}")
             trainee_item = _sales_trainee_item(trainee, session_id, session) if include_trainee_details else None
@@ -21689,6 +21737,8 @@ def _build_sales_tracking_metrics(
         "today_iso": today.isoformat(),
         "yesterday_iso": yesterday.isoformat(),
         "week_start_iso": week_start.isoformat(),
+        "repeated_sales": registrations.repeated,
+        "conflicting_sales": len(registrations.conflicts),
         "sales_count": len(sale_markers),
         "sales_signature": "|".join(sorted(sale_markers)),
     }
@@ -25017,6 +25067,23 @@ def _reconcile_ssiap_diploma_numbers(data, training, *, deleted=(), years=()):
     )
 
 
+class _DeletionBlocked(Exception):
+    """Abort the transaction before persisting a partial change."""
+
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+
+
+def _has_saved_billing(data, session_id, trainee_id=None):
+    return any(
+        isinstance(row, dict)
+        and str(row.get("sessionId") or "") == str(session_id)
+        and (trainee_id is None or str(row.get("traineeId") or row.get("studentId") or "") == str(trainee_id))
+        for row in data.get("billing_lines") or []
+    )
+
+
 def _delete_trainee_from_session(
     data: Dict[str, Any], session_item: Dict[str, Any], trainee_id: str
 ) -> bool:
@@ -25026,6 +25093,20 @@ def _delete_trainee_from_session(
     ]
     if not deleted_trainees:
         return False
+
+    # Some earlier rows carry only the derived billing key.
+    stored = _billing_existing_map(data)
+    legacy_link = any(
+        _billing_line_id(session_item["id"], trainee_id, source["type"], source.get("ref")) in stored
+        for person in deleted_trainees for source in _financing_entries(person)
+    )
+    if legacy_link or _has_saved_billing(data, session_item["id"], trainee_id) or any(
+        person.get("cash_payment_installments") or person.get("cash_payment_settled")
+        for person in deleted_trainees
+    ):
+        raise _DeletionBlocked(
+            "Ce dossier contient un suivi financier. Utilisez l’annulation de l’inscription pour conserver son historique."
+        )
 
     session_item["trainees"] = [
         trainee for trainee in trainees if str(trainee.get("id") or "") != str(trainee_id)
@@ -26875,6 +26956,35 @@ def _session_collection_overview(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _financial_status(line):
+    return str(line.get("invoiceStatus") or line.get("qontoStatus") or
+               line.get("qonto_status") or "").strip().lower()
+
+
+def _is_unissued_draft(line):
+    status = _financial_status(line)
+    return status == "draft" or (not status and bool(line.get("qontoDraftId")) and not line.get("qontoInvoiceId"))
+
+
+def _distinct_financial_lines(lines):
+    """Collapse identical copies within one registration, never by amount or name.
+
+    Do not select an arbitrary winner for conflicting snapshots. Leave those
+    visible for reconciliation. Never modify the invoice store or its history.
+    """
+    seen = {}
+    for line in lines:
+        bank_id = str(line.get("qontoInvoiceId") or line.get("qontoDraftId") or "").strip()
+        if bank_id:
+            copies = seen.setdefault(bank_id, [])
+            if copies:
+                snapshot = {k: v for k, v in line.items() if k != "id"}
+                if any(snapshot == {k: v for k, v in prior.items() if k != "id"} for prior in copies):
+                    continue
+            copies.append(line)
+        yield line
+
+
 def _session_financial_report(
     data: Dict[str, Any], session_item: Dict[str, Any], *,
     session_lines: Optional[List[Dict[str, Any]]] = None, include_cpf: bool = True,
@@ -26904,7 +27014,7 @@ def _session_financial_report(
         other = max(_parse_financial_amount(trainee.get("other_financing_amount") or trainee.get("other_amount")), 0)
         funding = cpf + personal + other
         gap = price - funding
-        trainee_lines = lines_by_trainee.get(trainee_id, [])
+        trainee_lines = list(_distinct_financial_lines(lines_by_trainee.get(trainee_id, [])))
         # Reuse the same rollup as the trainee's "Financement" tab.  Besides
         # Qonto invoice amounts, it includes cash instalments, manual payments
         # and paid direct-debit instalments.  The session report previously
@@ -26924,6 +27034,8 @@ def _session_financial_report(
         invoice_paid_by_financer = {"CPF": 0, "PERSONNEL": 0, "AUTRE": 0}
         row_has_unknown_payment = False
         for line in trainee_lines:
+            if _financial_status(line) in {"canceled", "cancelled", "deleted"}:
+                continue
             invoice_status = _normalize_billing_invoice_status(line.get("invoiceStatus") or "not_invoiced")
             external = invoice_status == "external_generated"
             financer_type = "CPF" if is_cpf_billing_context(line) else ("AUTRE" if "AUTRE" in str(line.get("financingType") or "").upper() else "PERSONNEL")
@@ -27967,12 +28079,35 @@ def _apply_session_update(data, session_id, payload, *, persist=None, from_catal
 @admin_login_required
 @admin_write_required
 def api_delete_session(session_id: str):
-    data = load_data()
-    _force_backup_snapshot(DATA_FILE)
-    before = len(data.get("sessions", []))
-    data["sessions"] = [s for s in data.get("sessions", []) if s.get("id") != session_id]
-    save_data(data)
-    return jsonify({"ok": True, "deleted": (len(data["sessions"]) != before)})
+    class SessionAbsent(Exception):
+        pass
+
+    def remove(data):
+        matches = [item for item in data.get("sessions", []) if item.get("id") == session_id]
+        if not matches:
+            raise SessionAbsent
+        training = matches[0]
+        if (len(matches) != 1 or training.get("trainees") or training.get("stagiaires")
+                or _has_saved_billing(data, session_id)):
+            raise _DeletionBlocked(
+                "Suppression bloquée. Vérifiez les inscriptions, la facturation et les doublons. "
+                "Vous pouvez conserver cette session dans les archives."
+            )
+        # Partner bundles in PostgreSQL use a separate transaction. The platform
+        # JSON snapshot only protects a deletion from the local data file.
+        if not (_partner_postgres_active() and _is_partner_data_scope_session()):
+            if not _force_backup_snapshot(DATA_FILE):
+                raise _DeletionBlocked("Sauvegarde impossible. La session est conservée.", 503)
+        data["sessions"].remove(training)
+        return {"deleted": True}
+
+    try:
+        return jsonify(ok=True, **_atomic_update_data(remove))
+    except SessionAbsent:
+        return jsonify(ok=True, deleted=False)
+    except _DeletionBlocked as exc:
+        return jsonify(ok=False, error=str(exc)), exc.status
+
 
 @app.post("/api/sessions/<session_id>/archive")
 @admin_login_required
@@ -28470,6 +28605,7 @@ def api_update_trainee(session_id: str, trainee_id: str):
         return jsonify({"ok": False, "error": "trainee_not_found"}), 404
 
     payload = request.get_json(silent=True) or {}
+    roster_persistence.check_revision(t, payload, request.headers.get("X-Trainee-Revision"))
     if "vae_unresponsive" in payload:
         flag = payload["vae_unresponsive"]
         if set(payload) != {"vae_unresponsive"} or not isinstance(flag, bool):
@@ -29062,6 +29198,7 @@ def api_update_trainee(session_id: str, trainee_id: str):
         "ok": True,
         "dossier_status": t.get("dossier_status"),
         "force_dossier_complete": bool(t.get("force_dossier_complete")),
+        "field_revisions": roster_persistence.revisions(t) if request.headers.get("X-Trainee-Revision") else {},
         "vae_status": t.get("vae_status"),
         "vae_unresponsive": bool(t.get("vae_unresponsive")),
         "docs_relance_auto_planned_date": t.get("docs_relance_auto_planned_date") or "",
@@ -29760,7 +29897,10 @@ def api_delete_trainee(session_id: str, trainee_id: str):
         if not training:
             abort(404)
         return {"ok": True, "deleted": _delete_trainee_from_session(data, training, trainee_id)}
-    return jsonify(_atomic_update_data(remove))
+    try:
+        return jsonify(_atomic_update_data(remove))
+    except _DeletionBlocked as exc:
+        return jsonify(ok=False, error=str(exc)), exc.status
 
 
 # =========================
@@ -32667,7 +32807,11 @@ def admin_delete_trainee(session_id: str, trainee_id: str):
         if not training:
             abort(404)
         return {"deleted": _delete_trainee_from_session(data, training, trainee_id)}
-    _atomic_update_data(remove)
+    try:
+        _atomic_update_data(remove)
+    except _DeletionBlocked as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
     return redirect(url_for("admin_trainees", session_id=session_id))
 
 
@@ -32728,6 +32872,16 @@ def admin_transfer_trainee(session_id: str, trainee_id: str):
     trainee["updated_at"] = _now_iso()
 
     save_data(data)
+    # A failed roster save must never move the local CHORUS selection.
+    try:
+        review_chorus = billing_chorus.transfer_selection(
+            sys.modules[__name__], data, trainee_id, session_id, target_session_id
+        )
+    except Exception:
+        app.logger.exception("CHORUS indisponible après le transfert")
+        review_chorus = True
+    if review_chorus:
+        flash("Transfert effectué. Vérifiez le rattachement dans CHORUS avant toute nouvelle émission.", "warning")
     finance_message = (
         f" Les informations de facturation et de prélèvement ont été conservées ({transferred_billing_lines} ligne(s))."
         if transferred_billing_lines
@@ -40291,6 +40445,46 @@ def _certificate_realization_wrapped_lines(value: str, max_width: float, max_lin
     return lines or [""]
 
 
+def _certificate_realization_preview(context: Dict[str, str]) -> BytesIO:
+    """Never load the signed background or the signatory for a future course."""
+    if not REPORTLAB_LIBRARY_AVAILABLE:
+        raise RuntimeError("Le moteur PDF est indisponible.")
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+    out = BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, title="Brouillon de formation à venir",
+                            leftMargin=48, rightMargin=48, topMargin=68, bottomMargin=60)
+    accent = colors.HexColor("#834209")
+    heading = ParagraphStyle("heading", fontName="Helvetica-Bold", fontSize=20, leading=26,
+                             textColor=accent, spaceAfter=12)
+    text = ParagraphStyle("text", fontName="Helvetica", fontSize=12, leading=17,
+                          textColor=colors.HexColor("#182E42"), spaceAfter=14)
+    story = [
+        Paragraph("BROUILLON", heading),
+        Paragraph("Préparation du certificat de réalisation", heading),
+        Paragraph("La formation n’a pas encore commencé. Cet aperçu non signé ne vaut pas certificat de réalisation.", text),
+        Spacer(1, 15),
+    ]
+    for label, key in (("Stagiaire", "beneficiary"), ("Entreprise", "employer"),
+                       ("Formation", "training_title"), ("Début prévu", "start_date"),
+                       ("Fin prévue", "end_date"), ("Durée prévue", "duration")):
+        if context.get(key):
+            story.append(Paragraph(f"<b>{label}</b><br/>{html.escape(str(context[key]))}", text))
+    story.append(Paragraph("Avant toute attestation, vérifiez les dates et les heures effectivement réalisées.", text))
+
+    def footer(canvas, _doc):
+        canvas.setFillColor(accent)
+        canvas.setFont("Helvetica-Bold", 10)
+        canvas.drawString(48, 34, "BROUILLON   /   Formation à venir   /   Document non signé")
+
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    out.seek(0)
+    return out
+
+
 def _build_certificate_realization_pdf(context: Dict[str, str]) -> BytesIO:
     if not (PYPDF_LIBRARY_AVAILABLE and REPORTLAB_LIBRARY_AVAILABLE):
         raise RuntimeError("Le moteur PDF nécessaire au certificat de réalisation est indisponible.")
@@ -41843,6 +42037,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
     if not t:
         abort(404)
 
+    edit_revisions = roster_persistence.revisions(t)
     if vtc_practice.supported(s):
         session_view["vtc_appointment"] = _vtc_practice_appointment(s, t)
 
@@ -41915,7 +42110,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
     t["no_permis"] = bool(t.get("no_permis"))
     t["no_bac_diploma"] = bool(t.get("no_bac_diploma"))
     t["force_dossier_complete"] = bool(t.get("force_dossier_complete"))
-    if not (str(t.get("training_price") or "").strip()) and default_price is not None:
+    if (t.get("training_price") is None or not str(t["training_price"]).strip()) and default_price is not None:
         t["training_price"] = default_price
 
     # ✅ dossier_status cohérent avec les docs requis
@@ -41980,6 +42175,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         ssiap_initial_label=ssiap_pathways.pathway_labels(s)["ssiap"],
         ssiap_pathway=ssiap_pathways.resolve(s, t),
         training_dates=afc_schedule.participation_period(s, t) if afc_schedule.enabled(s) else _trainee_training_session(s, t),
+        trainee_revisions=edit_revisions,
         trainee=t,
         show_vae=show_vae,
         show_professional_experience_sheet=_professional_experience_sheet_is_available(s),
@@ -45084,6 +45280,10 @@ def _trainee_billing_sources(session_id, trainee, existing, cpf_by_trainee, spli
     if not trainee_id or not (trainee.get('last_name') or trainee.get('first_name')):
         return
     financing_entries = _financing_entries(trainee)
+    review = billing_review.funding_review(trainee, financing_entries, money_value_to_cents)
+    if review:
+        for item in financing_entries:
+            item['fundingReview'] = review
     historical = split_financings.get((session_id, trainee_id))
     if historical:
         current_refs = {(f['type'], str(f['ref'])) for f in financing_entries}
@@ -45308,6 +45508,9 @@ def buildBillingLinesFromSessions(
                 line['directDebitInstallments'] = _sepa_installments(line)
                 line['initialDebitSchedule'] = _initial_debit_schedule(line)
                 line['debitRejectionReview'] = _reviewed_debit_rejections(line)
+                if financing.get('fundingReview'):
+                    line['fundingReview'] = True
+                    line['fundingConflict'] = financing['fundingReview'] == 'block'
                 line['qontoCollectedAmountCents'] = sum(money_value_to_cents(row.get('amount') or 0) for row in _paid_sepa_collections(line))
                 line['mandateAvailableCents'] = _mandate_available_cents(line)
                 line['nextDirectDebitDate'] = _next_direct_debit_date(line)
@@ -45713,8 +45916,8 @@ def calculate_trainee_financial_summary(
         manual_paid_total_cents += cash_paid_total_cents
         by_financer['PERSONNEL']['paid_amount_cents'] += cash_paid_total_cents
 
-    for line in lines:
-        invoice_status = str(line.get('invoiceStatus') or line.get('qontoStatus') or '').lower()
+    for line in _distinct_financial_lines(lines):
+        invoice_status = _financial_status(line)
         if invoice_status in {'canceled', 'cancelled', 'deleted'}:
             continue
         financing_text = str(line.get('financingType') or line.get('financeurName') or '').upper()
@@ -45740,7 +45943,8 @@ def calculate_trainee_financial_summary(
                     bucket['invoiced_amount_cents'] = 0
                     bucket['paid_amount_cents'] = 0
                 bucket['qonto_tracked'] = True
-                bucket['invoiced_amount_cents'] += total_cents
+                if not _is_unissued_draft(line):
+                    bucket['invoiced_amount_cents'] += total_cents
                 bucket['paid_amount_cents'] += paid_cents
                 bucket['invoice_id'] = invoice_id
                 bucket['invoice_number'] = frontend_invoice.get('invoice_number') or invoice_id
@@ -45773,9 +45977,12 @@ def calculate_trainee_financial_summary(
             status = _tracked_payment_status(total_cents, paid_cents)
             if not paid_cents and frontend_invoice['payment_status'] in {'draft', 'canceled', 'cancelled', 'control'}:
                 status = frontend_invoice['payment_status']
-            invoiced_total_cents += total_cents
+            # A draft reserves a billing line but is not an issued invoice.
+            # Verified receipts remain independent from document finalization.
+            if not _is_unissued_draft(line):
+                invoiced_total_cents += total_cents
+                by_financer[financer]['invoiced_amount_cents'] += total_cents
             qonto_paid_total_cents += paid_cents
-            by_financer[financer]['invoiced_amount_cents'] += total_cents
             by_financer[financer]['paid_amount_cents'] += paid_cents
             if paid_cents > 0:
                 qonto_payment_entries.append({
@@ -46626,9 +46833,14 @@ def api_admin_billing_lines():
         frontend_line = dict(line)
         frontend_line['nextDirectDebitDate'] = _next_direct_debit_date(line)
         frontend_lines.append(frontend_line)
+    review = []
+    if (session.get('admin_role') in ('admin','super_admin') and not _is_partner_data_scope_session()
+            and _current_partner_id() in ('', INTEGRALE_PARTNER_ID) and _financing_partner_module_enabled()):
+        review = billing_review.collect(data, lines, INTEGRALE_PARTNER_ID, money_value_to_cents)
     return jsonify({
         'ok': True,
         'lines': frontend_lines,
+        'billing_review': review,
         'cpf_invoice_lines': _cpf_wedof_invoice_lines(data, lines),
         'start_date': BILLING_START_DATE.isoformat(),
         'reset_count': 0,
@@ -46715,6 +46927,9 @@ def _create_invoice_for_billing_line(data, line, payment_plan_payload=None, *, i
 
 
 def _issue_billing_invoice(data, current, payment_plan_payload, choice, displayed_cents):
+    if current.get('fundingConflict'):
+        message = 'Deux sources de financement se recoupent. Vérifiez la répartition sur la fiche avant de facturer.'
+        return False, {'error': message, 'message': message}
     if current.get('registrationCancelled'):
         message = 'Facturation bloquée : cette inscription est annulée.'
         _billing_log(current, 'Génération facture bloquée', 'ignored', message)
@@ -50453,13 +50668,44 @@ def api_billing_mark_external():
 @admin_login_required
 @admin_write_required
 def api_billing_cancel_or_reset():
-    data = load_data(); payload = request.get_json(silent=True) or {}; line = _line_from_payload(data, payload)
-    if not line: return jsonify({'ok': False, 'error': 'Ligne de facturation introuvable'}), 404
-    old = line.get('invoiceStatus'); _reset_missing_qonto_invoice(line); line['cancelledAt'] = _now_iso()
-    _billing_log(line, 'Brouillon annulé / remise à zéro', 'success', f'{old} -> not_invoiced', '')
-    _save_billing_line(data, line); save_data(data)
-    return jsonify({'ok': True, 'line': _find_billing_line(data, line['id'])})
+    payload = request.get_json(silent=True) or {}
+    message = "Réinitialisation locale uniquement. Aucune annulation dans Qonto. Vérifiez le brouillon avant toute nouvelle émission."
 
+    class ResetRefused(Exception):
+        pass
+
+    def reset(data):
+        line = _line_from_payload(data, payload)
+        if not line:
+            raise ResetRefused('Ligne de facturation introuvable', 404)
+        stored = _billing_existing_map(data).get(line['id']) or {}
+        for record in (line, stored):
+            status = _normalize_billing_invoice_status(record.get('invoiceStatus'))
+            remote = _normalize_billing_invoice_status(record.get('qonto_status') or record.get('qontoStatus'))
+            evidence = any(record.get(k) for k in (
+                'generationInProgress', 'finalizedAt', 'sentAt', 'paidAt', 'qontoPaidAt',
+                'directDebitInstallments', 'qonto_direct_debit_subscription_id', 'qontoBankTransfers',
+                'qontoCreditNoteId', 'creditNoteStatus', 'initialDebitSchedule', 'reservedInvoicePartCents'))
+            received = any(_money(record.get(k)) > 0 for k in (
+                'qonto_amount_paid_cents', 'qontoRemoteAmountPaidCents', 'qontoInvoiceAmountPaid',
+                'amount_paid', 'amountPaid'))
+            if (status not in {'draft', 'not_invoiced', 'control', 'external_generated'}
+                    or remote in {'finalized', 'sent', 'paid', 'partially_paid'}
+                    or record.get('paymentStatus') in {'paid', 'partial', 'partially_paid'}
+                    or evidence or received):
+                raise ResetRefused("Réinitialisation bloquée. Vérifiez l’émission, les paiements et l’échéancier avant toute correction.", 409)
+        previous = line.get('qontoInvoiceId') or line.get('qontoDraftId') or ''
+        old_status = line.get('invoiceStatus')
+        _reset_missing_qonto_invoice(line)
+        line['cancelledAt'] = _now_iso()
+        _billing_log(line, 'Réinitialisation locale', 'success', f'{old_status} — {message}', previous)
+        _save_billing_line(data, line)
+        return {'ok': True, 'line': _find_billing_line(data, line['id']), 'message': message}
+
+    try:
+        return jsonify(_atomic_update_data(reset))
+    except ResetRefused as exc:
+        return jsonify(ok=False, error=exc.args[0]), exc.args[1]
 
 
 def _linked_qonto_collection_matches(rows):
@@ -53114,10 +53360,27 @@ def api_admin_billing_bulk_download():
 @admin_login_required
 @admin_write_required
 def api_admin_billing_credit_note(line_id: str):
-    data = load_data(); line = _find_billing_line(data, line_id)
-    if not line or not line.get('qontoInvoiceId'): return jsonify({'ok': False, 'error': 'Un avoir nécessite une facture existante'}), 400
-    line['creditNoteStatus'] = 'requested'; _billing_log(line, 'Avoir généré', 'success', 'Demande enregistrée localement; création Qonto à connecter selon API disponible.', line.get('qontoInvoiceId') or '')
-    _save_billing_line(data, line); save_data(data); return jsonify({'ok': True, 'line': line})
+    message = "Demande enregistrée localement. Aucun avoir émis dans Qonto."
+
+    class RequestRefused(Exception):
+        pass
+
+    def record_request(data):
+        line = _find_billing_line(data, line_id)
+        if not line or not line.get('qontoInvoiceId'):
+            raise RequestRefused("Un avoir nécessite une facture existante", 400)
+        if line.get('qontoCreditNoteId') or line.get('creditNoteStatus') not in (None, '', 'requested'):
+            raise RequestRefused("Un avoir est déjà enregistré. Vérifiez son statut dans Qonto.", 409)
+        if line.get('creditNoteStatus') != 'requested':
+            line['creditNoteStatus'] = 'requested'
+            _billing_log(line, 'Demande d’avoir enregistrée', 'pending', message, line['qontoInvoiceId'])
+            _save_billing_line(data, line)
+        return dict(ok=True, issued=False, message=message, line=line)
+
+    try:
+        return jsonify(_atomic_update_data(record_request))
+    except RequestRefused as exc:
+        return jsonify(ok=False, error=exc.args[0]), exc.args[1]
 
 
 @app.get("/api/admin/trainees/<trainee_id>/qonto-invoice/preview")
@@ -53595,7 +53858,13 @@ def admin_trainee_certificate_realization(session_id: str, trainee_id: str):
             billing_lines,
             employer_override=request.form.get("company_name", "").strip()[:180],
         )
-        certificate = _build_certificate_realization_pdf(context)
+        start = _parse_date_safe(context["start_date"])
+        end = _parse_date_safe(context["end_date"])
+        if not start or not end or end < start:
+            raise ValueError("Vérifiez les dates de début et de fin de la formation.")
+        preview = start > datetime.datetime.now(ZoneInfo("Europe/Paris")).date()
+        certificate = (_certificate_realization_preview(context) if preview
+                       else _build_certificate_realization_pdf(context))
     except (FileNotFoundError, RuntimeError) as exc:
         app.logger.exception("[CERTIFICAT REALISATION] Génération impossible")
         return make_response(f"Certificat de réalisation indisponible : {html.escape(str(exc))}", 503)
@@ -53610,7 +53879,7 @@ def admin_trainee_certificate_realization(session_id: str, trainee_id: str):
         certificate,
         mimetype="application/pdf",
         as_attachment=False,
-        download_name=f"certificat-realisation-{name or trainee_id}.pdf",
+        download_name=("brouillon-" if preview else "") + f"certificat-realisation-{name or trainee_id}.pdf",
     )
 
 
@@ -55071,6 +55340,7 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
     }
     vae_follow_up_names = {key: [] for key in vae_follow_up}
     today = report_date + datetime.timedelta(days=1)
+    registrations = _SalesRegistrations()
 
     validated_cnaps = {"valide", "validé", "validee", "validée", "accepted", "accepte", "accepté", "active", "actif", "favorable", "done"}
     for session_obj in data.get("sessions", []) or []:
@@ -55123,6 +55393,7 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
             sale_date = _sales_trainee_anchor_date(session_obj, trainee, training_label)
             if sale_date:
                 price = _sales_trainee_price(trainee, training_type, training_label, session_obj)
+            if sale_date and registrations.include(session_obj, trainee, sale_date, training_label, price):
                 if sale_date.year == report_date.year and sale_date.month == report_date.month and sale_date <= report_date:
                     month_revenue += price
                 if sale_date == report_date:
@@ -56094,7 +56365,7 @@ def admin_trainee_summary(session_id: str, trainee_id: str):
         formation_dates=formation_dates,
         is_vtc=("VTC" in (_session_get(s, "training_type", "") or "").upper()),
         summary_training_badge=summary_training_badge,
-        summary_training_price=t.get("training_price") or default_price,
+        summary_training_price=default_price if t.get("training_price") in (None, "") else t["training_price"],
     )
 
 

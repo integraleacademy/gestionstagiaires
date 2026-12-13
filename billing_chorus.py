@@ -204,7 +204,7 @@ def snapshot(host, line):
         total=total, paid=line.get('qonto_amount_paid_cents') or 0,
         payment=line.get('paymentStatus') or 'unpaid', state=state,
         paidOn=(line.get('paidAt') or '')[:10], synced=line.get('qontoLastSyncedAt') or '',
-        canIssue=(not qid(line) and state == 'not_invoiced' and line.get('financingType') == 'AUTRE'
+        canIssue=(not qid(line) and not line.get('fundingConflict') and state == 'not_invoiced' and line.get('financingType') == 'AUTRE'
                   and not host.is_cpf_billing_context(line) and not line.get('registrationCancelled')
                   and not line.get('generationInProgress') and not line.get('directDebitInstallments')),
         vat=str(line.get('vatRate') or 0), warning=line.get('syncWarning') or '',
@@ -249,6 +249,50 @@ def register_line(host, db, line, enabled):
     db.execute('INSERT INTO tracking(id,line_id,qid,details,created) VALUES(?,?,?,?,?)',
                (key, line['id'], invoice or None, json.dumps(snapshot(host, line)), now()))
     return key
+
+
+def transfer_selection(host, data, person, source, target):
+    """Only on a new, successful transfer. Return True when manual review is needed."""
+    if not available(host) or not (Path(host.PERSIST_DIR) / 'chorus.sqlite3').is_file():
+        return False
+
+    candidates = {}
+    for line in host._billing_lines_for_trainee_session(data, person, target):
+        if (qid(line) or line.get('invoiceStatus') != 'not_invoiced'
+                or line.get('registrationCancelled') or line.get('generationInProgress')
+                or line.get('fundingConflict') or host.is_cpf_billing_context(line)):
+            continue
+        base = host._billing_line_id(source, person, line['financingType'], line['financingRef'])
+        prior = billing_invoice_parts.line_id(base, line.get('invoicePartIndex') or 1)
+        candidates.setdefault(prior, []).append(line)
+
+    needs_review = False
+    with database(host) as db:
+        db.execute('BEGIN IMMEDIATE')
+        rows = db.execute("""SELECT * FROM tracking WHERE enabled=1 AND qid IS NULL
+                             AND line_id IS NOT NULL""").fetchall()
+        for row in rows:
+            details = json.loads(row['details'])
+            if details.get('sessionId') != source or details.get('traineeId') != person:
+                continue
+            matches = candidates.get(row['line_id'], [])
+            if (len(matches) != 1 or row['fingerprint'] or details.get('state') != 'not_invoiced'
+                    or any(details.get(k) for k in ('assignment', 'deposited', 'document', 'number',
+                                                     'issued', 'paid', 'wedof', 'reference'))):
+                needs_review = True
+                continue
+            line = matches[0]
+            updated = snapshot(host, line)
+            if (details.get('total') != updated['total'] or details.get('financing') != updated['financing']
+                    or db.execute('SELECT 1 FROM tracking WHERE line_id=?', (line['id'],)).fetchone()):
+                needs_review = True
+                continue
+            # Keep the same tracking id, notes and explicit recipient routing.
+            details.setdefault('transfers', []).append(dict(at=now(), previousLineId=row['line_id'],
+                                                           fromSessionId=source, toSessionId=target))
+            details.update(updated)
+            save(db, row, details, line_id=line['id'])
+    return needs_review
 
 
 def annotate(host, lines):

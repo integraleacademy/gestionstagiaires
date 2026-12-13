@@ -616,3 +616,59 @@ def test_assignment_survives_qonto_refresh_and_preserves_original_registration(e
     assert post(c,key,revision=item['revision'],section='trainee',assignment=None).status_code==200
     assert rows(c)[0]['trainee']==source['trainee'] and 'assignment' not in rows(c)[0]
     env.bank.assert_not_called()
+
+
+def _move_registration(env, monkeypatch):
+    monkeypatch.setattr(host, "_force_backup_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(host.uv_questionnaires, "transfer_state", lambda *a: None)
+    env.data["sessions"].append(dict(id="S2", training_type="APS", date_start="2027-01-04",
+                                     date_end="2027-02-05", trainees=[]))
+    return env.c.post("/admin/sessions/S1/stagiaires/T1/transfer", data={"target_session_id": "S2"})
+
+
+def test_future_transfer_relinks_only_the_preselected_line(env, monkeypatch):
+    c = env.c
+    key = post(c, "link", lineId=env.line["id"], enabled=True).json["id"]
+    assert _move_registration(env, monkeypatch).status_code == 302
+    new_line = next(l for l in host._billing_lines(env.data) if l["financingType"] == "AUTRE")
+    record, = rows(c)
+    assert record["id"] == key and record["sessionId"] == "S2"
+    assert record["lineId"] == new_line["id"] and record["canIssue"]
+    assert post(c, "link", lineId=new_line["id"], enabled=True).json["id"] == key
+    assert len(rows(c)) == 1 and not env.bank.called
+
+
+@pytest.mark.parametrize("reason", ["manual", "pending", "different_total", "disabled", "existing_target"])
+def test_transfer_leaves_ambiguous_tracking_untouched(env, monkeypatch, reason):
+    import json
+    key = post(env.c, "link", lineId=env.line["id"], enabled=True).json["id"]
+    with chorus.database(host) as db:
+        row = chorus.current(db, key)
+        details = json.loads(row["details"])
+        if reason == "manual":
+            details["assignment"] = dict(trainee="Autre personne")
+        if reason == "pending":
+            details["state"] = "pending"
+        if reason == "different_total":
+            details["total"] += 1
+        if reason == "existing_target":
+            other = dict(env.line, sessionId="S2", id=host._billing_line_id("S2", "T1", "AUTRE", "legacy"))
+            chorus.register_line(host, db, other, True)
+        chorus.save(db, row, details, enabled=int(reason != "disabled"))
+        snapshot = dict(chorus.current(db, key, enabled=False))
+    assert _move_registration(env, monkeypatch).status_code == 302
+    with chorus.database(host) as db:
+        assert dict(chorus.current(db, key, enabled=False)) == snapshot
+    assert not env.bank.called
+
+
+def test_transfer_write_failure_keeps_original_chorus_identity(env, monkeypatch):
+    key = post(env.c, "link", lineId=env.line["id"], enabled=True).json["id"]
+    monkeypatch.setattr(host, "save_data", Mock(side_effect=RuntimeError("test storage failure")))
+    try:
+        response = _move_registration(env, monkeypatch)
+        assert response.status_code == 500
+    except RuntimeError as error:
+        assert "test storage failure" in str(error)
+    with chorus.database(host) as db:
+        assert chorus.current(db, key)["line_id"] == env.line["id"]
