@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261212-stagiaire') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261214-historique') }}">
 {% endblock %}
 {% block content %}
 <div class="chorus" id="chorus" data-readonly="{{ '1' if is_read_only else '0' }}">
   <header class="ch-head">
     <div>
       <h1>Factures CHORUS</h1>
-      <p>Déposez le PDF sur <a href="https://chorus-pro.gouv.fr/" target="_blank" rel="noopener noreferrer">Chorus Pro</a>, puis enregistrez la date de dépôt ici.</p>
+      <p>Effectuez vos dépôts sur <a href="https://chorus-pro.gouv.fr/" target="_blank" rel="noopener noreferrer">Chorus Pro</a>, puis indiquez ici le statut et la date de chaque étape.</p>
     </div>
     {% if not is_read_only %}
     <div class="ch-actions">
@@ -62,5 +62,5 @@
     </form>
   </dialog>
 </div>
-<script src="{{ url_for('static', filename='js/chorus.js', v='20261212-stagiaire') }}" defer></script>
+<script src="{{ url_for('static', filename='js/chorus.js', v='20261214-historique') }}" defer></script>
 {% endblock %}

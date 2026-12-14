@@ -672,3 +672,139 @@ def test_transfer_write_failure_keeps_original_chorus_identity(env, monkeypatch)
         assert "test storage failure" in str(error)
     with chorus.database(host) as db:
         assert chorus.current(db, key)["line_id"] == env.line["id"]
+
+
+def history(c, key):
+    response = c.get(f'{BASE}/{key}/history')
+    assert response.status_code == 200 and 'no-store' in response.headers['Cache-Control']
+    return response.json['items']
+
+
+def test_repeated_rejections_redeposits_and_comments_are_per_invoice(env):
+    c = env.c
+    with c.session_transaction() as auth:
+        auth['admin_username'] = 'Alice'
+    key = upload(c, notes='Import initial').json['id']
+    other = upload(c, pdf('Autre document'), number='F-200').json['id']
+    assert history(c, other) == []
+    assert history(c, key)[0]['author'] == 'Alice'
+    stages = [
+        ('deposited', '2026-09-10', 'A', 'Dépôt'),
+        ('rejected', '2026-09-11', 'A', 'Service manquant'),
+        ('redeposited', '2026-09-12', 'B', 'Service RH'),
+        ('rejected', '2026-09-12', 'B', 'Engagement erroné'),
+        ('redeposited', '2026-09-13', 'C', ''),
+    ]
+    for revision, (stage, when, ref, comment) in enumerate(stages, 1):
+        assert post(c, key, revision=revision, section='tracking', chorusStatus=stage,
+                    statusDate=when, reference=ref, comment=comment, paid='20.50',
+                    paidOn='2026-09-10').status_code == 200
+        row = next(r for r in rows(c) if r['id'] == key)
+        assert (row['chorusStatus'], row['statusDate']) == (stage, when)
+        assert row['deposited'] == (stages[revision-2][1] if stage == 'rejected' else when)
+    with c.session_transaction() as auth:
+        auth['admin_username'] = 'Bob'
+    for revision in (6, 7):
+        assert post(c, key, section='comment', revision=revision, comment=' Relance\n<test> ',
+                    author='Imposteur', paid='0', chorusStatus='rejected', reference='X').status_code == 200
+    events = history(c, key)
+    assert len(events) == 8
+    assert [(e['status'], e['date'], e['reference'], e['comment']) for e in events[2:-1][::-1]] == stages
+    assert all(e['comment'] == 'Relance\n<test>' and e['author'] == 'Bob' and e['at'] for e in events[:2])
+    assert events[-2]['payment'] == 'partially_paid' and events[-2]['paid'] == 2050
+    assert events[-1]['comment'] == 'Import initial'
+    row = next(r for r in rows(c) if r['id'] == key)
+    assert (row['chorusStatus'], row['deposited'], row['reference']) == ('redeposited', '2026-09-13', 'C')
+    assert (row['payment'], row['paid'], row['paidOn']) == ('partially_paid', 2050, '2026-09-10')
+    assert history(c, other) == []
+    env.bank.assert_not_called()
+
+
+def test_existing_chorus_record_and_legacy_note_survive_first_change(env):
+    c = env.c
+    key = upload(c).json['id']
+    with chorus.database(host) as db:
+        db.execute("""UPDATE tracking SET details=json_set(details,'$.deposited','2026-09-10',
+                      '$.reference','A','$.notes','Ancienne note') WHERE id=?""", (key,))
+    row, = rows(c)
+    assert row['chorusStatus'] == 'deposited' and row['statusDate'] == '2026-09-10'
+    legacy, = history(c, key)
+    assert legacy == dict(legacy=True, status='deposited', date='2026-09-10', reference='A', comment='Ancienne note')
+    assert post(c, key, section='tracking', revision=1, chorusStatus='rejected',
+                statusDate='2026-09-20').status_code == 200
+    assert post(c, key, section='tracking', revision=2, deposited='2026-09-10').status_code == 409
+    assert post(c, key, section='comment', revision=2, comment='En attente').status_code == 200
+    assert post(c, key, section='tracking', revision=3, chorusStatus='to_deposit', statusDate='').status_code == 200
+    events = history(c, key)
+    assert len(events) == 4 and events[-1] == legacy
+    assert events[2]['status'] == 'rejected' and events[2]['reference'] == 'A'
+    assert not rows(c)[0]['deposited']
+
+
+def test_invalid_or_stale_edits_never_append_or_overwrite_chorus_history(env):
+    c = env.c
+    key = upload(c).json['id']
+    assert post(c, key, revision=1, section='tracking', chorusStatus='deposited',
+                statusDate='2026-10-12', comment='Enregistré').status_code == 200
+    original = history(c, key)
+    for status, when in [('paid','2026-10-13'), ('rejected',''), ('rejected','2026-10-11'),
+                         ('redeposited','2099-01-01'), ('to_deposit','2026-11-02'),
+                         ('deposited','2026-08-29'), ('redeposited','2026-02-31')]:
+        assert post(c, key, revision=2, section='tracking', chorusStatus=status, statusDate=when,
+                    comment='Invalide').status_code == 400
+    for comment in ('  ', 'a'*3001, ['invalide']):
+        assert post(c, key, revision=2, section='comment', comment=comment).status_code == 400
+    assert post(c, key, revision=1, section='comment', comment='Périmé').status_code == 409
+    assert history(c, key) == original and rows(c)[0]['revision'] == 2
+    assert post(c, key, revision=2, section='tracking', chorusStatus='deposited',
+                statusDate='2026-10-12', comment='', paid='0').status_code == 200
+    assert history(c, key) == original and rows(c)[0]['notes'] == 'Enregistré'
+
+
+def test_history_access_and_payment_sync_are_independent(env):
+    c, line = env.c, env.line
+    line.update(qontoInvoiceId='q1', qontoInvoiceNumber='FV-1', invoiceStatus='sent')
+    host._save_billing_line(env.data, line)
+    def toggle(enabled):
+        return post(c, 'link', lineId=line['id'], qontoId='q1', enabled=enabled).json['id']
+    key = toggle(True)
+    assert post(c, key, revision=1, section='tracking', chorusStatus='rejected',
+                statusDate='2026-10-12', comment='À corriger').status_code == 200
+    events = history(c, key)
+    env.fake['status'] = 'paid'
+    assert post(c, key + '/sync').status_code == 200
+    row, = rows(c)
+    assert row['payment'] == 'paid' and row['chorusStatus'] == 'rejected' and not row['deposited']
+    toggle(False)
+    url = f'{BASE}/{key}/history'
+    assert c.get(url).status_code == 404
+    assert toggle(True) == key and history(c, key) == events
+    with c.session_transaction() as auth:
+        auth['admin_role'] = 'viewer'
+    assert history(c, key) == events
+    assert post(c, key, section='comment', revision=rows(c)[0]['revision'], comment='Interdit').status_code == 403
+    with c.session_transaction() as auth:
+        auth.update(admin_role='admin', assist_partner_id='outside')
+    assert c.get(url).status_code == 403
+    with c.session_transaction() as auth:
+        auth.clear()
+    assert c.get(url).status_code == 401
+    env.bank.assert_not_called()
+
+
+def test_redeposit_date_correction_respects_rejection_and_history_save_is_atomic(env, monkeypatch):
+    c = env.c
+    key = upload(c).json['id']
+    assert post(c, key, revision=1, section='tracking', chorusStatus='rejected',
+                statusDate='2026-10-12').status_code == 200
+    assert post(c, key, revision=2, section='tracking', chorusStatus='redeposited',
+                statusDate='2026-10-14').status_code == 200
+    assert post(c, key, revision=3, section='tracking', chorusStatus='redeposited',
+                statusDate='2026-10-11').status_code == 400
+    assert post(c, key, revision=3, section='tracking', chorusStatus='redeposited',
+                statusDate='2026-10-13').status_code == 200
+    before, events = rows(c), history(c, key)
+    monkeypatch.setattr(chorus, 'record_event', Mock(side_effect=chorus.sqlite3.OperationalError('test')))
+    assert post(c, key, revision=4, section='tracking', chorusStatus='rejected',
+                statusDate='2026-10-15', comment='Échec de stockage').status_code == 503
+    assert rows(c) == before and history(c, key) == events

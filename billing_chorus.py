@@ -27,6 +27,7 @@ from bts_mobility_invoices import company_client, normalized
 MAX_PDF = 10 * 1024 * 1024
 BASE = '/api/admin/chorus'
 PARIS = ZoneInfo('Europe/Paris')
+CHORUS_STATUSES = ('to_deposit', 'deposited', 'rejected', 'redeposited')
 
 
 class Invalid(ValueError):
@@ -55,6 +56,10 @@ def database(host):
             CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY REFERENCES tracking(id), digest TEXT NOT NULL UNIQUE,
                 number TEXT NOT NULL UNIQUE COLLATE NOCASE, original BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tracking_events (
+                tracking_id TEXT NOT NULL REFERENCES tracking(id), revision INTEGER NOT NULL,
+                event TEXT NOT NULL, PRIMARY KEY (tracking_id, revision)
             );
         ''')
         with db:
@@ -227,6 +232,83 @@ def save(db, row, details, **changes):
         raise Invalid('Cette facture a été modifiée. Actualisez la page.', 409)
 
 
+def chorus_status(details):
+    """Older records only have a deposit date. Never derive a rejection from payment."""
+    if details.get('chorusStatus') in CHORUS_STATUSES:
+        return details['chorusStatus'], details.get('statusDate', '')
+    deposit = details.get('deposited') or ''
+    return ('deposited' if deposit else 'to_deposit'), deposit
+
+
+def event_snapshot(details):
+    status, when = chorus_status(details)
+    return dict(status=status, date=when, reference=details.get('reference', ''))
+
+
+def prior_event(details):
+    # The old notes field had no author or timestamp. Do not invent either.
+    if details.get('deposited') or details.get('reference') or details.get('notes'):
+        return dict(event_snapshot(details), legacy=True, comment=details.get('notes', ''))
+
+
+def record_event(db, key, revision, before, details, comment):
+    """Append in the same transaction as the versioned save. Never copy a bank payload."""
+    event = event_snapshot(details)
+    payment_changed = (details.get('document') and before.get('document') and
+                       any(before.get(k, '') != details.get(k, '') for k in ('paid', 'paidOn', 'payment')))
+    if not comment and event == event_snapshot(before) and not payment_changed:
+        return
+    event.update(statusChanged=chorus_status(before) != chorus_status(details),
+                 referenceChanged=event['reference'] != before.get('reference', ''))
+    if payment_changed:
+        event.update(payment=details['payment'], paid=details['paid'], paidOn=details.get('paidOn', ''))
+    event.update(comment=comment, at=now(),
+                 author=session.get('admin_username') or session.get('admin_email') or 'Administrateur')
+    old = prior_event(before)
+    if old and not db.execute('SELECT 1 FROM tracking_events WHERE tracking_id=?', (key,)).fetchone():
+        db.execute('INSERT INTO tracking_events VALUES(?,?,?)', (key, 0, json.dumps(old, ensure_ascii=False)))
+    db.execute('INSERT INTO tracking_events VALUES(?,?,?)', (key, revision, json.dumps(event, ensure_ascii=False)))
+
+
+def update_status(row, details, data):
+    previous, previous_day = chorus_status(details)
+    if 'chorusStatus' in data:
+        status = field(data, 'chorusStatus', 20, True)
+        if status not in CHORUS_STATUSES:
+            raise Invalid('Statut Chorus inconnu.')
+        when = day(data, 'statusDate', required=status != 'to_deposit')
+        if status == 'to_deposit' and when:
+            raise Invalid('Une facture à déposer ne peut pas avoir de date de dépôt.')
+    elif 'deposited' in data:
+        # A tab using the old checkbox must not silently erase a rejection or redeposit.
+        if previous in ('rejected', 'redeposited'):
+            raise Invalid('Actualisez la page pour accéder aux nouveaux statuts Chorus.', 409)
+        when = day(data, 'deposited')
+        status = 'deposited' if when else 'to_deposit'
+    else:
+        status, when = previous, previous_day
+    if when and (status, when) != (previous, previous_day):
+        if (not (row['qid'] or details.get('document') or details.get('wedof'))
+                or details.get('state') in ('draft', 'pending', 'canceled', 'cancelled', 'void', 'voided')):
+            raise Invalid('La facture doit être définitive avant le dépôt.')
+        # Correcting the latest date must not move it before the previous step.
+        if status != previous:
+            details['statusMinDate'] = previous_day if status in ('rejected', 'redeposited') else ''
+        if when < details.get('statusMinDate', ''):
+            raise Invalid('La date ne peut pas précéder celle du statut Chorus précédent.')
+    if not when:
+        details.pop('statusMinDate', None)
+    # A rejection has its own date. Keep the last actual deposit date for reconciliation.
+    deposit = details.get('deposited', '') if status == 'rejected' else when
+    if when and deposit and when < deposit:
+        raise Invalid('Le rejet ne peut pas précéder le dépôt.')
+    if details.get('issued') and any(d and d < details['issued'] for d in (when, deposit)):
+        raise Invalid('La date du suivi Chorus ne peut pas précéder la date de facture.')
+    details.update(chorusStatus=status, statusDate=when, deposited=deposit)
+    if 'reference' in data:
+        details['reference'] = field(data, 'reference', 120)
+
+
 def register_line(host, db, line, enabled):
     invoice = qid(line)
     found = db.execute('''SELECT * FROM tracking WHERE qid=? OR (line_id=? AND qid IS NULL)
@@ -358,6 +440,7 @@ def listing(host, db):
         # Explicit CHORUS routing is independent from the invoice billing address.
         details.update(details.pop('routing', {}))
         details.pop('clientId', None)
+        details['chorusStatus'], details['statusDate'] = chorus_status(details)
         result.append(dict(details, id=row['id'], revision=row['revision'], lineId=row['line_id'],
                            qontoId=row['qid'], created=row['created']))
     return result
@@ -462,13 +545,19 @@ def import_pdf(host, db):
     if bank and all(details[k] == bank[k] for k in ('number','issued','total')):
         invoice = bank.pop('qid')
         details.update(bank)
+    before = {}
+    revision = 1
     if form.get('id'):
         row = current(db, key)
         line = host._find_billing_line(host.load_data(), row['line_id'])
         if (row['qid'] or not line or qid(line) or line['invoiceStatus'] != 'external_generated'
                 or json.loads(row['details']).get('document')):
             raise Invalid('Seule une facture marquée « Générée ailleurs » peut recevoir ce PDF.', 409)
-        details = {**json.loads(row['details']), **details}
+        before = json.loads(row['details'])
+        revision = row['revision'] + 1
+        details = {**before, **details}
+        if not details['notes']:
+            details['notes'] = before.get('notes', '')
         details.pop('routing', None)
         save(db, row, details, qid=invoice)
     else:
@@ -479,6 +568,8 @@ def import_pdf(host, db):
         raise Invalid('Ce numéro de facture existe déjà dans CHORUS.', 409)
     db.execute('INSERT INTO documents(id,digest,number,original) VALUES(?,?,?,?)',
                (key, digest, document_key(number, key), content))
+    if details['notes'] and details['notes'] != before.get('notes'):
+        record_event(db, key, revision, before, details, details['notes'])
     return key
 
 
@@ -538,6 +629,8 @@ def edit(host, db, row, data):
     if data.get('revision') != row['revision']:
         raise Invalid('Le suivi a changé. Actualisez la page avant de recommencer.', 409)
     details = json.loads(row['details'])
+    before = details.copy()
+    comment = ''
     if details.get('state') == 'pending':
         raise Invalid('Vérifiez la création dans Qonto avant de modifier le suivi.', 409)
     if data.get('section') == 'trainee':
@@ -546,10 +639,11 @@ def edit(host, db, row, data):
         assign_trainee(host, details, data['assignment'])
     elif data.get('section') == 'recipient':
         details['routing'] = destination(data)
+    elif data.get('section') == 'comment':
+        comment = field(data, 'comment', 3000, True)
     elif data.get('section') == 'tracking':
         if 'assignment' in data:
             assign_trainee(host, details, data['assignment'])
-        deposit = day(data, 'deposited')
         manual = details.get('document') and not row['qid']
         if manual and 'number' in data:
             number = field(data, 'number', 100, bool(details.get('number')))
@@ -560,15 +654,13 @@ def edit(host, db, row, data):
             total = cents(data) if details.get('total') or field(data,'amount',16) else None
             details.update(number=number, issued=day(data, 'issued', required=bool(details.get('issued'))),
                            total=total, title=field(data, 'title', 250))
-        issued = details.get('issued')
-        if deposit and (not (row['qid'] or details.get('document') or details.get('wedof'))
-                        or details.get('state') in ('draft','canceled','cancelled')):
-            raise Invalid('La facture doit être définitive avant le dépôt.')
-        if deposit and issued and deposit < issued:
-            raise Invalid('Le dépôt ne peut pas précéder la date de facture.')
-        details.update(deposited=deposit, reference=field(data, 'reference', 120),
-                       notes=field(data, 'notes', 3000))
-        if manual:
+        update_status(row, details, data)
+        comment = field(data, 'comment', 3000)
+        if 'comment' not in data and 'notes' in data:
+            old_note = field(data, 'notes', 3000)
+            if old_note != before.get('notes'):
+                comment = old_note
+        if manual and ('paid' in data or 'number' in data):
             paid = cents(data, 'paid', True)
             if paid > (details['total'] or 0):
                 raise Invalid('Le règlement dépasse le montant de la facture.')
@@ -576,7 +668,11 @@ def edit(host, db, row, data):
                            payment='control' if not details['total'] else 'paid' if paid == details['total'] else 'partially_paid' if paid else 'unpaid')
     else:
         raise Invalid('Modification inconnue.')
+    if comment:
+        details['notes'] = comment  # Last comment preview for the table and older clients.
     save(db, row, details)
+    if data['section'] in ('tracking', 'comment'):
+        record_event(db, row['id'], row['revision'] + 1, before, details, comment)
 
 
 def provider_details(host, invoice, details):
@@ -837,8 +933,25 @@ def register(host):
     @protected
     def chorus_index(db):
         today = datetime.now(PARIS).date()
-        return jsonify(ok=True, rows=listing(host, db), today=today.isoformat(),
-                       due=(today + timedelta(days=30)).isoformat())
+        response = jsonify(ok=True, rows=listing(host, db), today=today.isoformat(),
+                           due=(today + timedelta(days=30)).isoformat())
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
+    @app.get(BASE + '/<key>/history')
+    @protected
+    def chorus_history(db, key):
+        row = current(db, key)
+        items = [json.loads(e['event']) for e in db.execute(
+            'SELECT event FROM tracking_events WHERE tracking_id=? AND revision<=? ORDER BY revision DESC',
+            (key, row['revision']))]
+        if not items:
+            legacy = prior_event(json.loads(row['details']))
+            if legacy:
+                items.append(legacy)
+        response = jsonify(ok=True, items=items, revision=row['revision'])
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
 
     @app.post(BASE + '/link')
     @protected
