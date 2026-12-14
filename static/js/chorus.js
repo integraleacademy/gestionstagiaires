@@ -14,6 +14,7 @@
   const sub = (s, cls='') => s ? `<span class="ch-sub ${cls}">${esc(s)}</span>` : '';
   const tag = (s, cls='') => `<span class="ch-tag ${cls}">${esc(s)}</span>`;
   const icons = {
+    history:'M3 5v5h5M3.3 10a9 9 0 1 1 1.2 7M12 7v5l3 2',
     sync:'M20 6v5h-5M4 18v-5h5M19 11a7.5 7.5 0 0 0-13-4M5 13a7.5 7.5 0 0 0 13 4',
     pdf:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
     person:'M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M3 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 3 .8M20 14v7M16.5 17.5h7',
@@ -28,14 +29,26 @@
   const settled = r => ready(r) && r.payment === 'paid';
   const groups = {
     all: () => true,
-    deposit: r => ready(r) && !r.deposited,
-    sent: r => !!r.deposited && !cancelled(r),
+    deposit: r => ready(r) && r.chorusStatus === 'to_deposit',
+    sent: r => ready(r) && r.chorusStatus === 'deposited',
+    rejected: r => ready(r) && r.chorusStatus === 'rejected',
+    redeposited: r => ready(r) && r.chorusStatus === 'redeposited',
     awaiting: r => ready(r) && ['unpaid','partially_paid'].includes(r.payment)
   };
   const labels = {
     unpaid:['Non payée','amber'], paid:['Payée','green'], partially_paid:['Partielle','blue'],
     control:['À vérifier','red'], cancelled:['Annulée','red']
   };
+  const stages = {
+    to_deposit:['À déposer','amber',''],
+    deposited:['Déposée','blue','Date du dépôt'],
+    rejected:['Rejetée','red','Date du rejet'],
+    redeposited:['Redéposée','violet','Date du nouveau dépôt']
+  };
+  const stageTag = status => tag(stages[status][0], stages[status][1]);
+  const recordedAt = new Intl.DateTimeFormat('fr-FR', {
+    timeZone:'Europe/Paris', dateStyle:'short', timeStyle:'short'
+  });
 
   function notice(message='', type='') {
     $('status').className = type;
@@ -71,7 +84,8 @@
   function metrics() {
     const cards = [
       ['all','Toutes les factures','#53709d'], ['deposit','À déposer','#dc831a'],
-      ['sent','Déposées','#3269ce'], ['awaiting','Reste à encaisser','#148270']
+      ['sent','Déposées','#3269ce'], ['rejected','Rejetées','#c22c40'],
+      ['redeposited','Redéposées','#7946c3'], ['awaiting','Reste à encaisser','#148270']
     ];
     $('count').textContent = rows.length;
     $('stats').innerHTML = cards.map(([key,label,color]) => {
@@ -110,7 +124,9 @@
     const description = r.wedof ? 'CPF · WEDOF' : r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
     const name = r.number || r.sourceFile || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
       : r.state === 'external_generated' ? 'PDF à importer' : r.qontoId ? 'Facture Qonto' : 'À créer');
-    const status = r.deposited ? tag('Déposée','blue') + sub(date(r.deposited)) : ready(r) ? tag('À déposer','amber') : '—';
+    const status = ready(r) || r.statusDate ? stageTag(r.chorusStatus) + sub(date(r.statusDate)) : '—';
+    const historyLink = r.state === 'pending' ? '' :
+      `<button type="button" class="ch-link ch-history-link" data-action="history">${icon('history')}Historique</button>`;
     const actions = [];
     if (!readonly && r.canIssue) actions.push(act('create','Créer dans Qonto','primary'));
     if (!readonly && !r.document && r.state === 'external_generated') actions.push(act('import','Importer le PDF','primary'));
@@ -128,7 +144,7 @@
         ${icon('recipient')}${esc(r.recipient || 'Destinataire à préciser')}</button>
         ${sub(r.service ? 'Service ' + r.service : r.siret)}${sub(r.commitment ? 'Engagement ' + r.commitment : '')}</td>
       <td data-label="Montant TTC"><span class="ch-money">${money(r.total)}</span></td>
-      <td data-label="Dépôt">${status}${sub(r.reference)}${sub(r.notes,'ch-note')}</td>
+      <td data-label="Statut Chorus">${status}${sub(r.reference)}${sub(r.notes,'ch-note')}${historyLink}</td>
       <td data-label="Paiement">${payment(r)}</td>
       <td><div class="ch-entry-actions">${actions.join('')}</div></td>
     </tr>`;
@@ -157,7 +173,7 @@
       return;
     }
     $('rows').innerHTML = `<table aria-label="Factures CHORUS"><thead><tr>
-      <th>Facture</th><th>Destinataire</th><th>Montant TTC</th><th>Dépôt</th><th>Paiement</th><th>Actions</th>
+      <th>Facture</th><th>Destinataire</th><th>Montant TTC</th><th>Statut Chorus</th><th>Paiement</th><th>Actions</th>
       </tr></thead><tbody>${matches.map(entry).join('')}</tbody></table>`;
   }
 
@@ -323,19 +339,92 @@
     pick = bindTrainee(r, true);
   }
 
+  function eventItem(item) {
+    const meta = item.legacy ? 'Suivi antérieur' :
+      [recordedAt.format(new Date(item.at)), item.author].join(' · ');
+    const change = item.legacy || item.statusChanged;
+    const heading = change ? stageTag(item.status) + (item.date ? ' le ' + esc(date(item.date)) : '')
+      : item.payment ? 'Règlement modifié' : item.referenceChanged ? 'Référence modifiée' : 'Commentaire';
+    const reference = item.reference ? 'Réf. ' + item.reference : item.referenceChanged ? 'Référence retirée' : '';
+    const paymentInfo = item.payment ? sub(labels[item.payment][0] + ' · ' + money(item.paid) + ' encaissés' +
+      (item.paidOn ? ' le ' + date(item.paidOn) : '')) : '';
+    return `<li class="ch-event ${change ? stages[item.status][1] : ''}">
+      <div class="ch-event-head"><strong>${heading}</strong><span>${esc(meta)}</span></div>
+      ${change || item.referenceChanged ? sub(reference) : ''}${paymentInfo}
+      ${item.comment ? `<p>${esc(item.comment)}</p>` : ''}
+    </li>`;
+  }
+
+  const historyPanel = '<div id="ch-history" class="wide" aria-live="polite">Chargement de l’historique…</div>';
+  async function showEvents(r) {
+    const panel = $('history');
+    try {
+      const {items, revision} = await request('/' + r.id + '/history');
+      if (!panel.isConnected) return;
+      panel.innerHTML = items.length ? `<ol class="ch-timeline">${items.map(eventItem).join('')}</ol>`
+        : '<p>Aucun changement ni commentaire pour le moment.</p>';
+      if (revision !== r.revision) {
+        panel.insertAdjacentHTML('afterbegin','<p class="ch-warning">Le suivi a changé. Fermez puis actualisez la liste avant de modifier cette facture.</p>');
+      }
+    } catch (error) {
+      panel.textContent = error.message;
+    }
+  }
+
+  function openHistory(r) {
+    const input = readonly ? '' : area('comment','Ajouter un commentaire');
+    modal('Historique de la facture', summary(r) + input + historyPanel,
+      readonly ? null : data => modify(r, 'comment', data), 'Ajouter le commentaire');
+    if (!readonly) {
+      const comment = form.elements.comment;
+      comment.placeholder = 'Votre commentaire sera ajouté sans changer le statut.';
+      comment.required = true;
+      $('save').disabled = true;
+      comment.oninput = () => { $('save').disabled = !comment.value.trim(); };
+    }
+    showEvents(r);
+  }
+
+  function statusFields(r) {
+    if (!ready(r)) return r.statusDate ? `<div class="wide">${stageTag(r.chorusStatus)} le ${esc(date(r.statusDate))}${sub(r.reference)}</div>` : '';
+    return `<label>Statut Chorus<select name="chorusStatus">
+        ${Object.entries(stages).map(([key,[name]]) =>
+          `<option value="${key}" ${key === r.chorusStatus ? 'selected' : ''}>${name}</option>`).join('')}
+      </select></label>
+      <label id="ch-stage-date"><span></span><input type="date" name="statusDate" max="${today}" required></label>
+      ${field('reference','Référence Chorus Pro',r.reference,'maxlength="120"',true)}`;
+  }
+
+  function bindStatus(r) {
+    const {chorusStatus, statusDate, comment} = form.elements;
+    if (!chorusStatus) return;
+    const wrapper = $('stage-date');
+    const update = () => {
+      const key = chorusStatus.value;
+      const [,color,label] = stages[key];
+      chorusStatus.className = 'ch-stage ' + color;
+      wrapper.hidden = statusDate.disabled = !label;
+      wrapper.querySelector('span').textContent = label;
+      statusDate.value = key === r.chorusStatus ? r.statusDate : label ? today : '';
+      const previous = key === r.chorusStatus ? r.statusMinDate : r.statusDate;
+      statusDate.min = (['rejected','redeposited'].includes(key) && previous) || r.issued || '';
+      if (comment) comment.placeholder = key === 'rejected' ? 'Motif du rejet et corrections à prévoir…'
+        : key === 'redeposited' ? 'Corrections effectuées avant le nouveau dépôt…' : 'Précisions utiles pour le suivi…';
+    };
+    chorusStatus.onchange = update;
+    update();
+  }
+
   function tracking(r) {
-    const deposited = !!r.deposited, manual = r.document && !r.qontoId;
-    let html = summary(r) + traineeField(r);
+    const manual = r.document && !r.qontoId;
+    let html = summary(r) + statusFields(r);
+    if (!readonly) html += area('comment','Ajouter un commentaire (facultatif)');
+    html += `<details class="wide ch-events" ${readonly ? 'open' : ''}><summary>Historique de la facture</summary>${historyPanel}</details>`;
+    if (!readonly || manual) html += title('Informations de la facture') + traineeField(r);
     if (manual) html += field('number','Numéro de facture',r.number,(r.number?'required ':'')+'maxlength="100"') +
       field('issued','Date de facture',r.issued,`type="date" max="${today}" ${r.issued?'required':''}`) +
       field('amount','Montant TTC (€)',amount(r.total),'type="number" min="0.01" step="0.01"'+(r.total?' required':'')) +
       field('title','Objet ou stagiaire',r.title,'maxlength="250"');
-    if (ready(r) || deposited) html += `
-      <label class="wide ch-inline"><input type="checkbox" name="done" ${deposited?'checked':''}>Facture déposée sur Chorus Pro</label>
-      <label id="ch-deposit" ${deposited?'':'hidden'}>Date du dépôt
-        <input type="date" name="deposited" max="${today}" value="${esc(r.deposited || today)}" required ${deposited?'':'disabled'}></label>
-      ${field('reference','Référence Chorus Pro',r.reference,'maxlength="120"')}`;
-    html += area('notes','Notes de suivi', r.notes);
     if (manual) {
       html += title('Règlement de la facture importée') +
         `<label>Paiement<select name="status"><option value="unpaid">Non payée</option>
@@ -348,15 +437,15 @@
       html += title('Paiement Qonto') + `<div>${payment(r)}</div><div>Encaissé <b>${money(r.paid)}</b>${sub('Solde ' + money(outstanding(r)))}</div>`;
     }
     modal('Suivi de la facture',html,readonly ? null : data => {
-      if (!data.done) data.deposited = '';
       if (manual && data.status !== 'partially_paid') data.paid = data.status === 'paid' ? data.amount : '0';
       return modify(r,'tracking',{...data,...pick()});
     });
     const pick = bindTrainee(r);
     const f = form.elements;
-    if (f.done) f.done.onchange = () => {
-      $('deposit').hidden = f.deposited.disabled = !f.done.checked;
-    };
+    bindStatus(r);
+    const events = $('history').parentElement;
+    if (events.open) showEvents(r);
+    else events.addEventListener('toggle', () => showEvents(r), {once:true});
     if (manual) {
       f.amount.oninput = () => {
         f.paid.max = amount(Math.round(Number(f.amount.value) * 100) - 1);
@@ -414,7 +503,7 @@
           field('issued','Date de facture',f.issued,'type="date" max="'+today+'"') +
           field('amount','Montant TTC (€)',f.amount,'type="number" min="0.01" step="0.01"') +
           field('title','Objet ou stagiaire',f.title || f.trainee,'maxlength="250"') +
-          title('Destinataire') + routing(f) + area('notes','Notes de suivi',r.notes);
+          title('Destinataire') + routing(f) + area('notes','Ajouter un commentaire (facultatif)');
         panel.hidden = false;
         save.disabled = false;
       } catch (error) {
@@ -535,6 +624,7 @@
         case 'trainee': assignTrainee(r); break;
         case 'recipient': recipient(r); break;
         case 'track': tracking(r); break;
+        case 'history': openHistory(r); break;
         case 'import': upload(r); break;
         case 'create': create(r); break;
         case 'pdf': await download(r); break;
