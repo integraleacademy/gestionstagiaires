@@ -148,3 +148,19 @@
 #ch-students button{background:#fff;text-align:left;color:var(--ink);border:0;border-bottom:1px solid var(--edge);border-radius:0;padding:10px 12px;display:block;width:100%;font-size:13px;overflow-wrap:anywhere}
 #ch-students button:last-child{border-bottom:0}
 #ch-students button:hover,#ch-students button:focus-visible{background:#eef4ff;outline-offset:-3px}
+
+#ch-directory-count,.ch-picker summary span{background:#e8efff;color:#244caa;font-size:12px;padding:2px 7px;border-radius:6px}
+.ch-picker{border:1px solid #ccdafe;border-radius:11px;background:#f4f7ff}
+.ch-picker summary{padding:11px 13px;color:var(--accent);cursor:pointer;font-size:13px;font-weight:700}
+.ch-picker summary span{margin-left:4px}
+.ch-picker .ch-directory-list{padding:0 10px 10px}
+#ch-applied{margin:8px 0 0;font-size:12px}
+#ch-profiles{max-height:42dvh;overflow:auto;overscroll-behavior:contain;border:1px solid var(--edge);border-radius:11px;background:white;margin-top:10px}
+.ch-picker #ch-profiles{max-height:225px}
+#ch-profiles p{padding:16px}
+.ch-directory-row{width:100%;text-align:left;background:white;border:0;border-bottom:1px solid var(--edge);padding:13px;display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--ink);font-size:13px;overflow-wrap:anywhere}
+.ch-directory-row:last-child{border-bottom:0}
+.ch-directory-row:hover,.ch-directory-row:focus-visible{background:#f0f5ff;outline-offset:-3px}
+.ch-directory-use{color:var(--accent);font-weight:700;flex:none;font-size:12px}
+#ch-add-profile{justify-self:start}
+@media(max-width:740px){.ch-actions #ch-directory{flex-basis:100%}#ch-add-profile{grid-column:1/-1}}
