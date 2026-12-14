@@ -21,7 +21,7 @@
     recipient:'M4 21h16M6 21V8h12v13M3 8l9-5 9 5H3M10 12v5m4-5v5'
   };
   const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
-  let rows = [], today, due, stat = '', saveAction, busy = false, sequence = 0;
+  let rows = [], recipients = [], today, due, stat = '', saveAction, busy = false, sequence = 0;
   let focus = new URL(location.href).searchParams.get('invoice');
   const cancelled = r => ['cancelled','canceled','void','voided'].includes(r.state);
   const ready = r => !!(r.document || r.qontoId || r.wedof) && !['pending','draft'].includes(r.state) && !cancelled(r);
@@ -197,6 +197,9 @@
     const data = await request();
     if (seq !== sequence) return;
     rows = data.rows;
+    recipients = data.recipients || [];
+    $('directory-count').textContent = recipients.length;
+    $('directory').disabled = false;
     today = data.today;
     due = data.due;
     render();
@@ -212,16 +215,97 @@
     <button class="ch-btn" type="button" data-copy="${name}" aria-label="Copier ${label}">Copier</button></span></label>`;
   const summary = r => `<div class="ch-callout wide"><strong>${esc(r.number || r.sourceFile || (r.assignment || r).trainee || r.title || 'Facture')} · ${money(r.total)} TTC</strong>
     ${esc(r.recipient || 'Destinataire à préciser')}${sub(r.number ? (r.assignment || r).trainee : '')}</div>`;
-  function routing(r={}, create=false) {
+  function routing(r={}, create=false, profile=false) {
     const required = create ? 'required' : '';
-    return field('recipient','Organisme destinataire',r.recipient,`${required} maxlength="160"`,true) +
+    return (readonly || profile || !recipients.length || r.state === 'pending' ? '' : picker()) +
+      field('recipient','Organisme destinataire',r.recipient,`${profile ? 'required' : required} maxlength="160"`,true) +
       (create ? field('siret','SIRET (14 chiffres)',r.siret,'required maxlength="24" inputmode="numeric"') :
         copyField('siret','SIRET',r.siret)) +
       (create ? field('service','Code service',r.service,'maxlength="80"') : copyField('service','Code service',r.service)) +
-      (create ? field('commitment','N° d’engagement juridique',r.commitment,'maxlength="80"') :
+      (profile ? '' : create ? field('commitment','N° d’engagement juridique',r.commitment,'maxlength="80"') :
         copyField('commitment','N° d’engagement juridique',r.commitment)) +
-      field('contact','Contact ou consigne de dépôt',r.contact,'maxlength="250"');
+      field('contact','Contact ou consigne de dépôt',r.contact,'maxlength="250"',profile);
   }
+
+  function addressFields(r, required='') {
+    return field('street','Adresse de facturation',r.street,required+' maxlength="160"',true) +
+      field('postcode','Code postal',r.postcode,required+' maxlength="12"') +
+      field('city','Ville',r.city,required+' maxlength="100"');
+  }
+
+  function directoryEntries(query='', choose=false) {
+    const text = query.trim();
+    const words = /^[\d.\s-]+$/.test(text) ? [text.replace(/[.\s-]/g,'')] : norm(text).split(/\s+/);
+    const matches = recipients.filter(item => {
+      const value = norm([item.recipient, item.siret, item.service, item.contact, item.city].join(' '));
+      return words.every(w => value.includes(w));
+    });
+    const label = choose ? 'Utiliser' : readonly ? 'Voir' : 'Modifier';
+    return matches.map(item => {
+      const identity = item.siret ? 'SIRET ' + item.siret : 'SIRET à compléter';
+      const service = item.service ? 'Service ' + item.service : '';
+      return `<button type="button" class="ch-directory-row" data-profile="${esc(item.id)}">
+        <span><strong>${esc(item.recipient)}</strong>
+        ${sub([identity,service,item.city].filter(Boolean).join(' · '), item.siret ? '' : 'ch-warning')}
+        ${sub(item.contact, 'ch-note')}</span><span class="ch-directory-use">${label}</span></button>`;
+    }).join('') || `<p>${recipients.length ? 'Aucun destinataire trouvé.' : 'Aucun destinataire enregistré.'}</p>`;
+  }
+
+  function directoryList(choose=false) {
+    return `<div class="wide ch-directory-list">
+      <input id="ch-find" type="search" aria-label="Rechercher un destinataire" placeholder="Nom, SIRET, code service, ville…" autocomplete="off">
+      <div id="ch-profiles" aria-live="polite">${directoryEntries('',choose)}</div></div>`;
+  }
+
+  function picker() {
+    return `<div class="wide"><details class="ch-picker" id="ch-picker">
+        <summary>Choisir un destinataire enregistré <span>${recipients.length}</span></summary>
+        ${directoryList(true)}</details><p id="ch-applied" role="status" hidden></p></div>`;
+  }
+
+  function openDirectory() {
+    const add = readonly ? '' : '<button type="button" id="ch-add-profile" class="ch-btn">+ Ajouter un destinataire</button>';
+    modal('Destinataires enregistrés', directoryList() + add +
+      '<p class="wide">Les nouveaux destinataires sont enregistrés automatiquement. Chaque numéro d’engagement reste sur sa facture.</p>',null);
+    $('add-profile')?.addEventListener('click', () => editProfile());
+    $('find').focus();
+  }
+
+  function editProfile(item={}) {
+    const heading = !item.id ? 'Nouveau destinataire' : readonly ? 'Destinataire' : 'Modifier le destinataire';
+    modal(heading,'<div class="wide"><button type="button" class="ch-link" id="ch-back">← Tous les destinataires</button></div>' +
+      routing(item, false, true) + addressFields(item) +
+      '<p class="wide">Les modifications s’appliquent aux prochaines utilisations. Les factures existantes et la fiche client Qonto restent inchangées.</p>',
+      readonly ? null : data => request('/recipients', {...data, id:item.id || '', revision:item.revision}),
+      'Enregistrer le destinataire');
+    $('back').onclick = openDirectory;
+  }
+
+  dialog.addEventListener('input',e => {
+    if (e.target.id === 'ch-find') $('profiles').innerHTML = directoryEntries(e.target.value, !!$('picker'));
+  });
+  dialog.addEventListener('keydown',e => {
+    if (e.target.id === 'ch-find' && e.key === 'Enter') e.preventDefault();
+  });
+  dialog.addEventListener('click',e => {
+    const button = e.target.closest('[data-profile]');
+    if (!button || busy) return;
+    const item = recipients.find(r => r.id === button.dataset.profile);
+    if (!item) return;
+    if (!$('picker')) return editProfile(item);
+    if (readonly) return;
+    // Only copy reusable details. The current invoice keeps its own purchase order.
+    for (const key of ['recipient','siret','service','contact','street','postcode','city']) {
+      const input = form.elements.namedItem(key);
+      if (input) input.value = item[key] || '';
+    }
+    const confirmation = form.querySelector('input[type=checkbox][required]');
+    if (confirmation) confirmation.checked = false;
+    $('picker').open = false;
+    $('applied').hidden = false;
+    $('applied').textContent = 'Coordonnées reprises. Vérifiez le SIRET, le service et le n° d’engagement de cette facture.';
+    $('picker').querySelector('summary').focus();
+  });
 
   function modal(heading, html, action, submit='Enregistrer') {
     $('dialog-title').textContent = heading;
@@ -231,7 +315,7 @@
     $('save').disabled = false;
     $('save').textContent = submit;
     saveAction = action;
-    if (readonly) form.querySelectorAll('input,textarea,select').forEach(el => {
+    if (readonly) form.querySelectorAll('input:not([type=search]),textarea,select').forEach(el => {
       if (el.type === 'checkbox' || el.tagName === 'SELECT') el.disabled = true;
       else el.readOnly = true;
     });
@@ -245,7 +329,7 @@
 
   function recipient(r) {
     modal('Destinataire sur Chorus Pro', summary(r) + routing(r) +
-      '<p class="wide">Vérifiez ces informations sur le bon de commande. Les modifications restent dans ce suivi et ne modifient pas la facture.</p>',
+      '<p class="wide">Vérifiez les coordonnées sur le bon de commande. Tout nouveau destinataire rejoint le répertoire. La facture reste inchangée.</p>',
       readonly || r.state === 'pending' ? null : data => modify(r, 'recipient', data));
   }
 
@@ -523,8 +607,7 @@
     const rates = [0,2.1,5.5,10,20].filter(v => !r.id || v === vat);
     modal('Créer une facture Qonto', (r.id ? summary(r) :
       '<p class="wide">Facture indépendante. Pour facturer une ligne de financement existante, cochez CHORUS sur la fiche stagiaire puis utilisez « Créer dans Qonto » sur cette ligne.</p>') +
-      routing(r, true) + field('street','Adresse de facturation',r.street,'required maxlength="160"',true) +
-      field('postcode','Code postal',r.postcode,'required maxlength="12"') + field('city','Ville',r.city,'required maxlength="100"') +
+      routing(r, true) + addressFields(r, 'required') +
       title('Prestation') + field('title','Libellé',r.title,'required maxlength="250"',true) +
       area('description','Précisions à faire figurer sur la facture','',1200) +
       field('amount','Montant TTC (€)',r.id ? amount(r.total) : '',`type="number" min="0.01" step="0.01" required ${r.id?'readonly':''}`) +
@@ -569,7 +652,7 @@
       const result = await saveAction(Object.fromEntries(data), data);
       dialog.close();
       if (result.id) reset();
-      notice(result.id ? 'Facture ajoutée à CHORUS.' : 'Suivi enregistré.', 'success');
+      notice(result.recipientId ? 'Destinataire enregistré.' : result.id ? 'Facture ajoutée à CHORUS.' : 'Suivi enregistré.', 'success');
       await load();
       if (result.id) {
         const created = [...$('rows').querySelectorAll('tr[data-id]')].find(row => row.dataset.id === result.id);
@@ -660,6 +743,7 @@
     render();
   });
   $('clear').onclick = reset;
+  $('directory').onclick = openDirectory;
   $('import')?.addEventListener('click',() => upload());
   $('create')?.addEventListener('click',() => create());
   async function refresh(force=false) {

@@ -61,6 +61,12 @@ def database(host):
                 tracking_id TEXT NOT NULL REFERENCES tracking(id), revision INTEGER NOT NULL,
                 event TEXT NOT NULL, PRIMARY KEY (tracking_id, revision)
             );
+            CREATE TABLE IF NOT EXISTS recipients (
+                id TEXT PRIMARY KEY, identity TEXT NOT NULL, service_key TEXT NOT NULL,
+                name_key TEXT NOT NULL, details TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(identity, service_key)
+            );
+            CREATE TABLE IF NOT EXISTS recipient_imports (digest TEXT PRIMARY KEY);
         ''')
         with db:
             yield db
@@ -106,6 +112,108 @@ def destination(data, required=False):
     return dict(recipient=field(data, 'recipient', 160, required), siret=siret,
                 service=field(data, 'service', 80), commitment=field(data, 'commitment', 80),
                 contact=field(data, 'contact', 250))
+
+
+ADDRESS_FIELDS = ('street', 'postcode', 'city')
+
+
+def recipient_profile(data):
+    """Keep only reusable fields. Purchase orders and invoice references belong to one file."""
+    route = destination(data)
+    if not normalized(route['recipient']):
+        raise Invalid('Indiquez le nom de l’organisme.')
+    return dict(recipient=route['recipient'], siret=route['siret'], service=route['service'],
+                contact=route['contact'], street=field(data, 'street'),
+                postcode=field(data, 'postcode', 12), city=field(data, 'city', 100))
+
+
+def routed_details(details):
+    route = details.get('routing')
+    if not route:
+        return details
+    result = {**details, **route}
+    # A different Chorus destination must never inherit the billed company's address.
+    original = re.sub(r'[\s.\-]', '', str(details.get('siret') or ''))
+    if (normalized(route.get('recipient')) != normalized(details.get('recipient')) or
+            (original and original != route.get('siret'))):
+        result.update(dict.fromkeys(ADDRESS_FIELDS, ''))
+    return result
+
+
+def recipient_keys(profile):
+    name = normalized(profile['recipient'])
+    identity = 's:' + profile['siret'] if profile['siret'] else 'n:' + name
+    return identity, profile['service'].casefold(), name
+
+
+def store_recipient(db, profile, existing=None):
+    values = (*recipient_keys(profile), json.dumps(profile, ensure_ascii=False))
+    key = existing['id'] if existing else uuid4().hex
+    try:
+        if existing:
+            db.execute('''UPDATE recipients SET identity=?, service_key=?, name_key=?, details=?,
+                          revision=revision+1 WHERE id=?''', (*values, key))
+        else:
+            db.execute('INSERT INTO recipients(identity,service_key,name_key,details,id) VALUES(?,?,?,?,?)',
+                       (*values, key))
+    except sqlite3.IntegrityError:
+        raise Invalid('Ce destinataire existe déjà pour ce service. Modifiez la fiche existante.', 409) from None
+    return key
+
+
+def remember_recipients(db, rows):
+    """Import each distinct set of coordinates once so corrections outlive the source invoices."""
+    known = {row[0] for row in db.execute('SELECT digest FROM recipient_imports')}
+    for row in rows:
+        if row.get('state') == 'pending' or not row.get('recipient'):
+            continue
+        # Older linked dossiers can contain a SIREN, or no identifier at all.
+        source = {k: str(row.get(k) or '').strip() for k in ('recipient','siret','service','contact',*ADDRESS_FIELDS)}
+        if not re.fullmatch(r'[0-9]{14}', re.sub(r'[\s.\-]', '', source['siret'])):
+            source['siret'] = ''
+        try:
+            profile = recipient_profile(source)
+        except Invalid:
+            continue
+        digest = sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+        if digest in known:
+            continue
+        known.add(digest)
+        if not db.execute('INSERT OR IGNORE INTO recipient_imports VALUES(?)', (digest,)).rowcount:
+            continue
+        identity, service, name = recipient_keys(profile)
+        match = db.execute('SELECT * FROM recipients WHERE identity=? AND service_key=?',
+                           (identity, service)).fetchone()
+        if not match:
+            # A name alone is not sufficient to choose between establishments.
+            if not profile['siret'] and db.execute(
+                    'SELECT 1 FROM recipients WHERE name_key=? AND service_key=?', (name, service)).fetchone():
+                continue
+            partial = db.execute('SELECT * FROM recipients WHERE identity=? AND service_key=?',
+                                 ('n:' + name, service)).fetchone()
+            if partial:
+                # Only replace a partial profile if all its details are confirmed.
+                prior = json.loads(partial['details'])
+                if any(prior[k] and prior[k] != profile[k] for k in ('contact', *ADDRESS_FIELDS)):
+                    partial = None
+            store_recipient(db, profile, partial)
+            continue
+        saved = json.loads(match['details'])
+        if match['name_key'] != name or not profile['siret']:
+            continue
+        # Only fill gaps in a known establishment. Never combine fragments of different addresses.
+        updated = saved.copy()
+        if not saved['contact']:
+            updated['contact'] = profile['contact']
+        if not any(saved[k] for k in ADDRESS_FIELDS):
+            updated.update({k: profile[k] for k in ADDRESS_FIELDS})
+        if updated != saved:
+            store_recipient(db, updated, match)
+
+
+def directory(db):
+    return [dict(json.loads(row['details']), id=row['id'], revision=row['revision'])
+            for row in db.execute('SELECT * FROM recipients ORDER BY name_key, service_key, identity')]
 
 
 def plain_pdf(content):
@@ -438,7 +546,8 @@ def listing(host, db):
         elif linked:
             details.update(canIssue=False, warning='Ligne d’origine indisponible. Vérifiez le dossier.')
         # Explicit CHORUS routing is independent from the invoice billing address.
-        details.update(details.pop('routing', {}))
+        details = routed_details(details)
+        details.pop('routing', None)
         details.pop('clientId', None)
         details['chorusStatus'], details['statusDate'] = chorus_status(details)
         result.append(dict(details, id=row['id'], revision=row['revision'], lineId=row['line_id'],
@@ -570,6 +679,7 @@ def import_pdf(host, db):
                (key, digest, document_key(number, key), content))
     if details['notes'] and details['notes'] != before.get('notes'):
         record_event(db, key, revision, before, details, details['notes'])
+    remember_recipients(db, [details])
     return key
 
 
@@ -671,6 +781,8 @@ def edit(host, db, row, data):
     if comment:
         details['notes'] = comment  # Last comment preview for the table and older clients.
     save(db, row, details)
+    if data['section'] == 'recipient':
+        remember_recipients(db, [routed_details(details)])
     if data['section'] in ('tracking', 'comment'):
         record_event(db, row['id'], row['revision'] + 1, before, details, comment)
 
@@ -933,10 +1045,27 @@ def register(host):
     @protected
     def chorus_index(db):
         today = datetime.now(PARIS).date()
-        response = jsonify(ok=True, rows=listing(host, db), today=today.isoformat(),
+        rows = listing(host, db)
+        if session.get('admin_role') != 'viewer':
+            remember_recipients(db, rows)
+        response = jsonify(ok=True, rows=rows, recipients=directory(db), today=today.isoformat(),
                            due=(today + timedelta(days=30)).isoformat())
         response.headers['Cache-Control'] = 'private, no-store'
         return response
+
+    @app.post(BASE + '/recipients')
+    @protected
+    def chorus_save_recipient(db):
+        data = body()
+        profile = recipient_profile(data)
+        key = field(data, 'id', 32)
+        db.execute('BEGIN IMMEDIATE')
+        existing = None
+        if key:
+            existing = db.execute('SELECT * FROM recipients WHERE id=?', (key,)).fetchone()
+            if not existing or existing['revision'] != data.get('revision'):
+                raise Invalid('Cette fiche a changé. Actualisez le répertoire avant de recommencer.', 409)
+        return jsonify(ok=True, recipientId=store_recipient(db, profile, existing))
 
     @app.get(BASE + '/<key>/history')
     @protected

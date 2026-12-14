@@ -808,3 +808,110 @@ def test_redeposit_date_correction_respects_rejection_and_history_save_is_atomic
     assert post(c, key, revision=4, section='tracking', chorusStatus='rejected',
                 statusDate='2026-10-15', comment='Échec de stockage').status_code == 503
     assert rows(c) == before and history(c, key) == events
+
+
+def recipients(c):
+    response = c.get(BASE)
+    assert response.status_code == 200 and 'no-store' in response.headers['Cache-Control']
+    return response.json['recipients']
+
+
+def test_directory_imports_previous_invoices_once_without_modifying_them(env):
+    c = env.c
+    original = [
+        dict(recipient='Ville Test', document=True, commitment='Commande A', notes='Confidentiel'),
+        dict(recipient='Ville Test', document=True, commitment='Commande B', siret='123 456 789 00010'),
+        dict(recipient='VILLE test', document=True, commitment='Commande C', siret='12345678900010'),
+        dict(recipient='Organisme', document=True, siret='123456789'),
+        dict(recipient='En attente', state='pending'),
+        dict(recipient='Retiré'),
+    ]
+    with chorus.database(host) as db:
+        for i, d in enumerate(original):
+            db.execute('INSERT INTO tracking(id,details,created,enabled) VALUES(?,?,?,?)',
+                       (str(i), chorus.json.dumps(d), str(len(original)-i), int(i!=5)))
+    profiles = recipients(c)
+    assert len(profiles) == 2 and profiles == recipients(c)
+    assert {p['siret'] for p in profiles} == {'', '12345678900010'}
+    assert all(set(p) == {'recipient','siret','service','contact','street','postcode','city','id','revision'} for p in profiles)
+    assert all(r['revision'] == 1 for r in rows(c))
+    match = next(p for p in profiles if p['siret'])
+    assert post(c, 'recipients', **{**match, 'recipient':'Nouvelle mairie', 'siret':'12345678900020',
+                                     'street':'1 rue Test','postcode':'75002','city':'Paris'}).status_code == 200
+    updated = recipients(c)
+    assert len(updated) == 2 and all(r['siret'] != '12345678900010' for r in updated)
+    assert next(p for p in updated if p['id']==match['id'])['city'] == 'Paris'
+    with chorus.database(host) as db:
+        assert [chorus.json.loads(r[0]) for r in db.execute('SELECT details FROM tracking ORDER BY id')] == original
+        db.execute('UPDATE tracking SET enabled=0')
+    assert not rows(c) and recipients(c) == updated
+    env.bank.assert_not_called()
+
+
+def test_directory_keeps_establishments_and_services_separate(env):
+    c = env.c
+    for i, (siret, service) in enumerate([('12345678900010','RH'), ('12345678900010','rh'),
+                                         ('12345678900010','RH-2'), ('12345678900020','RH')]):
+        assert upload(c, pdf(str(i)), number=f'T-{i}', siret=siret, service=service, contact=f'Contact {i}',
+                      commitment='Commande privée', notes='Commentaire privé').status_code == 200
+    profiles = recipients(c)
+    assert len(profiles) == 3
+    assert {(p['siret'],p['service'],p['contact']) for p in profiles} == {
+        ('12345678900010','RH','Contact 0'), ('12345678900010','RH-2','Contact 2'),
+        ('12345678900020','RH','Contact 3')}
+    assert 'privé' not in str(profiles)
+    saved = post(c, 'recipients', recipient='Test', siret='123 456 789 00010', service='Rh')
+    assert saved.status_code == 409
+    env.bank.assert_not_called()
+
+
+def test_directory_does_not_replace_a_manual_contact_on_name_only(env):
+    c = env.c
+    assert post(c, 'recipients', recipient='Association test', contact='Bureau A', city='Paris').status_code == 200
+    original, = recipients(c)
+    assert upload(c, pdf('Association'), number='T-1', recipient='Association test',
+                  siret='12345678900010', contact='Bureau B').status_code == 200
+    profiles = recipients(c)
+    assert len(profiles) == 2 and original in profiles
+    other = next(p for p in profiles if p['siret'])
+    assert other['contact'] == 'Bureau B' and not other['city']
+
+
+def test_directory_uses_manual_routing_without_copying_another_billing_address(env):
+    c = env.c
+    key = post(c, 'qonto', **order()).json['id']
+    client, = recipients(c)
+    assert (client['street'], client['city'], client['postcode']) == ('1 rue Test', 'Paris', '75002')
+    invoice, = rows(c)
+    assert post(c, key, revision=invoice['revision'], section='recipient', recipient='Autre établissement',
+                siret='12345678900020', contact='Bureau B', service='B', commitment='EJ-02').status_code == 200
+    alternate = next(p for p in recipients(c) if p['siret'] == '12345678900020')
+    assert alternate['contact']=='Bureau B' and not any(alternate[k] for k in chorus.ADDRESS_FIELDS)
+    assert rows(c)[0]['commitment'] == 'EJ-02' and 'commitment' not in alternate
+    assert env.bank.call_count == 1
+
+
+def test_directory_validation_conflicts_and_permissions(env):
+    c = env.c
+    for update in (dict(recipient=' '), dict(siret='123'), dict(contact='A'*251), dict(city='Z'*101)):
+        assert post(c, 'recipients', **{'recipient':'Ville Test', **update}).status_code == 400
+    assert c.post(BASE+'/recipients', json={'recipient':'Ville'}).status_code == 403
+    result = post(c, 'recipients', recipient='École', siret='123 456 789 00010', service='DIR',
+                  commitment='Ne pas reprendre', notes='Privé', traineeId='T1', street='1 rue Test')
+    assert result.status_code == 200
+    item, = recipients(c)
+    assert item['id'] == result.json['recipientId'] and item['siret']=='12345678900010'
+    assert not {'traineeId', 'commitment', 'notes'} & item.keys()
+    assert post(c, 'recipients', **{**item, 'city':'Test'}).status_code == 200
+    assert post(c, 'recipients', **item).status_code == 409
+    assert recipients(c)[0]['city']=='Test' and rows(c) == []
+    with c.session_transaction() as auth:
+        auth['admin_role']='viewer'
+    assert len(recipients(c)) == 1 and post(c,'recipients',recipient='Autre').status_code == 403
+    with c.session_transaction() as auth:
+        auth.update(admin_role='admin', assist_partner_id='outside')
+    assert c.get(BASE).status_code == 403 and post(c,'recipients',recipient='Autre').status_code == 403
+    with c.session_transaction() as auth:
+        auth.clear()
+    assert post(c,'recipients',recipient='Autre').status_code == 401
+    env.bank.assert_not_called()

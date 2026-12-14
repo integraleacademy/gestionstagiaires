@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261214-historique') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261214-destinataires') }}">
 {% endblock %}
 {% block content %}
 <div class="chorus" id="chorus" data-readonly="{{ '1' if is_read_only else '0' }}">
@@ -9,8 +9,12 @@
       <h1>Factures CHORUS</h1>
       <p>Effectuez vos dépôts sur <a href="https://chorus-pro.gouv.fr/" target="_blank" rel="noopener noreferrer">Chorus Pro</a>, puis indiquez ici le statut et la date de chaque étape.</p>
     </div>
-    {% if not is_read_only %}
     <div class="ch-actions">
+      <button id="ch-directory" class="ch-btn" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16v18H4zM2 7h4M2 12h4M2 17h4M16 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0M8 18a5 5 0 0 1 10 0"/></svg>
+        Destinataires <span id="ch-directory-count"></span>
+      </button>
+      {% if not is_read_only %}
       <button id="ch-import" class="ch-btn">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>
         Importer un PDF
@@ -19,8 +23,8 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
         Créer une facture Qonto
       </button>
+      {% endif %}
     </div>
-    {% endif %}
   </header>
   <nav class="ch-tabs" aria-label="Vues de facturation">
     <a href="{{ url_for('admin_sessions_billing') }}">Toutes les factures</a>
@@ -62,5 +66,5 @@
     </form>
   </dialog>
 </div>
-<script src="{{ url_for('static', filename='js/chorus.js', v='20261214-historique') }}" defer></script>
+<script src="{{ url_for('static', filename='js/chorus.js', v='20261214-destinataires') }}" defer></script>
 {% endblock %}
