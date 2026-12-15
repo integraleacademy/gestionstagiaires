@@ -75,3 +75,8 @@ import os as _os
 if _os.environ.get("CAMPUS_MANAGEMENT_MODE") == "active":
     from campus.management import install as install_campus_management
     install_campus_management(legacy_app)
+
+# The shared repository also powers other services. Install only where configured.
+if _os.getenv("ACHATS_BRIDGE_KEY"):
+    from achats_bridge import register as register_achats_bridge
+    register_achats_bridge(legacy_app)
