@@ -626,7 +626,7 @@ def test_edof_loads_10_10_8_before_opening_offers(tmp_path):
         result = check.run()
         assert result=="catalogue_ready", check.metrics()
         assert check.diag["batches"]==[10,20,28]
-        assert [r["course"] for r in vault.get(jobs.SNAPSHOT)["rows"]]==["APS","SSIAP 1 + SST","SSIAP 3"]
+        assert [r["course"] for r in vault.get(jobs.SNAPSHOT)["rows"]]==["SSIAP 1 + SST","SSIAP 3","APS"]
         assert history==["GET"]*4 and not check.sent
         browser.close()
 
@@ -695,4 +695,59 @@ def test_hidden_menu_requires_identified_action_and_matching_session(tmp_path):
         item, _ = check.traversal(ROW)
         assert item["ref"]=="S27" and item["menu"]
         assert history==["GET"]*3 and not check.sent and not check.armed
+        browser.close()
+
+
+@pytest.mark.parametrize("failure,continue_other", [(500, True), (403, False), (401, False), (302, False)])
+def test_one_broken_action_does_not_repeat_or_conceal_another(failure,continue_other):
+    from edof_catalogue_pages import Pages
+    called=[]
+    sample=SimpleNamespace(url=BASE+"trainings/OLD/actions/OLDER/sessions",method="GET",all_headers=lambda:{})
+    def get(url,**kwargs):
+        called.append(url)
+        assert not kwargs["max_redirects"]
+        status=failure if "/A1/" in url else 200
+        return SimpleNamespace(status=status,url=url,body=lambda:b'[{"id":"ok"}]',dispose=lambda:None)
+    helper=Pages(portal.ORIGIN+PREFIX,SimpleNamespace(get=get),lambda:None,{})
+    helper.remember("sessions",sample,("OLD","OLDER"),10)
+    assert helper.more("sessions",("ONE","A1")) is None
+    assert helper.more("sessions",("ONE","A1")) is None
+    assert helper.more("sessions",("TWO","A2"))==([{"id":"ok"}] if continue_other else None)
+    assert len(called)==(2 if continue_other else 1)
+    assert len(set(called))==len(called)
+
+
+def test_next_read_reenters_private_workspace_after_error(tmp_path):
+    pw=pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        history = []
+        doc = HTML.replace('<button onclick="catalog()">Voir le catalogue</button>',"""
+         <script>window.onhashchange=()=>{
+            if(location.hash==='#/dossiers/en-cours')document.querySelector('main').innerHTML =
+                '<nav hidden><a href="#/catalogue/liste">Voir le catalogue</a></nav>'
+            if(location.hash==='#/catalogue/liste')catalog()
+         }</script>""")
+        def fake(route):
+            history.append(route.request.method)
+            url = route.request.url
+            if url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+            if url==BASE+"trainings":
+                return route.fulfill(json={"items":[ROW],"numberOfItems":1})
+            route.abort()
+        page.route("**/*",fake)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/erreur")
+        gate=portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",gate.capture)
+        assert gate.run()=="catalogue_ready",gate.metrics()
+        assert gate.diag["workspace_restored"] and vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
+        assert set(history)=={"GET"} and not gate.sent
         browser.close()

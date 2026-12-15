@@ -378,16 +378,26 @@ class Catalogue:
         self.action_counts = {}
         self.unpaged = {}
         self.conflicts = set()
+        self.failed_lists = set()
 
     def metrics(self):
         return {**self.diag, "reads":self.reads, "private_reads":self.diag_reads, "sent":self.sent, "status":self.status}
 
     def capture(self, response):
-        if (response.request.method != "GET" or response.status != 200 or
-                not response.url.startswith(ORIGIN + self.prefix)):
+        if response.request.method != "GET" or not response.url.startswith(ORIGIN + self.prefix):
+            return
+        tail = urlsplit(response.url).path[len(self.prefix):].lower()
+        if response.status!=200:
+            if (response.status>=400 and self.pages.safe(response.url)
+                    and self.diag["stage"] in ("actions","sessions") and self.current_offer):
+                part = self.diag["stage"]
+                pair = (self.current_offer["ref"],(self.current_action or {}).get("ref"))
+                self.failed_lists.add(pair)
+                self.diag.setdefault("errors",[]).append([part,response.status,self.current_offer["course"]])
+                if response.status not in (404,500) or len(self.failed_lists)>=3:
+                    self.pages.stopped = True
             return
         self.diag_reads += 1
-        tail = urlsplit(response.url).path[len(self.prefix):].lower()
         if not re.search(r"trainings?|offres?|catalog|actions?|sessions?|offers?|formations?", tail) or "registration-folders" in tail:
             return
         self.reads += 1
@@ -514,13 +524,13 @@ class Catalogue:
             if course not in COURSES:
                 continue
             source = dict(ref=ref,course=course,line=title)
-            if ref not in self.action_ids and self.offer_counts.get(ref)!=0:
+            if ref not in self.action_ids and self.offer_counts.get(ref)!=0 and (ref,None) not in self.failed_lists:
                 actions = self.pages.more("actions",(ref,))
                 if actions:
                     self.capture_descriptions(actions,stage="actions",source=source)
             for action in sorted(self.action_ids.get(ref,())):
                 pair = ref,action
-                if pair in self.by_action or self.action_counts.get(pair)==0:
+                if pair in self.by_action or self.action_counts.get(pair)==0 or pair in self.failed_lists:
                     continue
                 sessions = self.pages.more("sessions",pair)
                 if sessions:
@@ -639,6 +649,18 @@ class Catalogue:
         self.diag["catalogue_links"] = self.page.locator('a[href*="catalog" i]').count()
         self.diag["catalogue_labels"] = self.page.get_by_text(re.compile("catalogue",re.I)).filter(visible=True).count()
         target = catalogue_target(self.page, self.diag)
+        if (not target and not link.count() and not self.diag["catalogue_links"] and self.operation=="check"
+                and not self.sent and scope(self.page.url)):
+            # An individual 5xx can replace the catalogue with a private error
+            # screen. Re-enter the standard workspace on a *new* read. The
+            # day worker must still own the authenticated tab. No login here.
+            from edof_server_browser import LIST_URL
+            self.diag["stage"]="workspace"
+            self.page.goto(LIST_URL,wait_until="domcontentloaded",timeout=20000)
+            self.page.locator('a[href*="catalog" i]').first.wait_for(state="attached",timeout=12000)
+            self.guard()
+            target = catalogue_target(self.page,self.diag)
+            self.diag["workspace_restored"] = bool(target)
         if not target and not link.count():
             menu = self.page.get_by_text(re.compile(r"^\s*(?:mon |le )?catalogue(?: de formations?| d[’']offres?)?\s*$", re.I)).filter(visible=True)
             if menu.count():
@@ -864,6 +886,14 @@ class Catalogue:
                 complete = False
             if not offers:
                 raise Incomplete
+            if not target and self.diag.get("batches") and self.total==len(offers):
+                # The portal previously replaced the whole page on a single
+                # action error. Read requested SSIAP tracks first, then the
+                # remaining offers, locating each header again by reference.
+                def priority(offer):
+                    course = course_of(self.descriptions.get(offer["ref"],offer["title"]),offer["ref"])
+                    return 0 if course.startswith("SSIAP ") else 2 if course=="APS" else 1
+                offers.sort(key=priority)
             for offer in offers:
                 if offer["ref"] in seen or not IDENTIFIER.fullmatch(offer["ref"]):
                     if target:
@@ -1007,7 +1037,7 @@ class Catalogue:
         action and every dated record from the corresponding official GET
         count. Guessed totals, missing parents and conflicts remain partial.
         """
-        if (not self.total or len(self.descriptions)!=self.total or self.diag.get("total_changed")
+        if (not self.total or len(self.descriptions)!=self.total or self.diag.get("total_changed") or self.failed_lists
                 or set(self.offer_counts)!=set(self.descriptions) or self.conflicts or not rows):
             return False
         known = set()
@@ -1051,7 +1081,7 @@ class Catalogue:
         result = self.partial_rows(rows)
         if not complete and not result:
             raise Incomplete
-        if self.conflicts or len(result)!=len(rows) or any(not row["start"] for row in result):
+        if self.conflicts or self.failed_lists or len(result)!=len(rows) or any(not row["start"] for row in result):
             complete = False
         if not complete and self.verified_tree(result):
             self.diag["verified_totals"] = True

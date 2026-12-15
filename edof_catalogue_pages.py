@@ -74,6 +74,7 @@ class Pages:
         self.base, self.client, self.guard, self.diag = base, client, guard, diag
         self.examples, self.fetched = {}, set()
         self.stopped = False
+        self.failures = 0
 
     def safe(self, url):
         if not url.startswith(self.base):
@@ -110,7 +111,11 @@ class Pages:
                 check_throttling(response)
                 if response.status != 200 or not self.safe(response.url):
                     self.diag["list_status"] = response.status
-                    self.stopped = True
+                    self.failures += 1
+                    # An isolated server error on one list does not invalidate
+                    # other parents. Never retry this URL, and always stop on
+                    # permission, identity, redirect or rate limit responses.
+                    self.stopped = response.status not in (404,500) or self.failures>=3
                     return
                 raw = response.body()
                 if len(raw)<=4000000:
