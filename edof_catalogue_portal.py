@@ -1315,16 +1315,93 @@ class Catalogue:
         self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),
                                      version=secrets.token_hex(16)), ttl=7*86400)
 
+    def menu_choice(self,menu):
+        """Use the single revealed action, whether EDOF opens on hover or click.
+
+        Material renders icon names inside some captions. An operation on a
+        different level of the catalogue is never a substitute for a session.
+        """
+        operation=self.operation
+        word=MENU[operation]
+        if operation not in ("update","create"):
+            menu.click(timeout=5500)
+            return one(self.page.get_by_text(label(word)))
+        matcher=re.compile(re.escape(word),re.I)
+        # Exclude controls which were visible before opening this card.
+        def locate():
+            return self.page.evaluate(r"""({op,number})=>{
+              const visible=e=>e.getClientRects().length>0 && getComputedStyle(e).visibility!=='hidden'
+                  && getComputedStyle(e).display!=='none' && Number(getComputedStyle(e).opacity)!==0;
+              const clean=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+              const verb=op==='create'?'dupliquer':'modifier';
+              const selector='a,button,[role=menuitem],[role=button],[role=option],mat-option,li,.dropdown-item,[mat-menu-item]';
+              const trigger=document.querySelector('[data-ia-edof="menu-'+number+'"]');
+              const hits=new Set();
+              document.querySelectorAll('[data-ia-edof-choice]').forEach(e=>e.removeAttribute('data-ia-edof-choice'));
+              const matches=s=>{
+                const t=clean(s).replace(/^(?:edit|content copy|file copy|copy|create|mode edit|library add|control point duplicate|duplicate|note add|border color|assignment|add) ?/,'')
+                                .replace(/ ?(?:edit|content copy|file copy|copy|create|mode edit|library add|duplicate)$/,'').trim();
+                return new RegExp('^'+verb+'(?: (?:la |cette |une |ma )?(?:fiche |les dates de la )?session(?: de formation)?)?$').test(t);
+              };
+              for (const e of document.querySelectorAll('body *')) {
+                if(e.textContent.length>260 || !visible(e)) continue;
+                if(![e.innerText,e.title,e.getAttribute('aria-label')].some(matches))continue;
+                const c=e.closest(selector)||e;
+                if(!visible(c)||c===trigger||c.contains(trigger)||c.closest('[data-ia-edof-before], [hidden], [inert]'))continue;
+                const text=clean(c.innerText);
+                if (/supprimer|archiver|fermer|ouvrir|inscription|action de formation|offre de formation/.test(text))continue;
+                if(text.includes(op==='create'?'modifier':'dupliquer'))continue;
+                hits.add(c);
+              }
+              const choices=[...hits].filter(c=>![...hits].some(d=>c!==d && c.contains(d)));
+              if(choices.length===1)choices[0].setAttribute('data-ia-edof-choice',op);
+              return [choices.length,choices.length===1 && !!choices[0].closest(':disabled,[disabled],[aria-disabled=true],.disabled')];
+            }""",dict(op=operation,number=self.menu_number))
+        self.diag["step"]="reveal"
+        menu.scroll_into_view_if_needed(timeout=3500)
+        self.page.evaluate(r"""()=>{for(const e of document.querySelectorAll('[data-ia-edof-before]'))
+          e.removeAttribute('data-ia-edof-before');
+          for(const e of document.querySelectorAll('a,button,[role=menuitem],li,[role=button]')){
+            if(e.getClientRects().length && e.innerText.length<80 && /modifier|dupliquer/i.test(e.innerText)
+                && !/op[eé]ration/i.test(e.innerText) && getComputedStyle(e).visibility!=='hidden')
+              e.setAttribute('data-ia-edof-before','true');
+          }}""")
+        try:
+            menu.hover(timeout=2400)
+        except Exception:
+            self.guard()
+        self.page.wait_for_timeout(550)
+        count,disabled=locate()
+        self.diag["hover_choices"]=count
+        if not count:
+            self.diag["step"]="trigger"
+            try:
+                menu.click(timeout=2400)
+            except Exception:
+                self.guard()
+            try:
+                self.page.get_by_text(matcher).filter(visible=True).first.wait_for(state="visible",timeout=3000)
+            except Exception:
+                self.guard()
+            self.page.wait_for_timeout(250)
+            count,disabled=locate()
+        self.diag["choices"]=[count,disabled]
+        if count!=1 or disabled:
+            raise Incomplete
+        self.diag["step"]="choice"
+        return one(self.page.locator(f'[data-ia-edof-choice="{operation}"]'))
+
     def prepare_duplicate(self):
         """Reuse only the selected action's registration details, never its dates or id."""
         self.diag["step"]="identifier"
         selector = self.page.locator('input[placeholder*="identifiant" i]:visible, input[formcontrolname*="internalId" i]:visible, input[formcontrolname="id"]:visible, input[name="sessionId"]:visible')
         labelled = self.page.get_by_role("textbox",name=re.compile("identifiant",re.I))
         if not selector.count() and not labelled.count():
-            self.page.get_by_role("button",name=re.compile(r"^\s*V[ée]rifier\s*$",re.I)).first.wait_for(
+            self.page.get_by_role("button",name=re.compile(r"^\s*(?:(?:search|check|done|check_circle)\s*)?V[ée]rifier(?:\s+(?:l[’']identifiant|mon identifiant|la disponibilit[ée]|search|check|done))?\s*$",re.I)).first.wait_for(
                 state="visible",timeout=8000)
         if not selector.count() and not labelled.count():
-            selector=self.page.locator('input:visible:not([type]),input[type=text]:visible')
+            selector=self.page.locator('input:visible:not([type]),input[type=text]:visible').filter(
+                visible=True).and_(self.page.locator('input:not([readonly]):not(:disabled):not([placeholder*="JJ/" i]):not(.mat-datepicker-input)'))
         identifier=one(labelled if labelled.count()==1 else selector)
         if not identifier.is_editable():
             raise Incomplete
@@ -1333,8 +1410,9 @@ class Catalogue:
         if identifier.input_value()!=ref:
             raise Incomplete
         self.diag["step"]="availability"
-        verify=one(self.page.get_by_role("button",name=re.compile(r"^\s*V[ée]rifier\s*$",re.I)))
+        verify=one(self.page.get_by_role("button",name=re.compile(r"^\s*(?:(?:search|check|done|check_circle)\s*)?V[ée]rifier(?:\s+(?:l[’']identifiant|mon identifiant|la disponibilit[ée]|search|check|done))?\s*$",re.I)))
         verify.click(timeout=5500)
+        self.page.wait_for_timeout(650)
         # A duplicate may contain free text specific to last year's session.
         # Omit optional details instead of republishing the old dates.
         fixed=self.page.get_by_label(re.compile(r"^(?:Entrées?[- ]sorties? )?(?:à )?dates fixes",re.I))
@@ -1344,7 +1422,15 @@ class Catalogue:
     def change(self, item):
         self.diag["stage"] = "operation"
         self.diag["step"]="menu"
+        if self.operation in ("create","update"):
+            # The list can finish animating after the private read. A new
+            # visible card must have the same ref, index, dates and menu.
+            records=self.scan()["records"]
+            matching=[r for r in records if r["kind"]=="session" and r["ref"]==item["ref"] and r["menu"]]
+            if len(matching)!=1 or matching[0]["i"]!=item["i"] or matching[0]["line"]!=item["line"]:
+                raise Incomplete
         menu = self.control("menu", item["i"])
+        self.diag["trigger_tag"]=menu.evaluate("e=>e.tagName")
         text = MENU[self.operation]
         if menu.evaluate("e => e.tagName") == "SELECT":
             option = menu.locator("option").filter(has_text=label(text))
@@ -1353,23 +1439,33 @@ class Catalogue:
             self.armed = self.operation in ("open", "close")
             menu.select_option(label=option.inner_text())
         else:
-            menu.click(timeout=5000)
-            self.diag["step"]="choice"
-            choice = one(self.page.get_by_text(label(text)))
+            self.menu_number=item["i"]
+            choice=self.menu_choice(menu)
             self.armed = self.operation in ("open", "close")
-            choice.click(timeout=5000)
+            self.diag["step"]="choice_click"
+            if self.operation in ("create","update"):
+                # A floating panel may cover the trigger once it opens. Use
+                # only the uniquely marked menu item, never a screen position.
+                if not choice.is_enabled() or not choice.is_visible():
+                    raise Incomplete
+                choice.evaluate("e=>e.click()")
+            else:
+                choice.click(timeout=5000)
         creating=self.operation=="create"
         if creating:
             self.prepare_duplicate()
         if self.operation == "update" or creating:
             self.diag["step"]="dates"
-            dates_fields = self.page.locator('input[matdatepicker]:visible, input.mat-datepicker-input:visible, input[placeholder*="JJ/MM/AAAA" i]:visible, input[type=date]:visible')
+            dates_fields = self.page.locator('input[matdatepicker]:visible, input.mat-datepicker-input:visible, input[placeholder*="JJ/MM/AAAA" i]:visible, input[type=date]:visible, input[formcontrolname="beginDate" i]:visible, input[formcontrolname="endDate" i]:visible, input[placeholder*="JJ/MM/AA" i]:visible')
             dates_fields.first.wait_for(state="visible", timeout=8000)
             self.diag["date_fields"]=dates_fields.count()
             if dates_fields.count() != 2:
                 raise Incomplete
             for index, field in enumerate(("start", "end")):
+                self.diag["step"]=field
                 control = dates_fields.nth(index)
+                if not control.is_editable():
+                    raise Incomplete
                 if not creating and session_date(control.input_value()) != self.intent["row"][field]:
                     raise Incomplete
                 iso = self.intent[field]
@@ -1378,9 +1474,10 @@ class Catalogue:
                 if session_date(control.input_value()) != iso:
                     raise Incomplete
             self.diag["step"]="validate"
+            self.page.wait_for_timeout(250)
             save = self.page.get_by_role("button", name=re.compile(r"^\s*enregistrer les modifications\s*$", re.I))
             validate = self.page.get_by_role("button",name=re.compile(
-                r"^\s*valider(?: (?:la session|les modifications|ma session))?\s*$",re.I)).filter(visible=True)
+                r"^\s*(?:(?:save|done|check|check_circle|arrow_forward|done_all)\s*)?valider(?: (?:la session|les modifications|ma session))?(?:\s*(?:save|done|check|check_circle|arrow_forward|done_all))?\s*$",re.I)).filter(visible=True)
             if creating:
                 optional=self.page.locator('textarea:visible')
                 if optional.count()>1:
@@ -1471,6 +1568,8 @@ class Catalogue:
                       const text=document.body.innerText.toLowerCase();
                       return {inputs:form.length,disabled:form.filter(e=>e.disabled).length,
                         invalid:form.filter(e=>e.matches('.ng-invalid,[aria-invalid=true]')).length,
+                        choices:buttons.filter(e=>/dupliquer|modifier/i.test(e.innerText)&&e.innerText.length<70).map(e=>[e.tagName,e.innerText.length,!!e.disabled,/session/i.test(e.innerText)]).slice(0,5),
+                        types:form.map(e=>e.type||e.tagName).slice(0,16),
                         labels:['dupliquer','modifier','identifiant','vérifier','valider','enregistrer','date de début','obligatoire','erreur','déjà utilisé','confirmer','inscription'].filter(k=>text.includes(k)),
                         buttons:buttons.filter(e=>/valider|vérifier|enregistrer|confirmer/i.test(e.innerText)).map(b=>!!b.disabled).slice(0,8)};
                     }""")

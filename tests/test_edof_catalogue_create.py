@@ -118,8 +118,8 @@ function save(){
 </script>""".replace("BASEURL",BASE).replace("COLLECTION",TARGET)
 
 
-@pytest.mark.parametrize("collision",[False,True])
-def test_create_offline_real_form_readback_and_collision(tmp_path,collision):
+@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True)])
+def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hover):
     pw=pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
         try:
@@ -136,12 +136,17 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision):
         data=[dict(id="PREV",actionId="PARIS",trainingId="OF",beginDate=ROW["start"],endDate=ROW["end"])]
         if collision:
             data.append(dict(data[0],id="OTHER",beginDate=NEW["start"],endDate=NEW["end"]))
+        html=HTML
+        if hover:
+            html=html.replace('onclick="menu()"','onmouseenter="menu()"').replace(
+                'onclick="duplicate()">Dupliquer</button>', 'onclick="duplicate()"><i>content_copy</i> Dupliquer la session</button>').replace(
+                'onclick="save()">Valider','onclick="save()"><i>check</i> Valider')
         writes=[]
         def intercept(route):
             req=route.request
             if req.method=="GET":
                 if req.url.startswith(portal.ORIGIN+"/espace-prive/"):
-                    return route.fulfill(content_type="text/html; charset=utf-8",body=HTML)
+                    return route.fulfill(content_type="text/html; charset=utf-8",body=html)
                 if req.url==BASE+"trainings":
                     return route.fulfill(json={"items":[{"id":"OF","title":"Formation dirigeant d'entreprise de sécurité privée (DESP)"}],"numberOfItems":1})
                 if req.url==BASE+"trainings/OF/actions":
