@@ -3,15 +3,17 @@
   const clean = s => (s || '').replace(/\s+/g,' ').trim();
   const norm = s => clean(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const shown = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
-  const id = /\b(?:id|identifiant(?: interne)?)\s*:\s*([^\s]+)/i;
+  const id = /\b(?:id|identifiant(?: interne)?)\s*:\s*([^\s|•]+)/i;
   const count = /\b(\d+)\s+(action|session)s?\b/i;
   const dates = /\d{1,2}(?:er)?(?:[/.-]\d{1,2}[/.-]|\s+[a-zéûô.]+\s+)\d{4}/i;
   const pageText = clean(document.body.innerText);
   const hits = [...document.querySelectorAll('body *')].filter(e => {
-    if (!/^(?:ID|Identifiant)/i.test(clean(e.textContent).slice(0,12)) || !shown(e)) return false;
-    return id.test(clean(e.innerText)) && ![...e.children].some(child => id.test(clean(child.innerText)));
+    const raw = e.textContent || '';
+    if (raw.length>3000 || !/\b(?:ID|Identifiant(?: interne)?)\s*:/i.test(raw) || !shown(e)) return false;
+    const rendered = clean(e.innerText);
+    return id.test(rendered) && ![...e.children].some(child => shown(child) && id.test(clean(child.innerText)));
   });
-  const control = 'button,a,[role=button],[role=combobox],mat-select,select,[aria-haspopup],[aria-expanded]';
+  const control = 'button,a,mat-expansion-panel-header,.dropdown-toggle,[role=button],[role=combobox],mat-select,select,[aria-haspopup],[aria-expanded]';
   const getControls = e => [...e.querySelectorAll(control)].filter(shown);
   const actionText = e => norm(e.getAttribute('aria-label') || e.innerText || e.title);
   const ops = e => /^(?:les )?operations?\b/.test(actionText(e)) || e.matches('mat-select,select');
@@ -34,6 +36,7 @@
         const label = labels.at(-1);
         opener = controls.find(e => !ops(e) && count.test(clean(e.innerText)))
           || label?.closest(control) || controls.find(e => !ops(e) && /expand|keyboard.arrow|chevron|arrow.drop|afficher|voir|deplier/.test(actionText(e)))
+          || [...p.querySelectorAll('mat-icon,i,[class*="chevron"]')].find(e=>shown(e) && !e.closest('[aria-haspopup]') && /expand|arrow|chevron/.test(norm(e.textContent+' '+e.className)))
           || label;
       }
       if (menu && (!count.test(t) || opener)) break;
@@ -60,6 +63,6 @@
     markers:[/catalogue/i.test(pageText), /identifiant/i.test(pageText), /op.rations/i.test(pageText),
       count.test(pageText), /\bID\s*:/i.test(pageText), /(?:aucune formation|aucun r.sultat)/i.test(pageText)],
     pager:pager.length, next:next.length, ops:getControls(document).filter(ops).length,
-    busy:!!document.querySelector('mat-spinner,mat-progress-spinner,[aria-busy=true]'),
+    busy:[...document.querySelectorAll('mat-spinner,mat-progress-spinner,[aria-busy=true]')].some(shown),
     empty:/aucune (?:formation|offre)|aucun (?:resultat|element)/.test(norm(pageText))};
 }

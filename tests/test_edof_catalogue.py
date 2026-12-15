@@ -319,3 +319,63 @@ def test_day_worker_reuses_only_verified_tab(tmp_path, monkeypatch):
         assert Vault(tmp_path,key).get(jobs.SNAPSHOT)["rows"] == [ROW]
         assert live["page"][1] is page and len(context.pages)==1
         browser.close()
+
+
+def test_catalogue_links_are_unique_same_origin_and_read_only():
+    home=portal.ORIGIN+"/espace-prive/html/#"
+    links = [[home+"/catalogue/creer","Créer une formation"],
+             [home+"/catalogue/import","Importer le catalogue"],
+             [home+"/catalogue/historique","Historique"],
+             ["https://example.invalid/#/catalogue","Voir le catalogue"],
+             [home+"/catalogue/export","Exporter le catalogue"]]
+    page=SimpleNamespace(locator=lambda selector:SimpleNamespace(evaluate_all=lambda _:links))
+    assert portal.catalogue_target(page,{}) is None
+    target = home+"/catalogue/consultation"
+    links.extend([[target,"chevron_right Voir le catalogue"], [target,"Voir le catalogue"]])
+    assert portal.catalogue_target(page,{})==target
+    links.append([home+"/catalogue/liste","Consulter le catalogue"])
+    assert portal.catalogue_target(page,{}) is None
+
+
+def test_nested_catalogue_response_never_uses_registration_folders():
+    info = dict(trainingId=portal.SIRET+"_SSIAP1",title="SSIAP 1 + SST",trainingActions=[
+        dict(trainingActionId=portal.SIRET+"_PUGET", address=dict(city="Puget-sur-Argens"),
+             sessions=[dict(sessionId=portal.SIRET+"_S27",state="ACTIVE", registrationOpen=True,
+                            sessionStartDate="03/01/2099",sessionEndDate="15/01/2099")])])
+    assert list(portal.from_payload({"items":[info]})) == [ROW]
+    assert not list(portal.from_payload({"items":[dict(info,siret="12345678901234")]}))
+    assert not list(portal.from_payload({"items":[dict(info,trainingActions=[],trainingActionInfo=info["trainingActions"][0])]}))
+
+
+def test_duplicate_hidden_menu_opens_list_in_verified_tab(tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        menu = """<div hidden><a href="#/catalogue/import">Importer</a>
+          <a href="#/catalogue/creation">Créer une formation</a>
+          <a href="#/catalogue/consultation">Voir le catalogue</a>
+          <a href="#/catalogue/consultation">Voir le catalogue</a>
+          <a href="#/catalogue/export">Exporter</a></div>
+          <script>window.onhashchange=()=>{if(location.hash==='#/catalogue/consultation')catalog()}</script>"""
+        document=HTML.replace('<button onclick="catalog()">Voir le catalogue</button>',menu)
+        def mock(route):
+            if route.request.url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=document)
+            if route.request.url == BASE+"trainings":
+                return route.fulfill(json={"items":[ROW],"numberOfItems":1})
+            route.abort()
+        page.route("**/*",mock)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/dossiers/en-cours")
+        check=portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",check.capture)
+        assert check.run()=="catalogue_ready",check.metrics()
+        assert check.diag["catalogue_links"]==5
+        assert vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
+        browser.close()

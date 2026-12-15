@@ -166,6 +166,132 @@ def allows_body(operation, suffix, method, body, intent):
     return True
 
 
+def pick(row, *fields):
+    for name in fields:
+        val = row.get(name)
+        if isinstance(val, (str,int)) and not isinstance(val,bool) and str(val).strip():
+            return str(val).strip()
+    return ""
+
+
+def object_reference(obj, specific):
+    if pick(obj, "siret") not in ("", SIRET):
+        return ""
+    for field in ("externalId","internalId","idInterne","reference",specific,"id"):
+        ref = pick(obj,field)
+        if not ref:
+            continue
+        if re.match(r"^\d{14}_", ref) and not ref.startswith(SIRET+"_"):
+            return ""
+        ref = ref.removeprefix(SIRET+"_")
+        if IDENTIFIER.fullmatch(ref):
+            return ref
+    return ""
+
+
+def children_of(obj, *fields):
+    if not isinstance(obj, dict):
+        return []
+    for field in fields:
+        value = obj.get(field)
+        if isinstance(value,dict):
+            value = value.get("items") or value.get("content")
+        if isinstance(value,list):
+            return [r for r in value if isinstance(r,dict)]
+    return []
+
+
+def location_of(obj):
+    if not isinstance(obj,dict):
+        return ""
+    fields = [pick(obj,k) for k in ("city","zipCode","postalCode","name","cityName","ville","codePostal","address","address1")]
+    for field in ("address","location","trainingLocation","trainingPlace","trainingAddress","place","lieuFormation"):
+        nested = obj.get(field)
+        if isinstance(nested,dict):
+            fields.append(location_of(nested))
+    return city(" ".join(fields))
+
+
+def from_payload(body):
+    """Only records actually delivered with the official catalogue GET.
+    A nested response gives presence evidence even for collapsed UI sections.
+    It cannot prove absence and never identifies a control for writing.
+    """
+    sources = body if isinstance(body,list) else children_of(body,"items","content","trainings","formations","offers","data","results")
+    if not sources and isinstance(body,dict):
+        sources = [body]
+    for offer in sources:
+        if not isinstance(offer,dict):
+            continue
+        title = pick(offer,"title","trainingTitle","name","label","intitule","intituleFormation")
+        course = course_key(title)
+        offer_id = object_reference(offer, "trainingId")
+        if course not in COURSES or not offer_id:
+            continue
+        for action in children_of(offer,"actions","trainingActions","trainingActionList","actionList","listeActions"):
+            action_id=object_reference(action,"trainingActionId")
+            if not action_id:
+                continue
+            place=location_of(action) or city(title)
+            for item in children_of(action,"sessions","trainingSessions","sessionList","trainingSessionList","listeSessions"):
+                ref = object_reference(item,"sessionId")
+                start=session_date(pick(item,"sessionStartDate","startDate","beginDate","dateDebut","dateDebutSession"))
+                end=session_date(pick(item,"sessionEndDate","endDate","dateFin","dateFinSession"))
+                if not ref or not start or not end or end < start:
+                    continue
+                state = normalized(pick(item,"state","status","currentState","statut"))
+                state = {"active":"active","activated":"active","valid":"validee","validated":"validee",
+                         "validee":"validee","draft":"brouillon","brouillon":"brouillon","archived":"archivee",
+                         "archivee":"archivee"}.get(state,"unknown")
+                reg=normalized(pick(item,"registrationState","registrationStatus"))
+                registration={"closed":"closed","opened":"open","open":"open","fermee":"closed","ouverte":"open"}.get(reg,"unknown")
+                for name in ("openToRegistration","openedForRegistration","isOpenForRegistration","registrationOpen"):
+                    if type(item.get(name)) is bool:
+                        registration="open" if item[name] else "closed"
+                yield dict(offer=offer_id,action=action_id,ref=ref,course=course,city=place,start=start,end=end,
+                           state=state,registration=registration)
+
+
+def catalogue_target(page, diag):
+    # The portal renders the mobile and desktop menus at once. The official
+    # list link remains present even when neither submenu is expanded.
+    links = page.locator('a[href]').evaluate_all("""links => links.map(a=>[a.href,
+        [a.textContent,a.title,a.getAttribute('aria-label')].filter(Boolean).join(' ')])""")
+    choices = {}
+    counts = [0,0,0,0]
+    for href, description in links:
+        parsed = urlsplit(href)
+        route = parsed.fragment.rstrip("/")
+        if not (href.startswith(ORIGIN+"/espace-prive/html/#/") and not parsed.query
+                and re.fullmatch(r"/[a-zA-Z-]+(?:/[a-zA-Z-]+){0,4}",route)):
+            continue
+        label_text, path = normalized(description), normalized(route)
+        if "catalog" not in label_text and "catalog" not in path:
+            continue
+        counts[0] += 1
+        if re.search(r"\b(?:ajout\w*|modif\w*|edit\w*|suppr\w*|creer|creation|create|new|add|duplicate|archiv\w*|"
+                     r"saisir|saisie|import\w*|export\w*|histori\w*|aide|guide|gerer les imports|telecharg\w*|bilan|suivi|"
+                     r"detail\w*|rejet\w*|certifica\w*|habilitation\w*|modeles?|indicateurs?|depot|deposer)\b", label_text+" "+path):
+            continue
+        counts[1] += 1
+        score = 0
+        if re.search(r"\b(?:voir|visualiser|afficher|consulter|acceder|gerer)\s+(?:le |la |mon |au |mes |les )?(?:catalogue|offres|formations|liste)\b",label_text):
+            score = 5
+        elif re.search(r"\b(?:liste|list|consultation|consulter|recherche|search|gestion|affichage|voir|offres|formations|trainings|offers)\b",path) and "catalog" in path:
+            score = 4
+        elif re.fullmatch(r"(?:mon |le )?catalogue(?: de formations?| d offres?)?",path):
+            score = 3
+        elif "catalog" in path and "catalogue" in label_text:
+            score = 2
+        if score:
+            counts[2] += 1
+            choices[href] = max(score, choices.get(href,0))
+    best = [url for url,score in choices.items() if score == max(choices.values())]
+    counts[3] = len(best)
+    diag["navigation"] = counts
+    return best[0] if len(best)==1 else None
+
+
 class Catalogue:
     def __init__(self, page, spec, vault, prefix, checkpoint):
         self.page, self.spec, self.vault, self.prefix = page, spec, vault, prefix
@@ -178,6 +304,8 @@ class Catalogue:
         self.diag_reads = 0
         self.total = None
         self.witnessed = set()
+        self.captured = {}
+        self.observed_rows = {}
         self.diag = dict(stage="menu", reads=0, pages=0, sessions=0, offers=0, actions=0)
         self.deadline = time.monotonic() + 275
 
@@ -197,8 +325,6 @@ class Catalogue:
         reading_total = self.diag["stage"] == "offers" and self.total is None
         stage = self.diag["stage"]
         report = self.diag.setdefault("schema", {})
-        if not reading_total and stage in report and self.operation == "check":
-            return
         try:
             raw = response.body()
             if len(raw) > 4000000:
@@ -211,6 +337,10 @@ class Catalogue:
                 self.diag["total"] = self.total
             if self.operation != "check":
                 self.witness(body)
+            elif stage in ("offers","pagination","actions","sessions"):
+                for entry in from_payload(body):
+                    self.captured[key(entry)] = entry
+                self.diag["nested"] = len(self.captured)
         except Exception:
             pass
 
@@ -294,21 +424,33 @@ class Catalogue:
         self.diag["stage"] = "menu"
         self.total = None
         before = self.reads
-        link = self.page.get_by_text(re.compile(r"^\s*(?:voir (?:le|mon) |consulter (?:le|mon) )catalogue\s*$", re.I)).filter(visible=True)
+        link = self.page.get_by_text(re.compile(r"^\s*(?:voir|consulter|afficher)\s+(?:le|mon)\s+catalogue\s*$", re.I)).filter(visible=True)
         self.diag["catalogue_links"] = self.page.locator('a[href*="catalog" i]').count()
         self.diag["catalogue_labels"] = self.page.get_by_text(re.compile("catalogue",re.I)).filter(visible=True).count()
-        if not link.count():
+        target = catalogue_target(self.page, self.diag)
+        if not target and not link.count():
             menu = self.page.get_by_text(re.compile(r"^\s*(?:mon |le )?catalogue(?: de formations?| d[’']offres?)?\s*$", re.I)).filter(visible=True)
-            if menu.count() == 1:
+            if menu.count():
                 self.diag["stage"] = "open_menu"
-                menu.click(timeout=5500)
-                self.page.wait_for_timeout(500)
+                trigger = menu.first
+                trigger.hover(timeout=4500)
+                self.page.wait_for_timeout(400)
+                if not link.count():
+                    trigger.click(timeout=5500)
+                    self.page.wait_for_timeout(500)
+                target = catalogue_target(self.page, self.diag)
         self.diag["stage"] = "offers"
         self.diag["links"] = link.count()
-        if link.count():
+        if target:
+            # Hash navigation stays in the already authenticated Angular app.
+            if self.page.url == target:
+                self.page.reload(wait_until="domcontentloaded",timeout=25000)
+            else:
+                self.page.goto(target,wait_until="commit",timeout=18000)
+        elif link.count():
             one(link).click(timeout=6000)
         elif not re.search(r"catalog|formation|training", urlsplit(self.page.url).fragment, re.I):
-            one(self.page.locator('a[href*="catalog" i]').filter(visible=True)).click(timeout=6000)
+            raise Incomplete
         # Re-entering an already selected tab must force an independent server read.
         self.page.wait_for_timeout(750)
         if self.reads == before and not self.page.locator('mat-spinner:visible,mat-progress-spinner:visible').count():
@@ -409,6 +551,8 @@ class Catalogue:
                         valid.add(fingerprint)
                         if not row["start"]:
                             complete = False
+                        if not target and row["start"]:
+                            self.observed_rows[fingerprint] = row
                         rows.append(row)
                         self.diag["sessions"] = len(rows)
                     if target:
@@ -430,6 +574,14 @@ class Catalogue:
             raise Incomplete
         self.diag["stage"] = "summary"
         return rows, complete and total == len(seen)
+
+    def partial_rows(self, rows):
+        # Prefer the visible controls over a second representation of the
+        # same session. Only use the private response for additional dates.
+        visible = {(r["course"],r["start"],r["end"]) for r in rows}
+        present = {key(r) for r in rows}
+        return list(rows) + [entry for k,entry in self.captured.items()
+                             if k not in present and (entry["course"],entry["start"],entry["end"]) not in visible]
 
     def save(self, rows, complete):
         self.diag["dated"] = sum(bool(r["start"]) for r in rows)
@@ -494,6 +646,8 @@ class Catalogue:
         try:
             if self.operation == "check":
                 rows, complete = self.traversal()
+                if not complete and self.captured:
+                    rows = self.partial_rows(rows)
                 self.save(rows, complete)
                 return "catalogue_ready" if complete else "catalogue_partial"
             snap = self.vault.get(SNAPSHOT)
@@ -523,6 +677,11 @@ class Catalogue:
             if self.sent:
                 return "catalogue_uncertain"
             if self.operation == "check":
+                if self.reads and scope(self.page.url) and isinstance(exc,Incomplete):
+                    rows = self.partial_rows(self.observed_rows.values())
+                    if rows:
+                        self.save(rows,False)
+                        return "catalogue_partial"
                 return "catalogue_unavailable"
             return "catalogue_blocked" if self.diag["stage"] == "operation" else "catalogue_stale"
         finally:
