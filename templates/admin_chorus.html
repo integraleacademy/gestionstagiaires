@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261214-destinataires') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chorus.css', v='20261215-portail') }}">
 {% endblock %}
 {% block content %}
 <div class="chorus" id="chorus" data-readonly="{{ '1' if is_read_only else '0' }}">
   <header class="ch-head">
     <div>
       <h1>Factures CHORUS</h1>
-      <p>Effectuez vos dépôts sur <a href="https://chorus-pro.gouv.fr/" target="_blank" rel="noopener noreferrer">Chorus Pro</a>, puis indiquez ici le statut et la date de chaque étape.</p>
+      <p>Suivez les factures émises sur <a href="https://portail.chorus-pro.gouv.fr/aife_csm" target="_blank" rel="noopener noreferrer">Chorus Pro</a> et les encaissements dans Qonto.</p>
     </div>
     <div class="ch-actions">
       <button id="ch-directory" class="ch-btn" disabled>
@@ -31,6 +31,10 @@
     <a href="{{ url_for('admin_sessions_billing', view='cpf') }}">Factures CPF</a>
     <a aria-current="page" href="{{ url_for('admin_sessions_billing', view='chorus') }}">CHORUS <span id="ch-count"></span></a>
   </nav>
+  <section id="ch-portal" class="ch-panel" aria-label="Synchronisation Chorus Pro" hidden>
+    <div><strong id="ch-portal-title"></strong><p id="ch-portal-info" role="status"></p></div>
+    <div class="ch-actions" id="ch-portal-actions"></div>
+  </section>
   <section id="ch-stats" aria-label="Synthèse des factures"></section>
   <section class="ch-panel" aria-label="Suivi CHORUS">
     <div class="ch-tools">
@@ -66,5 +70,5 @@
     </form>
   </dialog>
 </div>
-<script src="{{ url_for('static', filename='js/chorus.js', v='20261214-destinataires') }}" defer></script>
+<script src="{{ url_for('static', filename='js/chorus.js', v='20261215-portail') }}" defer></script>
 {% endblock %}
