@@ -20,7 +20,13 @@
   const opLabels = [...document.querySelectorAll('body *')].filter(e => e.textContent.length<100
     && /\boperations?\b/.test(norm(e.textContent)) && shown(e)
     && ![...e.children].some(child=>/\boperations?\b/.test(norm(child.textContent))));
-  const opControl = e => e.closest(control) || e;
+  // A list of sessions can itself be an expandable DIV. Its role and
+  // aria-expanded describe the whole group. Never tag that shared ancestor
+  // as the Operations control for one session, even on the last line.
+  const opControl = (e,card) => {
+    const owner=e.closest(control);
+    return owner && card.contains(owner) ? owner : e;
+  };
   const records = [];
   document.querySelectorAll('[data-ia-edof-last]').forEach(e => e.removeAttribute('data-ia-edof-last'));
   document.querySelectorAll('[data-ia-edof]').forEach(e => e.removeAttribute('data-ia-edof'));
@@ -40,7 +46,7 @@
       line = t;
       title = clean(p.querySelector('h2,h3,h4,h5,strong')?.innerText);
       const menuText = opLabels.find(e=>p.contains(e));
-      menu = menuText ? opControl(menuText) : controls.find(ops);
+      menu = menuText ? opControl(menuText,p) : controls.find(ops);
       if (count.test(t)) {
         const labels = [...p.querySelectorAll('*')].filter(e => shown(e) && count.test(clean(e.innerText)) && clean(e.innerText).length < 70);
         const label = labels.at(-1);

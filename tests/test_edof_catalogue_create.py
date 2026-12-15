@@ -132,7 +132,7 @@ function save(){
 </script>""".replace("BASEURL",BASE).replace("COLLECTION",TARGET)
 
 
-@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True),(False,"query")])
+@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True),(False,"query"),(False,"group")])
 def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hover):
     pw=pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
@@ -160,6 +160,12 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
                 '<div class="dropdown-toggle" style="height:0" onmouseenter="menu()"><span>Opérations</span></div>')
             html=html.replace('fetch(path,{method:"POST"', 'fetch(path+"?sessionId="+fields[0].value+"&validate=true",{method:"POST"')
             html=html.replace("id:fields[0].value,","")
+        if hover=="group":
+            data.insert(0,dict(data[0],id="FIRST",beginDate="2098-01-03",endDate="2098-02-02"))
+            data.append(dict(data[1],id="LAST",beginDate="2099-04-04",endDate="2099-05-04"))
+            html=html.replace('<div id="sessions">','<div id="sessions" aria-expanded="true">').replace(
+                '<button onmouseenter="menu()">Opérations</button>',
+                """<div onclick="if(this.dataset.id===\\'PREV\\')menu()" data-id="'+r.id+'"><span>Opérations</span></div>""")
         writes=[]
         def intercept(route):
             req=route.request
@@ -190,9 +196,10 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
         result=gate.run()
         assert result==("catalogue_stale" if collision else "catalogue_confirmed"),gate.metrics()
         assert writes==([] if collision else ["POST"])
-        assert data[0]["id"]=="PREV" and data[0]["beginDate"]==ROW["start"]
+        original=data[1 if hover=="group" else 0]
+        assert original["id"]=="PREV" and original["beginDate"]==ROW["start"]
         if not collision:
-            assert vault.get(jobs.SNAPSHOT)["rows"][1]["ref"]==NEW["reference"]
+            assert sum(r["ref"]==NEW["reference"] for r in vault.get(jobs.SNAPSHOT)["rows"])==1
         browser.close()
 
 
