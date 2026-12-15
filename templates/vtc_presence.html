@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Votre présence · Formation pratique VTC · Intégrale Academy</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px 14px;background:#eef3fa;color:#172f54;font:16px/1.5 Arial,Helvetica,sans-serif}
+    main{width:min(100%,500px);background:white;box-shadow:0 12px 40px #17376612;border-radius:20px;overflow:hidden}
+    header{text-align:center;background:linear-gradient(125deg,#102c5c,#3164c6);color:white;padding:25px 16px}
+    header img{width:152px;max-width:80%;display:block;margin:auto}
+    header:after{content:"";display:block;width:40px;height:3px;border-radius:4px;margin:17px auto 0;background:#f4c45a}
+    h1{font-size:clamp(21px,5vw,25px);line-height:1.2;margin:16px 0 0}
+    section{padding:clamp(18px,5vw,30px)}
+    .date{font-size:21px;font-weight:700;color:#102c5c}
+    .place{padding:15px 18px;border-radius:12px;background:#f0f5ff;color:#344968}
+    .place p{margin:9px 0 0;font-size:14px}
+    h2{font-size:19px;line-height:1.35;margin:22px 0 14px}
+    p{margin:12px 0}
+    button{display:block;width:100%;margin-top:11px;padding:14px 10px;font:700 16px/1.4 Arial,sans-serif;border:1px solid #285ac8;color:white;background:#285ac8;border-radius:10px;cursor:pointer}
+    button:hover{filter:brightness(.93)}
+    button[value=absent]{color:#9e3140;background:#fff;border-color:#deb5bc}
+    button:focus-visible,a:focus-visible{outline:3px solid #be8104;outline-offset:3px}
+    small,footer{display:block;font-size:14px;color:#516581}
+    small{margin-top:14px}
+    footer{text-align:center;border-top:1px solid #e1e9f4;padding:16px}
+    a{color:#204da8;font-weight:700;white-space:nowrap}
+    .reply{padding:14px 16px;margin:0 0 16px;border-radius:10px;color:#116246;background:#e6f7ee}
+    .reply.absent{color:#8e2938;background:#fff1f2}
+    .reply h2{margin:0 0 4px}
+    .reply p{font-size:15px;margin:0}
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="{{ url_for('static', filename='parcours-alternance/logo.png') }}" alt="Intégrale Academy">
+      <h1>Formation pratique VTC</h1>
+    </header>
+    <section>
+      {% if not slot %}
+      <h2>Ce lien n’est plus disponible</h2>
+      <p>Ouvrez votre dernière convocation ou contactez le centre de formation pour vérifier votre créneau.</p>
+      {% else %}
+      {% if reply.code != 'pending' %}
+      <div class="reply {{ reply.code }}" role="status">
+        <h2>{{ 'Votre présence est confirmée' if reply.code == 'present' else 'Votre absence a été signalée' }}</h2>
+        <p>Merci, l’équipe a bien reçu votre réponse.</p>
+      </div>
+      {% endif %}
+      <div class="place">
+        <div class="date">{{ slot.date|frdate }}</div>
+        <strong>De {{ slot.start }} à {{ slot.end }}{% if slot.group %} · Groupe {{ slot.group }}{% endif %}</strong>
+        <p>Intégrale Academy<br>54 chemin du Carreou<br>83480 Puget-sur-Argens</p>
+      </div>
+      <form method="post" action="{{ url_for('public_vtc_presence') }}">
+        <input type="hidden" name="cle" value="{{ token }}">
+        {% if reply.code == 'pending' %}
+        <h2>Pourrez-vous assister à cette séance&nbsp;?</h2>
+        {% else %}
+        <h2>Un changement de programme&nbsp;?</h2>
+        {% endif %}
+        {% if reply.code != 'present' %}<button type="submit" name="choix" value="present">Je confirme ma présence</button>{% endif %}
+        {% if reply.code != 'absent' %}<button type="submit" name="choix" value="absent">Je ne pourrai pas venir</button>{% endif %}
+      </form>
+      <small>Votre réponse concerne uniquement la formation. Elle ne modifie pas votre inscription à l’examen pratique.</small>
+      {% endif %}
+    </section>
+    <footer>Une question&nbsp;? <a href="tel:+33422470768">04 22 47 07 68</a></footer>
+  </main>
+</body>
+</html>

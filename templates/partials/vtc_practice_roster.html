@@ -1,6 +1,19 @@
 {% set practice_slots = session.vtc_practice_slots %}
-<link rel="stylesheet" href="{{ url_for('static', filename='vtc-practice-roster.css') }}">
-<section class="vtc-roster" aria-labelledby="vtc-roster-title">
+<section class="vtc-roster" aria-labelledby="{{ 'vtc-presence-title' if vtc_presence_by_id else 'vtc-roster-title' }}">
+  {% if vtc_presence_by_id %}
+  <div class="vtc-presence-head">
+    <h2 id="vtc-presence-title">Présence à la formation pratique VTC</h2>
+    <button type="button" class="vtc-presence-refresh">Actualiser les réponses</button>
+  </div>
+  <div class="vtc-presence-filters" role="group" aria-label="Filtrer les stagiaires par réponse">
+    {% for code,single,plural in [('all','Tous','Tous'), ('present','présence confirmée','présences confirmées'), ('absent','absence signalée','absences signalées'), ('pending','sans réponse','sans réponse'), ('unsent','lien non envoyé','liens non envoyés'), ('changed','à reconvoquer','à reconvoquer')] %}
+      {% set count = vtc_presence_by_id.values()|selectattr('code','equalto',code)|list|length %}
+      <button type="button" data-presence-filter="{{ code }}" aria-pressed="{{ 'true' if code == 'all' else 'false' }}" {% if code == 'changed' and not count %}hidden{% endif %}>{% if code != 'all' %}<strong>{{ count }}</strong> {% endif %}<span data-single="{{ single }}" data-plural="{{ plural }}">{{ plural if count > 1 else single }}</span></button>
+    {% endfor %}
+  </div>
+  <p class="vtc-presence-help" data-presence-help hidden>Le créneau ou le destinataire a changé. Renvoyez la convocation pour obtenir une nouvelle réponse.</p>
+  {% endif %}
+  {% if vtc_roster_groups %}
   <h2 id="vtc-roster-title">Groupes de formation pratique</h2>
   {% if not practice_slots %}
   <p class="vtc-roster-note"><strong>Répartition proposée.</strong> Elle s’appliquera aux convocations une fois les deux créneaux enregistrés.</p>
@@ -19,7 +32,7 @@
       {% if members %}
       <ul>
         {% for t in members %}
-        <li><a href="{{ url_for('admin_trainee_page', session_id=session.id, trainee_id=t.id) }}">{{ t.first_name }} {{ t.last_name }}</a></li>
+        {{ participant(t, vtc_presence_by_id.get(t.id), session.id) }}
         {% endfor %}
       </ul>
       {% else %}
@@ -40,4 +53,12 @@
   </details>
   <script defer src="{{ url_for('static', filename='vtc-practice-groups.js', v='20261117-groupes') }}"></script>
   {% endif %}
+  {% else %}
+    <ul class="vtc-presence-list">
+      {% for t in registered_trainees if t.id in vtc_presence_by_id %}
+        {{ participant(t, vtc_presence_by_id[t.id], session.id) }}
+      {% endfor %}
+    </ul>
+  {% endif %}
+  <p class="vtc-presence-help" data-presence-empty hidden>Aucun stagiaire pour ce filtre.</p>
 </section>

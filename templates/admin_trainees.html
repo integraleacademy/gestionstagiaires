@@ -144,8 +144,12 @@
   </div>
 </div>
 
-{% if vtc_roster_groups %}
-  {% include 'partials/vtc_practice_roster.html' %}
+{% if is_vtc %}
+  {% from 'partials/vtc_presence.html' import badge, participant %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='vtc-practice-roster.css', v='20261215-presence') }}">
+  {% if vtc_roster_groups or vtc_presence_by_id %}
+    {% include 'partials/vtc_practice_roster.html' %}
+  {% endif %}
 {% endif %}
 
 {% if finance_summary.show %}
@@ -534,6 +538,7 @@
       {% set active_ids = registered_trainees|map(attribute='id')|list %}
       {% for t in trainees %}
 {% set slot = (t.vtc_appointment if is_all_vtc else (vtc_appointments|default({})).get(t.id)) if is_vtc and not t.registration_cancelled else none %}
+{% set practice_reply = (t.vtc_presence_view if is_all_vtc else (vtc_presence_by_id|default({})).get(t.id)) if is_vtc else none %}
 {% set vtc_book_address_complete = (t.address or "")|trim and (t.zip_code or "")|trim and (t.city or "")|trim %}
 {% set vtc_book_pending_ready = is_vtc and (not (t.vtc_book_sent_at or "")|trim) and vtc_book_address_complete %}
 {% set vtc_exam_center = (t.vtc_exam_center or "")|trim|lower %}
@@ -543,6 +548,7 @@
 {% set scotia_status = (t.scotia_status or '')|trim %}
 {% set vae_unresponsive = show_vae and not t.registration_cancelled and t.vae_unresponsive and (t.vae_status or 'livret_1_todo') in vae_unresponsive_statuses %}
 <tr class="row {% if t.registration_cancelled %}row-registration-cancelled{% endif %} {% if t.comment %}row-warning{% endif %} {% if vtc_exam_center == 'nice' %}row-vtc-nice{% elif vtc_exam_center == 'toulon' %}row-vtc-toulon{% endif %}"
+    {% if practice_reply %}data-presence-code="{{ practice_reply.code }}"{% endif %}
     data-ssiap-pathway="{{ t.ssiap_pathway or 'ssiap' }}"
     data-trainee-id="{{ t.id }}"
     data-session-id="{{ t.source_session_id or session.id }}"
@@ -873,7 +879,7 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
             <option value="validated" {% if t.vtc_practice_convocation_sent_at %}selected{% endif %}>🟢</option>
           </select>
         </td>
-        <td>{% if t.registration_cancelled %}—{% else %}{{ (slot.date if slot else session.practice_training_date)|frdate }}{% if slot and slot.group %}<br><strong>Groupe {{ slot.group }}</strong> · {{ slot.start }} – {{ slot.end }}{% endif %}{% endif %}</td>
+        <td>{% if t.registration_cancelled %}—{% else %}{{ (slot.date if slot else session.practice_training_date)|frdate }}{% if slot and slot.group %}<br><strong>Groupe {{ slot.group }}</strong> · {{ slot.start }} – {{ slot.end }}{% endif %}{{ badge(practice_reply) }}{% endif %}</td>
         <td class="vtc-status-cell" title="Date d'examen pratique : {{ vtc_practice_exam_date|frdate }}">
           {% set vtc_theory_ok = (t.vtc_theory_status_manual == "success") or ((not t.vtc_theory_status_manual) and t.vtc_theory_exam_sent_at and t.vtc_theory_result not in ["failed", "non_admissible"]) %}
           {% set vtc_practice_manual = t.vtc_practice_status_manual or '' %}
@@ -3666,6 +3672,14 @@ function applyRowFilters(){
   const selectedVae = vaeFilter?.value || "all";
   const selectedTheory = vtcTheoryFilter?.value || "all";
   const selectedPractice = vtcPracticeFilter?.value || "all";
+  const presence = document.querySelector('[data-presence-filter][aria-pressed="true"]')?.dataset.presenceFilter || "all";
+  const matchesPresence = el => presence === "all" || el.dataset.presenceCode === presence;
+  const members = [...document.querySelectorAll("[data-presence-member]")];
+  members.forEach(el => { el.hidden = !matchesPresence(el); });
+  const empty = document.querySelector("[data-presence-empty]");
+  if(empty) empty.hidden = members.some(matchesPresence);
+  const help = document.querySelector("[data-presence-help]");
+  if(help) help.hidden = !members.some(el => !el.hidden && el.dataset.presenceCode === "changed");
   const searchedName = normalizeSearchText(vaeNameSearch?.value || "");
 
   document.querySelectorAll("tr[data-trainee-id]").forEach(tr => {
@@ -3694,7 +3708,7 @@ function applyRowFilters(){
     const matchName = !searchedName || rowFullName.includes(searchedName);
 
     const matchSsiap = selectedSsiap === "all" || tr.dataset.ssiapPathway === selectedSsiap;
-    tr.style.display = (matchContact && matchSsiap && matchVae && matchDashboard && matchTheory && matchPractice && matchName) ? "" : "none";
+    tr.style.display = (matchContact && matchSsiap && matchVae && matchDashboard && matchTheory && matchPractice && matchName && matchesPresence(tr)) ? "" : "none";
   });
 
   document.body.classList.toggle("vae-analysis-filter-active", activeVaeDashboardFilter === "status:livret_1_analysis");
@@ -3703,6 +3717,42 @@ function applyRowFilters(){
 }
 
 document.getElementById("ssiapPathwayFilter")?.addEventListener("change", applyRowFilters);
+
+document.querySelector(".vtc-presence-refresh")?.addEventListener("click", () => window.location.reload());
+
+function setPresenceFilter(code){
+  document.querySelectorAll("[data-presence-filter]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.presenceFilter === code));
+  });
+}
+document.querySelectorAll("[data-presence-filter]").forEach(button => {
+  button.addEventListener("click", () => {
+    setPresenceFilter(button.dataset.presenceFilter);
+    applyRowFilters();
+  });
+});
+
+function markPresenceRequested(row){
+  const member = [...document.querySelectorAll("[data-presence-member]")].find(el => el.dataset.presenceMember === row.dataset.traineeId);
+  if(!["unsent","changed"].includes(row.dataset.presenceCode)) return;
+  for(const el of [row, member]){
+    if(!el) continue;
+    el.dataset.presenceCode = "pending";
+    const reply = el.querySelector("[data-reply]");
+    if(reply){
+      reply.dataset.reply = "pending";
+      reply.querySelector(".vtc-reply-label").textContent = "Sans réponse";
+    }
+  }
+  document.querySelectorAll("[data-presence-filter] strong").forEach(total => {
+    const code = total.parentElement.dataset.presenceFilter;
+    const count = document.querySelectorAll(`[data-presence-member][data-presence-code="${code}"]`).length;
+    total.textContent = count;
+    const label = total.nextElementSibling;
+    label.textContent = count > 1 ? label.dataset.plural : label.dataset.single;
+  });
+  applyRowFilters();
+}
 
 function bindVaeDashboardFilters(){
   document.addEventListener("click", event => {
@@ -3775,6 +3825,7 @@ document.addEventListener("click", event => {
   rosterFilterIds.forEach(id => { const el = document.getElementById(id); if (el) filters[id] = el.value; });
   try {
     sessionStorage.setItem(rosterStateKey, JSON.stringify({filters, dashboard:activeVaeDashboardFilter,
+      presence:document.querySelector('[data-presence-filter][aria-pressed="true"]')?.dataset.presenceFilter,
       y:window.scrollY, left:document.querySelector(".table-wrap")?.scrollLeft || 0, time:Date.now(), sheet:link.pathname}));
   } catch {}
 });
@@ -3790,6 +3841,7 @@ window.addEventListener("pageshow", event => {
   if (!event.persisted && !fromSheet && performance.getEntriesByType("navigation")[0]?.type !== "back_forward") return;
   rosterFilterIds.forEach(id => { const el = document.getElementById(id); if (el && id in saved.filters) el.value = saved.filters[id]; });
   activeVaeDashboardFilter = saved.dashboard || "";
+  setPresenceFilter(saved.presence || "all");
   applyRowFilters();
   const clear = document.getElementById("traineeNameSearchClear");
   if(clear) clear.hidden = !document.getElementById("traineeNameSearch")?.value;
@@ -4288,6 +4340,7 @@ document.querySelectorAll("select.sel").forEach(sel=>{
         try{
           const saved = await saveField(traineeId, field, value, traineeSessionId);
           if(mode === "theory" && value === "success" && saved.vtc_practice_convocation_sent_at){
+            if(saved.vtc_theory_notification?.email_ok) markPresenceRequested(tr);
             const convocationSelect = tr.querySelector('select[data-field="vtc_practice_convocation_sent_at"]');
             if(convocationSelect){
               convocationSelect.value = "validated";

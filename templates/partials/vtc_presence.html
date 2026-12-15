@@ -1,0 +1,15 @@
+{% macro badge(reply) %}
+  {% if reply %}
+  <span class="vtc-reply" data-reply="{{ reply.code }}">
+    <span class="vtc-reply-label">{{ reply.label }}</span>
+    {% if reply.at %}<time datetime="{{ reply.at }}">{{ reply.at|frdatetime }}</time>{% endif %}
+  </span>
+  {% endif %}
+{% endmacro %}
+
+{% macro participant(t, reply, session_id) %}
+<li data-presence-member="{{ t.id }}" data-presence-code="{{ reply.code if reply else '' }}">
+  <a href="{{ url_for('admin_trainee_page', session_id=session_id, trainee_id=t.id) }}">{{ t.first_name }} {{ t.last_name }}</a>
+  {% if reply %}{{ badge(reply) }}{% else %}<small>Prêt de véhicule seul</small>{% endif %}
+</li>
+{% endmacro %}

@@ -237,7 +237,7 @@ def _document_fields(trainee):
         return fields
     return {key:value for key, value in trainee.items()
             if key.startswith(("convocation_aps_", "convocation_auto_"))
-            or key in ("updated_at", "vtc_practice_convocation_sent_at", "sent_email_history")}
+            or key in ("updated_at", "vtc_practice_convocation_sent_at", "vtc_practice_invitation", "sent_email_history")}
 
 
 def remember_fields(trainee):

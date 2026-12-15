@@ -175,6 +175,7 @@ import vtc_elearning_activation
 import vtc_individual_offers
 import desp_vae_elearning
 import vtc_practice
+import vtc_presence
 from trainee_recovery import collapse_registration_copies
 import trainee_elearning_reporting
 from elearning_native import aps_enrolments
@@ -7946,7 +7947,7 @@ def brevo_send_email(
             sent_history.insert(0, {
                 "to_email": (to_email or "").strip(),
                 "subject": (subject or "").strip(),
-                "html": html or "",
+                "html": vtc_presence.history_html(html or ""),
                 "sent_at": _now_iso(),
             })
             trainee["sent_email_history"] = sent_history[:200]
@@ -8049,57 +8050,65 @@ def notify_elearning_access_available(trainee: Dict[str, Any], session_obj: Dict
 
 
 
-def _vtc_practice_appointment(session_obj, trainee, *, for_convocation=False):
-    slot = vtc_practice.appointment(session_obj, trainee, _registered_trainees)
-    if for_convocation and not slot["date"]:
-        slot["date"] = _session_get(session_obj, "exam_practice_date", "") or _session_get(session_obj, "exam_date", "")
-    return slot
+def _vtc_practice_appointment(session_obj, trainee):
+    # The training appointment and the CMA exam are separate events.
+    return vtc_practice.appointment(session_obj, trainee, _registered_trainees)
 
 
-def build_vtc_practice_convocation_email(first_name: str, practice_training_date: str, start="08h30", end="12h00", group=None, *, theory_passed=True) -> Tuple[str, str]:
-    trainee_first_name = html.escape((first_name or "").strip() or "Prénom")
-    practice_date_fr = fr_date(practice_training_date) or "DATE FORMATION PRATIQUE"
-    group_label = f" (groupe {group})" if group else ""
+@app.route("/presence-vtc", methods=["GET", "POST"])
+def public_vtc_presence():
+    return vtc_presence.respond(sys.modules[__name__])
 
-    theory_note = (
-        "<p>Félicitations pour votre réussite à l’examen théorique !</p>"
-        "<p>Lorsque la Chambre de Métiers et de l’Artisanat vous demande le nom du centre "
-        "et de l’établissement qui fournit le véhicule, indiquez Intégrale Sécurité Formations.</p>"
+
+def build_vtc_practice_convocation_email(first_name: str, practice_training_date: str, start="08h30", end="12h00", group=None, *, theory_passed=True, presence_url="") -> Tuple[str, str]:
+    name = html.escape((first_name or "").strip())
+    day = html.escape(fr_date(practice_training_date) or "Date à préciser")
+    schedule = f"de {html.escape(start)} à {html.escape(end)}"
+    group_label = f" · Groupe {html.escape(str(group))}" if group else ""
+    congratulations = "<p>Félicitations pour votre réussite à l’examen théorique&nbsp;!</p>" if theory_passed else ""
+    cma_note = (
+        "<p>Si la Chambre de Métiers et de l’Artisanat vous demande le nom du centre "
+        "et de l’établissement qui fournit le véhicule, indiquez <strong>Intégrale Sécurité Formations</strong>.</p>"
         if theory_passed else ""
     )
     subject = "Convocation à la formation pratique Chauffeur VTC – Intégrale Academy"
-    body = mail_layout(f"""
-      <h2 style="margin:0 0 12px 0;color:#0f172a;">Convocation formation pratique</h2>
-        <p style="margin:0 0 10px 0;">Bonjour {trainee_first_name},</p>
-
-        <p style="margin:0 0 10px 0;">Je reviens vers vous concernant votre parcours Chauffeur VTC.</p>
-
-        {theory_note}
-
-        <div style="background:#ffffff;border:1px solid #bbf7d0;border-radius:12px;padding:12px 14px;margin:12px 0;">
-          <p style="margin:0;">Votre formation pratique est prévue le {practice_date_fr}, de {start} à {end}{group_label}, dans nos locaux :<br>
-          Intégrale Academy<br>
-          54 chemin du Carreou<br>
-          83480 PUGET-SUR-ARGENS</p>
-        </div>
-
-        <p style="margin:0 0 8px 0;">Au cours de cette séance, nous vous préparerons concrètement à l’examen pratique :</p>
-        <ul style="margin:0 0 12px 18px;padding:0;">
-          <li>déroulement détaillé de l’épreuve,</li>
-          <li>mise en situation professionnelle,</li>
-          <li>examen blanc,</li>
-          <li>prise en main du véhicule à doubles commandes,</li>
-          <li>conseils méthodologiques pour optimiser votre passage devant le jury.</li>
-        </ul>
-
-        <p style="margin:0 0 10px 0;">Vous trouverez en pièce jointe votre convocation à la formation pratique, ainsi que le document officiel de prêt du véhicule à doubles commandes.<br>
-        ⚠️ Il est impératif de présenter ce document le jour de l’examen : en son absence, le jury peut prononcer un ajournement.</p>
+    body = render_academy_email(f"""
+        <p>Bonjour{(' ' + name) if name else ''},</p>
+        {congratulations}
+        <p>Merci de <strong>confirmer votre présence</strong> à la formation pratique VTC ou de nous signaler votre absence.</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f0f5ff;border:1px solid #dce7fa;border-radius:14px;margin:0 0 24px">
+          <tr><td style="padding:20px">
+            <p style="font-size:20px;font-weight:700;color:#102c5c;margin:0;line-height:1.35">{day}{group_label}</p>
+            <p style="font-size:17px;font-weight:700;color:#102c5c;margin:0 0 10px">{schedule}</p>
+            <p style="margin:0 0 18px;font-size:15px;line-height:1.5">Intégrale Academy<br>54 chemin du Carreou, 83480 Puget-sur-Argens</p>
+            <a class="cta" href="{html.escape(presence_url or '#apercu', quote=True)}" style="display:block;padding:15px 24px;background:#285ac8;color:#ffffff">Répondre à ma convocation</a>
+            <p style="margin:12px 0 0;font-size:13px;line-height:1.5;color:#465b7b;text-align:center">Vous pouvez modifier votre réponse avec ce lien personnel jusqu’au jour de la formation inclus.</p>
+          </td></tr>
+        </table>
+        <h2>Au programme</h2>
+        <p>Nous vous présenterons le déroulement de l’épreuve. Vous prendrez en main le véhicule à doubles commandes, puis vous vous entraînerez lors d’une mise en situation professionnelle et d’un examen blanc. Le formateur vous donnera ses conseils pour le passage devant le jury.</p>
+        <h2>Documents à conserver</h2>
+        <p>Vous trouverez en pièce jointe votre convocation et le document officiel de prêt du véhicule à doubles commandes. <strong>Présentez ce document au jury le jour de l’examen.</strong> Sans lui, le jury peut prononcer un ajournement.</p>
+        {cma_note}
         <p><a href="{training_convocations.PORTAL_URL}">Ouvrir mon espace stagiaire</a></p>
-
-        <p style="margin:0 0 10px 0;">Nous restons à votre disposition si vous avez la moindre question.<br>
-        À très bientôt pour la préparation finale ! 🚗</p>
-    """)
+    """, title="Votre formation pratique VTC", eyebrow="CONVOCATION · PRÉSENCE À CONFIRMER",
+        preheader=f"Formation pratique du {fr_date(practice_training_date)} de {start} à {end} · Votre réponse est attendue.")
     return subject, body
+
+
+def _prepare_convocation_mail(training, trainee, *, theory_passed=False):
+    """Use one delivery path for direct, automated and reminder invitations."""
+    url, invitation = "", None
+    if vtc_practice.supported(training) and not vtc_individual_offers.vehicle(trainee):
+        url, invitation = vtc_presence.prepare(
+            _public_base_url(), training, trainee, _vtc_practice_appointment(training, trainee)
+        )
+    subject, body = _build_aps_convocation_email(
+        str(trainee.get("first_name") or ""), _session_get(training, "date_start", ""),
+        _session_get(training, "date_end", ""), training, trainee,
+        presence_url=url, theory_passed=theory_passed,
+    )
+    return subject, body, invitation
 
 
 def build_vtc_practice_convocation_sms(first_name: str, practice_training_date: str, start="08h30", end="12h00", group=None) -> str:
@@ -8790,13 +8799,15 @@ def _extract_vtc_exam_results(file_name: str, file_bytes: bytes) -> Dict[str, An
 def _send_vtc_theory_exam_notification(session_obj: Dict[str, Any], trainee: Dict[str, Any], send_notifications: bool = True) -> Dict[str, Any]:
     if _trainee_registration_is_cancelled(trainee):
         raise RuntimeError(AUTOMATION_DISABLED_REGISTRATION_CANCELLED_MESSAGE)
-    slot = _vtc_practice_appointment(session_obj, trainee, for_convocation=True)
+    slot = _vtc_practice_appointment(session_obj, trainee)
+    if not slot["date"] and not vtc_individual_offers.vehicle(trainee):
+        raise ValueError(vtc_presence.MISSING_DATE)
 
     first_name = (trainee.get("first_name") or "").strip()
     email = (trainee.get("email") or "").strip()
     phone = (trainee.get("phone") or "").strip()
 
-    subject, html = build_vtc_practice_convocation_email(first_name, slot["date"], slot["start"], slot["end"], slot["group"])
+    subject, html, invitation = _prepare_convocation_mail(session_obj, trainee, theory_passed=True)
     sms = build_vtc_practice_convocation_sms(first_name, slot["date"], slot["start"], slot["end"], slot["group"])
 
     docx_path, pdf_path = _generate_aps_convocation_files(
@@ -8805,9 +8816,13 @@ def _send_vtc_theory_exam_notification(session_obj: Dict[str, Any], trainee: Dic
     with open(pdf_path, "rb") as fh:
         attachment = {"name": os.path.basename(pdf_path), "content": base64.b64encode(fh.read()).decode("ascii")}
     email_ok = brevo_send_email(email, subject, html, trainee=trainee, attachments=[attachment]) if (send_notifications and email) else False
-    sms_ok = brevo_send_sms(phone, sms) if (send_notifications and phone) else False
+    if isinstance(email_ok, dict):
+        email_ok = email_ok.get("ok", False)
+    sms_ok = brevo_send_sms(phone, sms) if (send_notifications and phone and invitation) else False
 
     trainee["vtc_theory_exam_sent_at"] = _now_iso()
+    if email_ok:
+        vtc_presence.sent(trainee, invitation, trainee["vtc_theory_exam_sent_at"])
     trainee["vtc_theory_exam_email_ok"] = bool(email_ok)
     trainee["vtc_theory_exam_sms_ok"] = bool(sms_ok)
     trainee["convocation_aps_status"] = "sent" if email_ok else "generated"
@@ -18897,7 +18912,7 @@ def admin_mails():
         {"name": "VTC", "icon": "🚘", "description": "Messages réellement générés pendant le parcours Chauffeur VTC.", "models": [
             model("Identifiants ExamenT3P manquants", "Relance pour transmettre les identifiants Chambre des métiers.", build_vtc_credentials_reminder_email("Camille", sample_link), "Envoyé par la relance des identifiants VTC."),
             model("Identifiants ExamenT3P invalides", "Alerte lorsqu’Intégrale Academy ne peut pas se connecter.", build_vtc_credentials_invalid_email("Camille", sample_link), "Envoyé après l’échec de connexion ExamenT3P."),
-            model("Formation pratique VTC", "Informations détaillées après réussite à la théorie.", build_vtc_practice_convocation_email("Camille", "2026-10-05"), "Envoyé lorsque la date de formation pratique est enregistrée."),
+            model("Formation pratique VTC", "Convocation et demande de confirmation de présence.", build_vtc_practice_convocation_email("Camille", "2027-02-15"), "Envoi manuel ou après réussite à la théorie. Le lien est personnel lors de l’envoi."),
             model("Réussite à l’examen pratique VTC", "Confirmation de la réussite à l’épreuve pratique.", build_vtc_practice_exam_success_email("Camille", "2026-10-19"), "Envoyé lorsque le résultat pratique passe à Réussi."),
         ]},
         {"name": "Formation & convocations", "icon": "🎓", "description": "Organisation pratique avant, pendant et après la formation.", "models": [
@@ -26492,6 +26507,9 @@ def admin_trainees(session_id: str):
         trainees.sort(key=_trainee_alpha_sort_key)
 
     registered = _registered_trainees(trainees)
+    appointments = {t.get("id"): _vtc_practice_appointment(s, t) for t in registered} if is_vtc else {}
+    presence = {t.get("id"): vtc_presence.status(s, t, appointments[t.get("id")])
+                for t in registered if not vtc_individual_offers.vehicle(t)} if is_vtc else {}
     prepared = time.monotonic()
     html_page = render_template(
         "admin_trainees.html",
@@ -26502,7 +26520,8 @@ def admin_trainees(session_id: str):
         exam_retakes=exam_retakes.roster(sys.modules[__name__], session_id),
         afc_training_dates={t.get("id"): afc_schedule.participation_period(s, t) for t in trainees} if afc_schedule.enabled(s) else {},
         afc_hours_supported=afc_enrolments.supported(sys.modules[__name__], s),
-        vtc_appointments={t.get("id"): _vtc_practice_appointment(s, t) for t in registered} if is_vtc else {},
+        vtc_appointments=appointments,
+        vtc_presence_by_id=presence,
         vtc_roster_groups=vtc_practice.roster_groups(s, registered) if is_vtc else {},
         session={**session_view, "ssiap_pathways": s.get("ssiap_pathways"),
                  "vtc_practice_slots": (s.get(vtc_practice.KEY) or {}).get("slots", [])},
@@ -26568,6 +26587,8 @@ def admin_vtc_trainees_all():
             trainee_view["source_session_date_start"] = _session_get(s, "date_start", "")
             trainee_view["source_session_date_end"] = _session_get(s, "date_end", "")
             trainee_view["vtc_appointment"] = _vtc_practice_appointment(s, t)
+            if not t["registration_cancelled"]:
+                trainee_view["vtc_presence_view"] = vtc_presence.status(s, t, trainee_view["vtc_appointment"])
             all_trainees.append(trainee_view)
 
     for t in all_trainees:
@@ -28569,7 +28590,8 @@ def api_update_vtc_individual_offer(session_id: str, trainee_id: str):
                         "convocation_aps_pdf_path", "convocation_aps_docx_path",
                         "convocation_aps_source_hash", "convocation_aps_source_pdf_path",
                         "convocation_aps_generated_at", "convocation_aps_sent_at",
-                        "convocation_aps_pdf_token", "vtc_practice_convocation_sent_at"):
+                        "convocation_aps_pdf_token", "vtc_practice_convocation_sent_at",
+                        vtc_presence.INVITATION, vtc_presence.RESPONSE):
                 trainee.pop(key, None)
             if vtc_individual_offers.reduced(trainee):
                 trainee["sales_tracking_amount"] = ""
@@ -29160,6 +29182,8 @@ def api_update_trainee(session_id: str, trainee_id: str):
         and requested_vtc_theory_status == "success"
         and previous_vtc_theory_status != "success"
     ):
+        if not vtc_individual_offers.vehicle(t) and not _vtc_practice_appointment(s, t)["date"]:
+            return jsonify(ok=False, error=vtc_presence.MISSING_DATE), 400
         try:
             theory_notification = _send_vtc_theory_exam_notification(s, t, send_notifications=True)
             if (t.get("email") or "").strip() and not theory_notification.get("email_ok"):
@@ -29556,6 +29580,8 @@ def api_send_vtc_theory_exam(session_id: str, trainee_id: str):
     send_notifications_raw = payload.get("send_notifications", payload.get("send_email", True))
     send_notifications = send_notifications_raw in (True, "true", "1", 1, "yes", "on")
 
+    if not vtc_individual_offers.vehicle(t) and not _vtc_practice_appointment(s, t)["date"]:
+        return jsonify(ok=False, error=vtc_presence.MISSING_DATE), 400
     result = _send_vtc_theory_exam_notification(s, t, send_notifications=send_notifications)
     _add_vtc_practice_convocation_notification(data, s, t)
 
@@ -39865,12 +39891,7 @@ def _resend_convocation_before_training(
     docx_path, pdf_path = _generate_aps_convocation_files(session_obj, trainee, session_id, trainee_id)
     with open(pdf_path, "rb") as fh:
         encoded_pdf = base64.b64encode(fh.read()).decode("ascii")
-    subject, html_content = _build_aps_convocation_email(
-        str(trainee.get("first_name") or ""),
-        _session_get(session_obj, "date_start", ""),
-        _session_get(session_obj, "date_end", ""),
-        session_obj, trainee,
-    )
+    subject, html_content, invitation = _prepare_convocation_mail(session_obj, trainee)
     if not brevo_send_email(
         str(trainee.get("email") or "").strip(),
         subject,
@@ -39883,6 +39904,7 @@ def _resend_convocation_before_training(
     trainee["convocation_aps_pdf_path"] = pdf_path
     trainee["convocation_aps_docx_path"] = docx_path
     trainee["convocation_aps_pdf_token"] = _store_public_file_token(pdf_path)
+    vtc_presence.sent(trainee, invitation, now)
     trainee["convocation_aps_reminder_sent_at"] = now
     trainee["convocation_aps_reminder_last_error"] = ""
     trainee["updated_at"] = now
@@ -40987,7 +41009,7 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         context.update({"acces_" + key: value for key, value in desp_paris_venue.access_details().items()})
         context["acces_entree"] = desp_paris_venue.invitation_entrance()
     if config.get("slug") == "vtc":
-        slot = _vtc_practice_appointment(session_obj, trainee, for_convocation=True)
+        slot = _vtc_practice_appointment(session_obj, trainee)
         context.update(date_formation_pratique=fr_date(slot["date"]), date_formation_pratique_vtc=fr_date(slot["date"]),
                        heure_formation_pratique=slot["start"], heure_fin_formation_pratique=slot["end"],
                        duree_formation_pratique=slot["duration"],
@@ -41606,7 +41628,7 @@ def _convocation_email_training_labels(session_obj: Optional[Dict[str, Any]] = N
     return short_label, long_label
 
 
-def _build_aps_convocation_email(first_name: str, date_start: str = "", date_end: str = "", session_obj: Optional[Dict[str, Any]] = None, trainee: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+def _build_aps_convocation_email(first_name: str, date_start: str = "", date_end: str = "", session_obj: Optional[Dict[str, Any]] = None, trainee: Optional[Dict[str, Any]] = None, *, presence_url="", theory_passed=False) -> Tuple[str, str]:
     if vtc_individual_offers.is_vtc(session_obj or {}) and vtc_individual_offers.vehicle(trainee or {}):
         safe_first = html.escape(str(first_name or "").strip() or "Madame, Monsieur")
         subject = "Document à présenter aux examinateurs – prêt de véhicule VTC"
@@ -41622,9 +41644,10 @@ def _build_aps_convocation_email(first_name: str, date_start: str = "", date_end
         )
         return subject, body
     if vtc_practice.supported(session_obj or {}):
-        slot = _vtc_practice_appointment(session_obj, trainee or {}, for_convocation=True)
+        slot = _vtc_practice_appointment(session_obj, trainee or {})
         return build_vtc_practice_convocation_email(first_name, slot["date"], slot["start"], slot["end"], slot["group"],
-            theory_passed=bool((trainee or {}).get("vtc_theory_exam_sent_at")))
+            theory_passed=theory_passed or bool((trainee or {}).get("vtc_theory_exam_sent_at")),
+            presence_url=presence_url)
     pathway = ssiap_pathways.resolve(session_obj or {}, trainee or {}) if trainee is not None else None
     afc = afc_schedule.document_context(session_obj or {}, trainee or {}, fr_date)
     if afc:
@@ -41849,7 +41872,7 @@ def _build_trainee_automation_status(session_obj: Dict[str, Any], trainee: Dict[
     theory_succeeded = bool(trainee.get("vtc_theory_exam_sent_at")) or is_vtc_reduced
     practice_date = (
         ("date connue par la CMA" if vtc_individual_offers.vehicle(trainee) else
-         _vtc_practice_appointment(session_obj, trainee, for_convocation=True)["date"])
+         _vtc_practice_appointment(session_obj, trainee)["date"])
         if is_vtc_automation else ""
     )
     if is_vtc_automation:
@@ -54101,8 +54124,8 @@ def admin_send_aps_convocation(session_id: str, trainee_id: str):
     if (request.get_json(silent=True) or {}).get("skip_if_already_sent") and t.get("convocation_aps_sent_at"):
         return jsonify(ok=True, skipped=True, status="already_sent")
     is_vtc = str(_automation_document_config(s).get("slug") or "") == "vtc"
-    if is_vtc and not vtc_individual_offers.vehicle(t) and not _vtc_practice_appointment(s, t, for_convocation=bool(t.get("vtc_theory_exam_sent_at")))["date"]:
-        return jsonify(ok=False, error="Renseignez d’abord la date de formation pratique dans la session."), 400
+    if is_vtc and not vtc_individual_offers.vehicle(t) and not _vtc_practice_appointment(s, t)["date"]:
+        return jsonify(ok=False, error=vtc_presence.MISSING_DATE), 400
     can_send_without_signed_convention = _can_send_convocation_without_signed_convention(s)
     if not is_vtc and not can_send_without_signed_convention and not _is_yousign_signature_done(_yousign_state(t)):
         return jsonify({"ok": False, "error": "En attente de signature de la convention"}), 400
@@ -54114,7 +54137,7 @@ def admin_send_aps_convocation(session_id: str, trainee_id: str):
             raise RuntimeError("Le PDF de convocation APS n’est pas consultable depuis l’administration.")
         with open(pdf_path, "rb") as fh:
             encoded_pdf = base64.b64encode(fh.read()).decode("ascii")
-        subject, html_content = _build_aps_convocation_email(str(t.get("first_name") or ""), _session_get(s, "date_start", ""), _session_get(s, "date_end", ""), s, t)
+        subject, html_content, invitation = _prepare_convocation_mail(s, t)
         if g.get("convocation_job"):
             # Release the old global snapshot before rechecking the dossier.
             data = None
@@ -54155,6 +54178,7 @@ def admin_send_aps_convocation(session_id: str, trainee_id: str):
         t["convocation_aps_generated_at"] = t.get("convocation_aps_generated_at") or sent_at
         if is_vtc:
             t["vtc_practice_convocation_sent_at"] = sent_at
+        vtc_presence.sent(t, invitation, sent_at)
         t["convocation_aps_sent_at"] = sent_at
         t["convocation_aps_pdf_path"] = pdf_path
         t["convocation_aps_docx_path"] = docx_path
