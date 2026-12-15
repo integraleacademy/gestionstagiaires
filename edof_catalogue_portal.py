@@ -1411,7 +1411,30 @@ class Catalogue:
               const verb=op==='create'?'dupliquer':'modifier';
               const selector='a,button,[role=menuitem],[role=button],[role=option],mat-option,li,.dropdown-item,[mat-menu-item]';
               const trigger=document.querySelector('[data-ia-edof="menu-'+number+'"]');
-              const hits=new Set();
+              const hit=document.querySelector('[data-ia-edof-hit="'+number+'"]');
+              // Some catalogue versions keep the session actions visible
+              // inline. Only the subtree containing exactly this session
+              // and its verified trigger may supply a pre-existing control.
+              let card=null;
+              for(let p=hit;p&&p!==document.body;p=p.parentElement){
+                if(p.querySelectorAll('[data-ia-edof-hit]').length>1)break;
+                if(trigger && p.contains(trigger))card=p;
+              }
+              const usable=c=>{
+                for(let p=c;p&&p!==document.body;p=p.parentElement){
+                  const css=getComputedStyle(p);
+                  if(css.visibility==='hidden'||css.display==='none'||Number(css.opacity)===0)return false;
+                }
+                const r=c.getBoundingClientRect();
+                return r.width>0&&r.height>0&&getComputedStyle(c).pointerEvents!=='none';
+              };
+              const hits=new Set(), local=new Set();
+              const info={bound:!!card,matched:0,inline:0,disabled:0,visible:0,elsewhere:0};
+              if(card){
+                info.commands=[...card.querySelectorAll('a,button,[role=menuitem],li,[role=button]')]
+                  .filter(e=>e.textContent.length<100 && /dupliquer|modifier/i.test(e.textContent))
+                  .slice(0,8).map(e=>[e.tagName,/modifier/i.test(e.textContent)?'edit':'copy',clean(e.textContent).length,!!visible(e),!!usable(e),!!e.closest('[disabled],:disabled,.disabled,[aria-disabled=true]')]);
+              }
               document.querySelectorAll('[data-ia-edof-choice]').forEach(e=>e.removeAttribute('data-ia-edof-choice'));
               const matches=s=>{
                 const t=clean(s).replace(/^(?:edit|content copy|file copy|copy|create|mode edit|library add|control point duplicate|duplicate|note add|border color|assignment|add) ?/,'')
@@ -1422,15 +1445,28 @@ class Catalogue:
                 if(e.textContent.length>260 || !visible(e)) continue;
                 if(![e.innerText,e.title,e.getAttribute('aria-label')].some(matches))continue;
                 const c=e.closest(selector)||e;
-                if(!visible(c)||c===trigger||c.contains(trigger)||c.closest('[data-ia-edof-before], [hidden], [inert]'))continue;
+                if(!visible(c)||c===trigger||c.contains(trigger)||c.closest('[hidden],[inert],[aria-hidden=true]'))continue;
+                const same=!!card&&card.contains(c);
+                if(same){
+                  info.matched++;
+                  if(c.closest(':disabled,[disabled],[aria-disabled=true],.disabled'))info.disabled++;
+                  if(!usable(c))continue;
+                  info.visible++;
+                }else if(c.closest('[data-ia-edof-before]')){
+                  info.elsewhere++;
+                  continue;
+                }
                 const text=clean(c.innerText);
                 if (/supprimer|archiver|fermer|ouvrir|inscription|action de formation|offre de formation/.test(text))continue;
                 if(text.includes(op==='create'?'modifier':'dupliquer'))continue;
-                hits.add(c);
+                if(same && matches(c.innerText||c.title||c.getAttribute('aria-label')))local.add(c);
+                else if(!same)hits.add(c);
               }
-              const choices=[...hits].filter(c=>![...hits].some(d=>c!==d && c.contains(d)));
+              info.inline=local.size;
+              const selected=local.size?local:hits;
+              const choices=[...selected].filter(c=>![...selected].some(d=>c!==d && c.contains(d)));
               if(choices.length===1)choices[0].setAttribute('data-ia-edof-choice',op);
-              return [choices.length,choices.length===1 && !!choices[0].closest(':disabled,[disabled],[aria-disabled=true],.disabled')];
+              return [choices.length,choices.length===1 && !!choices[0].closest(':disabled,[disabled],[aria-disabled=true],.disabled'),info];
             }""",dict(op=operation,number=self.menu_number))
         self.diag["step"]="reveal"
         menu.scroll_into_view_if_needed(timeout=3500)
@@ -1446,7 +1482,8 @@ class Catalogue:
         except Exception:
             self.guard()
         self.page.wait_for_timeout(550)
-        count,disabled=locate()
+        count,disabled,details=locate()
+        self.diag["hover_item"]=details
         self.diag["hover_choices"]=count
         if not count:
             self.diag["step"]="trigger"
@@ -1459,7 +1496,40 @@ class Catalogue:
             except Exception:
                 self.guard()
             self.page.wait_for_timeout(250)
-            count,disabled=locate()
+            count,disabled,details=locate()
+            self.diag["click_item"]=details
+        if not count and details.get("bound"):
+            # A paragraph sometimes labels a separate down-arrow button.
+            # Only open an unambiguous dropdown next to that exact label.
+            self.diag["step"]="dropdown"
+            found=menu.evaluate(r"""trigger=>{
+              document.querySelectorAll('[data-ia-edof-arrow]').forEach(e=>e.removeAttribute('data-ia-edof-arrow'));
+              const candidates='[aria-haspopup=menu],[aria-haspopup=true],.dropdown-toggle,[data-toggle=dropdown],[data-bs-toggle=dropdown],button,[role=button],mat-icon,i,[class*=chevron],[class*=arrow]';
+              for(let p=trigger.parentElement;p && p!==document.body;p=p.parentElement){
+                if(p.querySelectorAll('[data-ia-edof-hit]').length>1)break;
+                if(p.querySelectorAll('[data-ia-edof^="menu-"]').length!==1)break;
+                const items=[...p.querySelectorAll(candidates)].filter(e=>{
+                  if(e===trigger || e.contains(trigger) || e.closest('[disabled],:disabled,.disabled,[aria-disabled=true],[hidden],[inert],a[href]'))return false;
+                  const t=[e.innerText,e.title,e.getAttribute('aria-label')].join(' ').toLowerCase().trim();
+                  if(t.length>75||/supprim|archiv|creer|créer|ouvrir|fermer|inscri|modifier|dupliqu|ajouter|session|formation/.test(t))return false;
+                  const r=e.getBoundingClientRect();
+                  const css=getComputedStyle(e);
+                  if(!r.height||!r.width||css.visibility==='hidden'||css.opacity==='0')return false;
+                  return (e.matches('[aria-haspopup=menu],[aria-haspopup=true],.dropdown-toggle,[data-toggle=dropdown],[data-bs-toggle=dropdown]') ||
+                    /op[eé]rations|arrow.drop.down|expand.more|keyboard.arrow.down|chevron.down|more.vert/.test(t+' '+e.className));
+                });
+                const unique=items.filter(e=>!items.some(other=>other!==e && other.contains(e)));
+                if(unique.length===1)unique[0].setAttribute('data-ia-edof-arrow','true');
+                if(unique.length || p.querySelectorAll('[data-ia-edof-hit]').length)return unique.length;
+              }
+              return 0;
+            }""")
+            self.diag["dropdowns"]=found
+            if found==1:
+                one(self.page.locator('[data-ia-edof-arrow="true"]')).click(timeout=3200)
+                self.page.wait_for_timeout(500)
+                count,disabled,details=locate()
+                self.diag["dropdown_item"]=details
         self.diag["choices"]=[count,disabled]
         if count!=1 or disabled:
             raise Incomplete

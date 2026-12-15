@@ -226,3 +226,42 @@ def test_hidden_badge_never_overrides_an_observed_status_or_date():
         assert portal.enrich_status(ROW,dict(ROW,registration="closed"),op) is None
     for op in ("open","close","delete"):
         assert portal.enrich_status(hidden,ROW,op) is None
+
+
+@pytest.mark.parametrize("layout",["inline","arrow","disabled"])
+def test_scoped_operations_never_choose_another_session(tmp_path,layout):
+    pw=pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser=driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page=browser.new_page(offline=True)
+        def card(ref,kind):
+            display="none" if kind=="arrow" else "block"
+            disabled='aria-disabled="true"' if kind=="disabled" else ""
+            return f"""<section><b>ID : {ref}</b> 03/01/2099 au 02/02/2099 Active
+               <div><p>Opérations</p><button aria-haspopup="menu" onclick="this.nextElementSibling.style.display='block'">expand_more</button>
+               <nav style="display:{display}"><a {disabled} onclick="document.title='{ref}'">Modifier</a>
+               <a onclick="document.title='wrong'">Dupliquer</a></nav></div></section>"""
+        html='<main aria-expanded="true">'+card("FIRST","inline")+card("PREV",layout)+card("NEXT","inline")+'</main>'
+        page.route("**/*",lambda route: route.fulfill(content_type="text/html; charset=utf-8",body=html))
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        intent=dict(operation="update",row=ROW,start=NEW["start"],end=NEW["end"])
+        gate=portal.Catalogue(page,dict(intent=intent,expires=time.time()+180),None,PREFIX,lambda _:None)
+        gate.page_number=1
+        item=gate.scan()["records"][1]
+        assert item["ref"]=="PREV"
+        menu=gate.session_menu(item)
+        gate.menu_number=item["i"]
+        if layout=="disabled":
+            with pytest.raises(portal.Incomplete):
+                gate.menu_choice(menu)
+            assert not page.title()
+        else:
+            gate.menu_choice(menu).click(timeout=2400)
+            assert page.title()=="PREV"
+        assert not gate.sent and not gate.armed
+        browser.close()
