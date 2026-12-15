@@ -79,13 +79,31 @@
   const more = controls.filter(e => nav(e) && hits.length &&
     (hits.at(-1).compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
     captions(e).some(s=>/^(?:voir|afficher|charger|montrer)\s+(?:les?\s+)?(?:\d+\s+)?(?:plus|davantage|la suite|(?:offres|formations|resultats) suivant(?:e)?s)(?: (?:de |d'|d’)?(?:formations|offres|resultats))?(?:\s*(?:\(\d+\)|\+|…|\.{3}))?$/.test(s)));
-  const next = numbered.length===1 ? numbered : directed.length ? directed : more;
+  let next = numbered.length===1 ? numbered : directed.length ? directed : more;
+  if (next.length>1 && next.every(e=>e.closest(pages)) && next.every(e=>actionText(e)===actionText(next[0]))) next = [next[0]];
   if (hits.length) hits.at(-1).setAttribute('data-ia-edof-last','true');
   if (next.length===1) next[0].setAttribute('data-ia-edof','next');
-  const total = norm(pageText).match(/\b(\d+)\s+(?:formations?|offres?)(?:\s+de formation)?\b/);
-  const range = norm(pager[0]?.innerText).match(/(\d+)\s*[-–àa]\s*(\d+)\s*(?:sur|of|\/)\s*(\d+)/);
-  const alternate = norm(pageText).match(/\b\d+\s*[-–a]\s*\d+\s*(?:sur|of|\/)\s*(\d+)\b/) || norm(pageText).match(/\b(\d+)\s+resultats?\b/);
-  return {records, total: range ? +range[3] : total ? +total[1] : alternate ? +alternate[1] : null, ids:hits.length,
+  const selectors = [...document.querySelectorAll('select,mat-select,[role=combobox]')].filter(shown).filter(enabled).filter(e => {
+    if(e.disabled || e.getAttribute('aria-disabled')==='true' || e.hasAttribute("data-ia-edof")) return false;
+    const around = norm(e.parentElement?.parentElement?.innerText);
+    if(!pager.some(p=>p.contains(e)) && !/(?:par page|afficher \d+ (?:offres|formations|resultats)|nombre de resultats)/.test(around)) return false;
+    if(e.tagName!=='SELECT') return /^(?:5|10|20|25)$/.test(clean(e.innerText));
+    const sizes = [...e.options].map(o=>Number(clean(o.text)));
+    return sizes.includes(10) && sizes.some(v=>v>10 && v<=100) && sizes.every(Number.isFinite);
+  });
+  let size = null;
+  if(selectors.length) {
+    const sel = selectors[0];
+    if(sel.tagName==='SELECT'){
+      const eligible = [...sel.options].filter(o=>!o.disabled && +o.text<=100 && +o.text>Number(sel.selectedOptions[0]?.text));
+      if(eligible.length) size = {native:true,value:eligible.sort((a,b)=>+b.text-+a.text)[0].value};
+    } else size = {native:false};
+    if(size) sel.setAttribute('data-ia-edof','size');
+  }
+  const total = norm(pageText).match(/\b(\d+)\s+(?:formations?|offres?)(?:\s+de formation)?\b(?!\s+par page)/);
+  const range = norm(pageText).match(/\b(\d+)\s*[-–a]\s*(\d+)\s*(?:sur|of|\/)\s*(\d+)\b/);
+  const alternate = norm(pageText).match(/\b(\d+)\s+resultats?\b(?!\s+par page)/);
+  return {records, size, total: range ? +range[3] : total ? +total[1] : alternate ? +alternate[1] : null, ids:hits.length,
     controls:[records.filter(r=>r.opener).length, records.filter(r=>r.menu).length,
       (pageText.match(/\bID\s*:/ig)||[]).length, (pageText.match(/\b\d+\s+actions?\b/ig)||[]).length,
       (pageText.match(/\b\d+\s+sessions?\b/ig)||[]).length, !!dates.test(pageText)],

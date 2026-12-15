@@ -460,3 +460,107 @@ def test_read_all_training_pages_and_unrendered_sessions(tmp_path,pager):
         assert [r["ref"] for r in vault.get(jobs.SNAPSHOT)["rows"]] == ["S27","S28"]
         assert history==["GET"]*5 and not check.sent
         browser.close()
+
+
+def test_catalogue_get_preserves_filters_and_scope():
+    from edof_catalogue_pages import continuation, parent_url, Pages
+    page = BASE+"trainings?state=active&max=10&page=0"
+    assert continuation(page,10,1)==page[:-1]+"1"
+    assert continuation(BASE+"trainings?offset=0&max=10",10,2)==BASE+"trainings?offset=20&max=10"
+    assert not continuation(BASE+"trainings?name=APS",10,1)
+    assert not parent_url(BASE+"trainings/APS/actions",("A",),("DESP",))
+    assert not parent_url(BASE+"trainings/APS/actions",("APS",),("../",))
+    assert not parent_url(BASE+"trainings/APS/actions",("APS",),("..",))
+    assert parent_url(BASE+"trainings/APS/actions?scope=all",("APS",),("DESP",))==BASE+"trainings/DESP/actions?scope=all"
+    pages = Pages(portal.ORIGIN+PREFIX,None,None,{})
+    assert not pages.safe(BASE+"registration-folders/12/sessions")
+    assert not pages.safe(BASE+"trainings/%2e%2e")
+    assert not pages.safe(page.replace(portal.ORIGIN,portal.ORIGIN+".example.com"))
+    assert not pages.safe(page.replace(portal.SIRET,"12345678901234"))
+
+
+def test_private_lists_recover_second_page_and_three_keys_only():
+    import json
+    observed = []
+    first = BASE+"trainings?max=10&page=0"
+    other = BASE+"trainings?max=10&page=1"
+    action = BASE+"trainings/APS/actions"
+    session = action+"/AZUR/sessions"
+    row = dict(id="S27",trainingId="SSIAP1",actionId="PUGET",beginDate=ROW["start"],endDate=ROW["end"],
+               isOpenForRegistration=True,sessionState="ACTIVE")
+    data = {other:{"trainings":[dict(id="SSIAP1",title="SSIAP 1 + SST")],"totalCount":11},
+            BASE+"trainings/SSIAP1/actions":[dict(id="PUGET",trainingId="SSIAP1",city="Puget-sur-Argens")],
+            BASE+"trainings/SSIAP1/actions/PUGET/sessions":[row,dict(row,id="other",trainingId="APS"),
+                                                          dict(row,id="another",actionId="AZUR")]}
+    def get(url, headers, max_redirects, timeout):
+        observed.append(url)
+        assert headers=={"accept":"application/json"} and max_redirects==0 and timeout<30000
+        return SimpleNamespace(status=200,url=url,body=lambda:json.dumps(data[url]),dispose=lambda:None)
+    def request(url):
+        return SimpleNamespace(url=url,method="GET",all_headers=lambda:{"cookie":"ignored","accept":"application/json"})
+    gate = portal.Catalogue(SimpleNamespace(url=portal.ORIGIN+"/espace-prive/html/#/catalogue"),
+        dict(intent=dict(operation="check")),None,PREFIX,lambda _:None,client=SimpleNamespace(get=get))
+    offers = [dict(id="APS",title="TFP APS")]+[dict(id="VTC"+str(i),title="VTC") for i in range(9)]
+    gate.capture_descriptions(dict(trainings=offers,totalCount=11),request(first),stage="offers")
+    source = dict(course="APS",line="APS",ref="APS")
+    gate.capture_descriptions([dict(id="AZUR",trainingId="APS",city="Puget-sur-Argens")],request(action),
+                              stage="actions",source=source)
+    gate.capture_descriptions([dict(row,id="S2",trainingId="APS",actionId="AZUR")],request(session),
+                              stage="sessions",source=source,item=dict(ref="AZUR",line="Puget"))
+    gate.additional_lists()
+    assert observed==list(data)
+    assert ROW in gate.partial_rows([]) and len(gate.captured)==2
+    paris = dict(ROW,action="PARIS",city="paris")
+    assert len(gate.partial_rows([dict(ROW,registration="unknown"),paris]))==3
+    assert ROW in gate.partial_rows([dict(ROW,state="unknown")])
+    assert ROW not in gate.partial_rows([dict(ROW,start="2099-01-04")])
+    change = portal.Catalogue(None,dict(intent=dict(operation="delete",row=ROW)),None,PREFIX,None)
+    change.witness(dict(row,actionId="other"))
+    assert not change.witnessed
+    change.witness(row)
+    assert change.witnessed=={"S27"}
+
+
+@pytest.mark.parametrize("pagination",["native","numeric"])
+def test_tab_finds_ssiap_after_first_page(tmp_path,pagination):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        writes = []
+        pager = ('<ul class="pagination"><li class="active">1</li><li><a onclick="more()">2</a></li></ul>'
+            if pagination=="numeric" else '<div class="pager">Formations par page <select onchange="more()">'
+            '<option>10</option><option>20</option><option>50</option></select></div>')
+        document = HTML.replace('async function catalog() {',"""async function catalog() {
+           await fetch('"""+BASE+"""trainings?page=0')
+           root.innerHTML = '<header>VTC <span>ID : VTC</span> <button>0 action</button><button>Opérations</button></header>"""+pager+"""'
+        }
+        async function more() {""")
+        if pagination=="native":
+            document=document.replace('<div>1 formation</div>','<header>VTC <span>ID : VTC</span> <button>0 action</button><button>Opérations</button></header>')
+        def mock(route):
+            if route.request.method!="GET":
+                writes.append(route.request.method)
+                return route.abort()
+            if route.request.url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=document)
+            if route.request.url == BASE+"trainings?page=0":
+                return route.fulfill(json={"trainings":[dict(id="VTC",title="VTC")],"totalCount":2})
+            if route.request.url == BASE+"trainings":
+                return route.fulfill(json={"items":[ROW],"numberOfItems":2})
+            route.abort()
+        page.route("**/*",mock)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/dossiers/en-cours")
+        check=portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",check.capture)
+        assert check.run()=="catalogue_ready",check.metrics()
+        assert check.diag["pages"]==(1 if pagination=="native" else 2)
+        assert vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
+        assert not writes
+        browser.close()

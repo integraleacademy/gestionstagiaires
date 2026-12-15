@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 
 from edof_academy_catalogue import course_key
 from edof_catalogue import SNAPSHOT, key
+from edof_catalogue_pages import Pages, TOTAL
 from edof_directory import normalized, session_date
 from edof_readonly_test import SIRET
 from edof_throttle import PortalThrottled
@@ -36,7 +37,12 @@ SCHEMA = frozenset(("items content data results numberOfItems totalElements tota
                     "sessionEndDate dateDebut dateFin open opened isOpen isOpened numberOfSessions "
                     "numberOfActions registrationState registrationStatus beginDate pagination page paging pageInfo "
                     "pageNumber pageSize totalPages total totalItems totalResults totalTrainings hasNext last "
-                    "first size number totalNumberOfTrainings totalNumberOfElements totalNumberOfPages").split())
+                    "first size number totalNumberOfTrainings totalNumberOfElements totalNumberOfPages "
+                    "actionState trainingState currentStatus "
+                    "sessionState sessionStatus registrationOpen openToRegistration openedForRegistration "
+                    "isOpenForRegistration validationStatus isActive isArchived active archived statusCode "
+                    "isOpenToRegistration publicationState openForRegistration stateCode accessible "
+                    "nbTrainings nbResults max count").split())
 
 
 def shape(obj, depth=0):
@@ -209,12 +215,11 @@ def offer_total(payload, count):
     def collect(obj, depth):
         if not isinstance(obj, dict) or depth > 4:
             return
-        for field in ("totalNumberOfTrainings","numberOfTrainings","totalTrainings","totalNumberOfElements",
-                      "totalElements","totalCount","numberOfItems","totalItems","totalResults","total","nbFormations"):
+        for field in TOTAL:
             n = obj.get(field)
             if type(n) is int and n >= count:
                 numbers.add(n)
-        for field in ("content","data","result","trainings","pagination","page","paging","pageInfo"):
+        for field in ("content","data","result","trainings","pagination","page","paging","pageInfo","meta","metadata"):
             collect(obj.get(field),depth+1)
     collect(payload,0)
     return numbers.pop() if len(numbers) == 1 else None
@@ -229,6 +234,53 @@ def location_of(obj):
         if isinstance(nested,dict):
             fields.append(location_of(nested))
     return city(" ".join(fields))
+
+
+def course_of(title, reference):
+    name = course_key(title)
+    if name and name not in ("SSIAP","SST"):
+        return name
+    # Some catalogue titles only spell out the qualification. Keep combined
+    # courses, renewals and refresher courses separate from the initial ones.
+    label = normalized(title+" "+reference)
+    if re.search(r"recycl|remise a niveau|\bran\b|\brec\b|equivalence|\bmac\b|\bpack\b|\bvae\b",label):
+        return name
+    match = re.fullmatch(r"ssiap\s*([123])(?:\s*(sst))?",normalized(reference))
+    if match and not re.search(r"\baps\b|prevention et de securite",label):
+        return "SSIAP "+match[1]+(" + SST" if match[2] or re.search(r"\bsst\b|sauveteur secouriste",label) else "")
+    if not name and re.fullmatch(r"(?:tfp\s*|cqp\s*)?aps",normalized(reference)):
+        return "APS"
+    return name
+
+
+def flags(item):
+    state = normalized(pick(item,"sessionState","sessionStatus","currentState","currentStatus","state","status","statut",
+                            "stateCode","statusCode","validationStatus","publicationState"))
+    state = {"active":"active","activated":"active","valid":"validee","validated":"validee",
+             "validee":"validee","draft":"brouillon","brouillon":"brouillon","archived":"archivee",
+             "archivee":"archivee"}.get(state,"unknown")
+    if item.get("isArchived") is True or item.get("archived") is True:
+        state = "archivee"
+    elif state=="unknown" and (item.get("active") is True or item.get("isActive") is True):
+        state = "active"
+    reg = normalized(pick(item,"registrationState","registrationStatus"))
+    registration = {"closed":"closed","opened":"open","open":"open","fermee":"closed","ouverte":"open"}.get(reg,"unknown")
+    for name in ("openToRegistration","openedForRegistration","isOpenForRegistration","registrationOpen",
+                 "isOpenToRegistration","openForRegistration","isOpen","isOpened","open","opened"):
+        if type(item.get(name)) is bool:
+            registration = "open" if item[name] else "closed"
+            break
+    return dict(state=state, registration=registration)
+
+
+def collection(body, stage):
+    data = body
+    for nested in ("content","data","result"):
+        if isinstance(data,dict) and isinstance(data.get(nested),dict) and not data.get("trainings"):
+            data = data[nested]
+    names = {"offers":("trainings","formations","offers"),"actions":("actions","trainingActions"),
+             "sessions":("trainingSessions","sessions")}
+    return data if isinstance(data,list) else children_of(data,*names[stage],"items","content","results")
 
 
 def from_payload(body):
@@ -258,17 +310,7 @@ def from_payload(body):
                 end=session_date(pick(item,"sessionEndDate","endDate","dateFin","dateFinSession"))
                 if not ref or not start or not end or end < start:
                     continue
-                state = normalized(pick(item,"state","status","currentState","statut"))
-                state = {"active":"active","activated":"active","valid":"validee","validated":"validee",
-                         "validee":"validee","draft":"brouillon","brouillon":"brouillon","archived":"archivee",
-                         "archivee":"archivee"}.get(state,"unknown")
-                reg=normalized(pick(item,"registrationState","registrationStatus"))
-                registration={"closed":"closed","opened":"open","open":"open","fermee":"closed","ouverte":"open"}.get(reg,"unknown")
-                for name in ("openToRegistration","openedForRegistration","isOpenForRegistration","registrationOpen"):
-                    if type(item.get(name)) is bool:
-                        registration="open" if item[name] else "closed"
-                yield dict(offer=offer_id,action=action_id,ref=ref,course=course,city=place,start=start,end=end,
-                           state=state,registration=registration)
+                yield dict(offer=offer_id,action=action_id,ref=ref,course=course,city=place,start=start,end=end,**flags(item))
 
 
 def catalogue_target(page, diag):
@@ -312,7 +354,7 @@ def catalogue_target(page, diag):
 
 
 class Catalogue:
-    def __init__(self, page, spec, vault, prefix, checkpoint):
+    def __init__(self, page, spec, vault, prefix, checkpoint, *, client=None):
         self.page, self.spec, self.vault, self.prefix = page, spec, vault, prefix
         self.checkpoint = checkpoint
         self.intent = spec["intent"]
@@ -329,6 +371,12 @@ class Catalogue:
         self.observed_rows = {}
         self.diag = dict(stage="menu", reads=0, pages=0, sessions=0, offers=0, actions=0)
         self.deadline = time.monotonic() + 275
+        self.pages = Pages(ORIGIN+prefix,client,self.guard,self.diag)
+        self.action_ids = {}
+        self.parent_lines = {}
+        self.offer_counts = {}
+        self.action_counts = {}
+        self.conflicts = set()
 
     def metrics(self):
         return {**self.diag, "reads":self.reads, "private_reads":self.diag_reads, "sent":self.sent, "status":self.status}
@@ -356,7 +404,7 @@ class Catalogue:
             if reading_total and isinstance(body, dict) and isinstance(body.get("items"), list) and type(body.get("numberOfItems")) is int:
                 self.total = body["numberOfItems"]
                 self.diag["total"] = self.total
-            self.capture_descriptions(body)
+            self.capture_descriptions(body, response.request)
             if self.operation != "check":
                 self.witness(body)
             elif stage in ("offers","pagination","actions","sessions"):
@@ -366,64 +414,111 @@ class Catalogue:
         except Exception:
             pass
 
-    def capture_descriptions(self, body):
-        """Use only the list and the action or session requested by this tab."""
-        stage = self.diag["stage"]
-        data = body
-        for nested in ("content","data","result"):
-            if isinstance(data,dict) and isinstance(data.get(nested),dict):
-                data = data[nested]
-        if stage in ("offers","pagination"):
-            candidates = data if isinstance(data,list) else children_of(data,"trainings","items","content","results")
+    def capture_descriptions(self, body, request=None, *, stage=None, source=None, item=None):
+        """Read a successful list and validate every parent link before use."""
+        stage = stage or self.diag["stage"]
+        if stage == "pagination":
+            stage = "offers"
+        if stage not in ("offers","actions","sessions"):
+            return
+        candidates = collection(body,stage)
+        if not candidates or not all(isinstance(obj,dict) for obj in candidates):
+            return
+        if stage=="offers":
             total = offer_total(body,len(candidates))
             if total is not None and candidates:
                 if self.total is not None and total != self.total:
                     self.diag["total_changed"] = True
                 self.total = self.diag["total"] = total
             self.diag["list_size"] = len(candidates)
+            known = 0
             for obj in candidates:
-                if isinstance(obj,dict):
-                    ref=object_reference(obj,"trainingId")
-                    title=pick(obj,"title","trainingTitle","label","name")
-                    if ref and title:
-                        self.descriptions[ref]=title
+                ref = object_reference(obj,"trainingId")
+                title = pick(obj,"title","trainingTitle","label","name")
+                if ref and title:
+                    self.descriptions[ref] = title
+                    known += 1
+            if known and request and self.operation=="check":
+                self.pages.remember("offers",request,(),len(candidates))
             return
-        if not self.current_offer or stage not in ("actions","sessions"):
+        source = source or self.current_offer
+        if not source or source["course"] not in COURSES:
             return
-        source = self.current_offer
-        candidates = data if isinstance(data,list) else children_of(data,"items","content","results","actions","trainingActions","trainingSessions","sessions")
-        if not candidates:
-            return
+        offer = source["ref"]
         self.diag[stage+"_size"] = len(candidates)
         if stage=="actions":
             for obj in candidates:
-                if not isinstance(obj,dict):
-                    continue
                 ref = object_reference(obj,"trainingActionId")
-                if ref and location_of(obj):
-                    self.places[(source["ref"],ref)] = location_of(obj)
+                parent = pick(obj,"trainingId").removeprefix(SIRET+"_")
+                if not ref or parent!=offer:
+                    continue
+                self.action_ids.setdefault(offer,set()).add(ref)
+                location = location_of(obj)
+                if location:
+                    self.places[(offer,ref)] = location
+                if request and self.operation=="check":
+                    self.pages.remember("actions",request,(offer,),len(candidates))
             return
-        if not self.current_action:
+        item = item or self.current_action
+        if not item:
             return
-        item = self.current_action
-        place = self.places.get((source["ref"],item["ref"])) or city(item["line"]) or city(source["line"])
+        action = item["ref"]
+        place = self.places.get((offer,action)) or city(item["line"]) or city(source["line"])
+        if not place:
+            place = city(re.sub(r"(paris|puget|arpajon)",r" \1 ",action,flags=re.I))
         for raw in candidates:
-            if not isinstance(raw,dict):
-                continue
             parent_id = pick(raw,"trainingActionId","actionId").removeprefix(SIRET+"_")
             offer_id = pick(raw,"trainingId").removeprefix(SIRET+"_")
-            if ((parent_id and parent_id not in (item["ref"],source["ref"]+"_"+item["ref"])) or
-                    (offer_id and offer_id != source["ref"])):
+            if ((parent_id and parent_id not in (action,offer+"_"+action)) or (offer_id and offer_id!=offer)
+                    or (not request and (not parent_id or not offer_id))):
                 continue
             ref = object_reference(raw,"sessionId")
             start = session_date(pick(raw,"startDate","beginDate","sessionStartDate","dateDebut","dateDebutSession"))
             end = session_date(pick(raw,"endDate","sessionEndDate","dateFin","dateFinSession"))
             if ref and start and end and end >= start:
-                entry=dict(offer=source["ref"],action=item["ref"],ref=ref,start=start,end=end,
-                           course=source["course"],city=place,state="unknown",registration="unknown")
-                self.by_action.setdefault((source["ref"],item["ref"]),{})[ref] = entry
+                entry = dict(offer=offer,action=action,ref=ref,start=start,end=end,
+                             course=source["course"],city=place,**flags(raw))
+                self.by_action.setdefault((offer,action),{})[ref] = entry
                 if self.operation=="check":
                     self.captured[key(entry)] = entry
+                    if request and parent_id and offer_id:
+                        self.pages.remember("sessions",request,(offer,action),len(candidates))
+
+    def additional_lists(self):
+        """Recover collapsed or off-screen rows for a presence check only."""
+        if self.operation!="check" or not self.pages.examples:
+            return
+        known = len(self.descriptions)
+        if known and (known < self.total if self.total is not None else known>=10):
+            for index in range(1,12):
+                extra = self.pages.more("offers",index=index)
+                if not extra:
+                    break
+                self.capture_descriptions(extra,stage="offers")
+                if len(self.descriptions)==known or (self.total is not None and len(self.descriptions)>=self.total):
+                    break
+                known = len(self.descriptions)
+                if len(collection(extra,"offers")) < self.pages.examples["offers"][2]:
+                    break
+        self.diag["listed"] = len(self.descriptions)
+        for ref,title in self.descriptions.copy().items():
+            course = course_of(title,ref)
+            if course not in COURSES:
+                continue
+            source = dict(ref=ref,course=course,line=title)
+            if ref not in self.action_ids and self.offer_counts.get(ref)!=0:
+                actions = self.pages.more("actions",(ref,))
+                if actions:
+                    self.capture_descriptions(actions,stage="actions",source=source)
+            for action in sorted(self.action_ids.get(ref,())):
+                pair = ref,action
+                if pair in self.by_action or self.action_counts.get(pair)==0:
+                    continue
+                sessions = self.pages.more("sessions",pair)
+                if sessions:
+                    item = dict(ref=action,line=self.parent_lines.get(pair,""))
+                    self.capture_descriptions(sessions,stage="sessions",source=source,item=item)
+        self.diag["nested"] = len(self.captured)
 
     def witness(self, data, depth=0):
         # EDOF can expose an establishment-scoped session ID without the
@@ -440,8 +535,11 @@ class Catalogue:
         session_id = data.get("sessionId") or data.get("id")
         if (session_id in (row["ref"], SIRET+"_"+row["ref"])
                 and data.get("trainingId") in (row["offer"], SIRET+"_"+row["offer"])
-                and data.get("trainingActionId") in (row["action"], SIRET+"_"+row["action"])
-                and session_date(data.get("sessionStartDate") or data.get("startDate")) == row["start"]
+                and (data.get("trainingActionId") or data.get("actionId")) in (row["action"], SIRET+"_"+row["action"])
+                and all(data[f] in (row["action"], SIRET+"_"+row["action"])
+                        for f in ("actionId","trainingActionId") if f in data)
+                and pick(data,"siret") in ("", SIRET)
+                and session_date(data.get("sessionStartDate") or data.get("startDate") or data.get("beginDate")) == row["start"]
                 and session_date(data.get("sessionEndDate") or data.get("endDate")) == row["end"]):
             self.witnessed.add(session_id)
         for value in data.values():
@@ -515,6 +613,12 @@ class Catalogue:
         self.guard()
         self.headers.clear()
         self.page_number = 1
+        self.by_action.clear()
+        self.descriptions.clear()
+        self.places.clear()
+        self.action_ids.clear()
+        self.observed_rows.clear()
+        self.conflicts.clear()
         self.current_offer = self.current_action = None
         self.diag["stage"] = "menu"
         self.total = None
@@ -552,7 +656,30 @@ class Catalogue:
             existing = self.scan()
             if existing["records"] or existing["empty"]:
                 self.page.reload(wait_until="domcontentloaded", timeout=25000)
-        return self.wait(lambda view: self.reads > before and (any(r["kind"]=="offer" for r in view["records"]) or view["empty"]), 22)
+        view = self.wait(lambda view: self.reads > before and (any(r["kind"]=="offer" for r in view["records"]) or view["empty"]), 22)
+        self.diag["first_page"] = [view["pager"],view["next"],bool(view.get("size")),view["total"]]
+        self.total = self.total if self.total is not None else view["total"]
+        # Prefer the portal's own rows-per-page setting, including for a
+        # subsequent change. A larger page keeps the same controls reachable.
+        size = view.get("size")
+        if size and (self.total is None or self.total>view["ids"]) and view["ids"]:
+            first = view["ids"]
+            before = self.reads
+            sel = one(self.page.locator('[data-ia-edof="size"]'))
+            if size["native"]:
+                sel.select_option(value=size["value"],timeout=4000)
+            else:
+                sel.click(timeout=4000)
+                options = self.page.locator('mat-option:visible,[role="option"]:visible')
+                options.first.wait_for(state="visible",timeout=3500)
+                sizes = [v.strip() for v in options.all_inner_texts()]
+                choices = [int(v) for v in sizes if v.isdigit() and first<int(v)<=100]
+                if not choices or not all(v.isdigit() for v in sizes):
+                    self.page.keyboard.press("Escape")
+                    return self.scan()
+                one(options.filter(has_text=label(str(max(choices))))).click(timeout=4000)
+            view = self.wait(lambda v: v["ids"]>first or (self.reads>before and v["ids"]>=first))
+        return view
 
     @staticmethod
     def children(view, kind, ref):
@@ -624,7 +751,7 @@ class Catalogue:
         total = self.total if self.total is not None else view["total"]
         # A long catalogue can lazy-load its next batch at the last card.
         # Stay inside this tab and keep the original controls and traffic limits.
-        if self.operation=="check" and not view["next"] and view["ids"] and (
+        if not view["next"] and view["ids"] and (
                 total is not None and total>view["ids"] or total is None and view["ids"]>=10):
             self.diag["stage"] = "pagination"
             for _ in range(10):
@@ -667,12 +794,13 @@ class Catalogue:
                     complete = False
                     continue
                 seen.add(offer["ref"])
+                self.offer_counts[offer["ref"]] = offer["count"]
                 self.diag["offers"] += 1
                 offer["course"] = course_key(re.split(r"\bID\s*:", offer["line"], flags=re.I)[0] or offer["title"])
                 if self.descriptions.get(offer["ref"]):
-                    offer["course"] = course_key(self.descriptions[offer["ref"]]) or offer["course"]
+                    offer["course"] = course_of(self.descriptions[offer["ref"]],offer["ref"]) or offer["course"]
                 if not offer["course"]:
-                    offer["course"] = course_key(offer["title"] or offer["line"])
+                    offer["course"] = course_of(offer["title"] or offer["line"],offer["ref"])
                 if offer["course"] not in COURSES:
                     if not offer["course"] and re.search(r"ssiap|desp|\baps\b|a3p|protection rapproch", offer["line"], re.I):
                         complete = False
@@ -699,6 +827,8 @@ class Catalogue:
                         continue
                     if target and target["action"] != action["ref"]:
                         continue
+                    self.parent_lines[offer["ref"],action["ref"]] = action["line"]
+                    self.action_counts[offer["ref"],action["ref"]] = action["count"]
                     self.diag["actions"] += 1
                     self.diag["stage"] = "sessions"
                     self.current_action = action
@@ -713,14 +843,16 @@ class Catalogue:
                     place = self.places.get((offer["ref"],action["ref"]))
                     if place and not city(action["line"]):
                         action["line"] += " " + place
+                    details = self.by_action.get((offer["ref"], action["ref"]), {})
                     if len(items) != action["count"]:
                         self.diag["session_mismatch"] = self.diag.get("session_mismatch",0)+1
+                    if len(items)!=action["count"] and (not target or len(details)!=action["count"]):
                         complete = False
                     for item in items:
                         if not IDENTIFIER.fullmatch(item["ref"]):
                             complete = False
                             continue
-                        row = session_row(offer, action, item)
+                        row = self.combine(session_row(offer, action, item), details.get(item["ref"]))
                         fingerprint = key(row)
                         if fingerprint in valid:
                             if target:
@@ -732,11 +864,15 @@ class Catalogue:
                             complete = False
                         if not target and row["start"]:
                             self.observed_rows[fingerprint] = row
+                            if item.get("menu"):
+                                self.diag["session_menus"] = self.diag.get("session_menus",0)+1
                         rows.append(row)
                         self.diag["sessions"] = len(rows)
                     if target:
-                        matches = [(r, item) for item in items if (r := session_row(offer, action, item))["ref"] == target["ref"]]
-                        if (not complete or len(matches) != 1 or matches[0][0] != target or not matches[0][1]["menu"]):
+                        matches = [(self.combine(session_row(offer, action, item),details.get(item["ref"])),item)
+                                   for item in items if item["ref"]==target["ref"]]
+                        if (not complete or key(target) in self.conflicts or len(matches) != 1
+                                or matches[0][0] != target or not matches[0][1]["menu"]):
                             raise Incomplete
                         return matches[0][1], True
             if total is not None and len(seen)==total and not view["next"]:
@@ -760,19 +896,56 @@ class Catalogue:
             return list(self.captured.values()),False
         if not rows and not complete:
             raise Incomplete
-        return rows, complete and not self.diag.get("total_changed") and total == len(seen)
+        return rows, complete and not self.diag.get("total_changed") and total == len(seen) and not (set(self.descriptions) - seen)
+
+    def combine(self, row, detail):
+        if not detail:
+            return row
+        result = dict(row)
+        for field in ("city","course","start","end","state","registration"):
+            if not row[field] or row[field]=="unknown":
+                result[field] = detail[field]
+            elif detail[field] and detail[field]!="unknown" and detail[field]!=row[field]:
+                self.conflicts.add(key(row))
+        return result
 
     def partial_rows(self, rows):
-        # Prefer the visible controls over a second representation of the
-        # same session. Only use the private response for additional dates.
-        merged = [self.captured.get(key(r), r) if not r["start"] else r for r in rows]
-        present = {key(r) for r in merged}
-        return merged + [entry for k,entry in self.captured.items() if k not in present]
+        # Distinct centres, variants and duplicated listings can share dates.
+        # Only the three catalogue references establish identity.
+        merged = {}
+        for row in rows:
+            fingerprint = key(row)
+            merged[fingerprint] = self.combine(row,self.captured.get(fingerprint))
+        for fingerprint,row in self.captured.items():
+            merged.setdefault(fingerprint,row)
+        return [r for k,r in merged.items() if k not in self.conflicts]
+
+    def read_catalogue(self):
+        try:
+            rows, complete = self.traversal()
+        except Incomplete:
+            if not self.reads or not scope(self.page.url):
+                raise
+            rows,complete = list(self.observed_rows.values()),False
+        if not complete and time.monotonic() < self.deadline-15:
+            try:
+                self.additional_lists()
+            except Incomplete:
+                pass
+        result = self.partial_rows(rows)
+        if not complete and not result:
+            raise Incomplete
+        if self.conflicts or len(result)!=len(rows) or any(not row["start"] for row in result):
+            complete = False
+        return result, complete
 
     def save(self, rows, complete):
         self.diag["saved"] = len(rows)
         self.diag["dated"] = sum(bool(r["start"]) for r in rows)
         self.diag["located"] = sum(bool(r["city"]) for r in rows)
+        self.diag["states"] = sum(r["state"]!="unknown" for r in rows)
+        self.diag["conflicts"] = len(self.conflicts)
+        self.diag["courses"] = {name:sum(r["course"]==name for r in rows) for name in sorted(COURSES)}
         self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),
                                      version=secrets.token_hex(16)), ttl=7*86400)
 
@@ -832,9 +1005,7 @@ class Catalogue:
     def run(self):
         try:
             if self.operation == "check":
-                rows, complete = self.traversal()
-                if not complete and self.captured:
-                    rows = self.partial_rows(rows)
+                rows, complete = self.read_catalogue()
                 self.save(rows, complete)
                 return "catalogue_ready" if complete else "catalogue_partial"
             snap = self.vault.get(SNAPSHOT)

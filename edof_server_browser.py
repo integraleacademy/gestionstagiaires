@@ -1715,7 +1715,7 @@ def _run_browser(spec, *, live=None, traffic=None):
                     return {"code": "catalogue_offline"}
                 from edof_catalogue_portal import Catalogue
                 stage = "catalogue"
-                gate = Catalogue(page, spec, vault, WORKSPACE_API_PREFIX, checkpoint)
+                gate = Catalogue(page, spec, vault, WORKSPACE_API_PREFIX, checkpoint, client=context.request)
                 page.on("response", gate.capture)
                 try:
                     result = gate.run()
