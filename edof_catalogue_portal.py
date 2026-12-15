@@ -745,8 +745,48 @@ class Catalogue:
                 return recovered
         return result
 
+    def load_more_offers(self, view):
+        """Collect the full append-only list before opening any cards.
+
+        EDOF hides counters on expanded cards. Loading the next batch after
+        that would mix old children with the new top-level offers. Require
+        the previous list in exactly the same order on every append.
+        """
+        def ids(state):
+            return [r["ref"] for r in state["records"] if r["kind"]=="offer"]
+        refs = ids(view)
+        if (self.operation!="check" or not refs or not self.total or len(refs)>=self.total
+                or self.diag.get("cursor") is not False or view["navigationCounts"][:3]!=[0,0,1]):
+            return view
+        self.diag["batches"] = [len(refs)]
+        for _ in range(12):
+            if len(refs)>=self.total or view["navigationCounts"][:3]!=[0,0,1]:
+                break
+            self.guard()
+            self.diag["stage"]="pagination"
+            before=self.reads
+            one(self.page.locator('[data-ia-edof="next"]')).click(timeout=5000)
+            try:
+                updated=self.wait(lambda v: self.reads>before and bool(set(ids(v))-set(refs)),18)
+            except Incomplete:
+                self.guard()
+                self.diag["batch_timeout"]=True
+                return self.scan()
+            current=ids(updated)
+            self.diag["batches"].append(len(current))
+            if (current[:len(refs)]!=refs or len(set(current))!=len(current)
+                    or len(current)>self.total):
+                # This control replaces the page, or the catalogue changed.
+                # Start the ordinary per-page traversal on the first list.
+                self.diag["batch_changed"]=True
+                return self.catalogue()
+            view,refs=updated,current
+        return view
+
     def traversal(self, target=None):
         view = self.catalogue()
+        if not target:
+            view = self.load_more_offers(view)
         self.diag["stage"] = "tree"
         total = self.total if self.total is not None else view["total"]
         # A long catalogue can lazy-load its next batch at the last card.
@@ -820,6 +860,7 @@ class Catalogue:
                     continue
                 if len(actions) != offer["count"] or len(set(r["ref"] for r in actions)) != len(actions):
                     self.diag["action_mismatch"] = self.diag.get("action_mismatch",0)+1
+                    self.diag.setdefault("action_sizes",[]).append([offer["count"],len(actions),len(self.action_ids.get(offer["ref"],()))])
                     complete = False
                 for action in actions:
                     if not IDENTIFIER.fullmatch(action["ref"]):
@@ -846,6 +887,7 @@ class Catalogue:
                     details = self.by_action.get((offer["ref"], action["ref"]), {})
                     if len(items) != action["count"]:
                         self.diag["session_mismatch"] = self.diag.get("session_mismatch",0)+1
+                        self.diag.setdefault("session_sizes",[]).append([action["count"],len(items),len(details)])
                     if len(items)!=action["count"] and (not target or len(details)!=action["count"]):
                         complete = False
                     for item in items:

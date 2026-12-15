@@ -564,3 +564,68 @@ def test_tab_finds_ssiap_after_first_page(tmp_path,pagination):
         assert vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
         assert not writes
         browser.close()
+
+
+def test_edof_loads_10_10_8_before_opening_offers(tmp_path):
+    """The append button goes away when a previously folded offer is opened."""
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        history = []
+        doc = """<!doctype html><meta charset="utf-8">
+        <button onclick="catalog()">Voir le catalogue</button><main></main>
+        <script>
+        const list = 'BASEURL', root = document.querySelector("main")
+        let n=0
+        async function catalog(){
+          if(!n) root.innerHTML='<div>28 formations</div>'
+          const batch=await (await fetch(list+'trainings?batch='+n++)).json()
+          document.querySelector('#more')?.remove()
+          for (const offer of batch.trainings.content) {
+            root.insertAdjacentHTML('beforeend','<article><header>'+offer.title+'<span> ID : '+offer.id+
+              '</span></header><button onclick="openOffer(this)">1 action</button><section></section></article>')
+          }
+          if(n<3)root.insertAdjacentHTML('beforeend','<button id="more" onclick="catalog()">Afficher plus</button>')
+        }
+        function openOffer(btn) {
+          document.querySelector('#more')?.remove()
+          const k=btn.parentNode.querySelector('span').innerText.split(': ').pop()
+          btn.nextElementSibling.innerHTML='<article><header>Puget-sur-Argens <span>ID : P'+k+'</span></header>' +
+            '<button onclick="openAction(this)">1 session</button><section></section></article>'
+          btn.remove()
+        }
+        function openAction(btn) {
+          const k=btn.parentNode.querySelector('span').innerText.split(': ').pop()
+          btn.nextElementSibling.innerHTML='<article>Du 03/01/2099 au 15/01/2099 <span>ID : S'+k+'</span> Active Ouverte</article>'
+          btn.remove()
+        }
+        </script>""".replace("BASEURL", BASE)
+        def fake(route):
+            history.append(route.request.method)
+            url = route.request.url
+            if url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+            if url.startswith(BASE+"trainings?batch="):
+                offset = 10*int(url[-1])
+                titles = {1:"TFP APS",15:"SSIAP 1 + SST",27:"SSIAP 3"}
+                return route.fulfill(json={"trainings":{"content":[dict(id="F"+str(i),title=titles.get(i,"VTC"))
+                    for i in range(offset,min(offset+10,28))]}})
+            return route.abort()
+        page.route("**/*",fake)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        check = portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,
+                                 PREFIX,lambda _:None,client=page.context.request)
+        page.on("response",check.capture)
+        result = check.run()
+        assert result=="catalogue_ready", check.metrics()
+        assert check.diag["batches"]==[10,20,28]
+        assert [r["course"] for r in vault.get(jobs.SNAPSHOT)["rows"]]==["APS","SSIAP 1 + SST","SSIAP 3"]
+        assert history==["GET"]*4 and not check.sent
+        browser.close()
