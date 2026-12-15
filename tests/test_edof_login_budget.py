@@ -154,6 +154,8 @@ def test_evening_declaration_keeps_last_login_until_preparation(tmp_path, monkey
     from edof_schedule import evening_priority
 
     now = dt.datetime(2026, 11, 30, 16, 5, tzinfo=PARIS)
+    # Keep the fixture job inside the store's 24-hour retention period.
+    monkeypatch.setattr("time.time", now.timestamp)
     store = ServerTestStore(tmp_path)
     store.connector_key = connector_key("evening-fixture" * 4)
     vault = Vault(tmp_path, store.connector_key)
@@ -179,6 +181,46 @@ def test_evening_declaration_keeps_last_login_until_preparation(tmp_path, monkey
     assert allow_login(Vault(tmp_path, store.connector_key), owner="A", now=window)
     assert login_policy(vault, owner="A", now=window)["used"] == 4
     assert not allow_login(vault, owner="A", now=window + dt.timedelta(minutes=15))
+
+
+@pytest.mark.parametrize("event", ["interrupted", "reauth"])
+def test_watch_recovers_once_without_consuming_evening_login(tmp_path, monkeypatch, event):
+    import edof_session_clock as clock
+
+    now = dt.datetime(2026, 12, 15, 14, tzinfo=PARIS)
+    monkeypatch.setattr("time.time", now.timestamp)
+    store = ServerTestStore(tmp_path)
+    store.connector_key = connector_key("watch-fixture" * 4)
+    store.use_directory("A", enable=True)
+    vault = Vault(tmp_path, store.connector_key)
+    today = now.date().isoformat()
+    vault.put("edof-evening-deadline", today)
+    vault.put("efp-login-day", {"date": today, "count": 3, "at": now.timestamp()-3600})
+    with store.connect() as db:
+        db.execute("INSERT INTO jobs VALUES ('reserved','A',?,?,'directory',?)",
+                   (now.timestamp()-120, now.timestamp()-60, '{"code":"day_login_reserved"}'))
+    watch = dict(owner="A", operation="directory")
+    assert not store.day_owners(now)
+    clock.record(vault, "A", "verified", now=now.timestamp()-3500)
+    clock.record(vault, "A", event, now=now.timestamp()-3300)
+    assert not allow_login(vault, now=now-dt.timedelta(minutes=50), **watch)
+    assert not allow_login(vault, now=now, owner="A")
+    assert not allow_login(vault, now=now, shared_session=False, **watch)
+    assert not allow_login(vault, now=now.replace(hour=17, minute=31), **watch)
+    vault.put("edof-throttled", True)
+    assert not allow_login(vault, now=now, **watch)
+    vault.delete("edof-throttled")
+    assert store.day_owners(now) == ["A"]
+    assert allow_login(vault, now=now, **watch)
+    vault = Vault(tmp_path, store.connector_key)
+    assert vault.get("efp-login-day")["count"] == 3
+    assert vault.get("efp-login-day")["watch_recovery_at"] == now.timestamp()
+    for owner in ("A", "B"):
+        clock.record(vault, owner, "verified", now=now.timestamp()+60)
+        clock.record(vault, owner, "reauth", now=now.timestamp()+120)
+        assert not allow_login(vault, now=now+dt.timedelta(hours=1), owner=owner, operation="directory")
+    assert allow_login(vault, now=now.replace(hour=17, minute=45), **watch)
+    assert vault.get("efp-login-day")["count"] == 4
 
 
 @pytest.mark.parametrize("state,action,start,end", [

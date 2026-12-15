@@ -71,6 +71,7 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
     # The verified session timestamp identifies one interrupted session across
     # retries and repeated restarts. Reservation and credential submission share the browser lock.
     witness = (restart_session.get("current") or {}).get("last")
+    verified = max(witness or 0, (restart_session.get("previous") or {}).get("last", 0))
     restart = bool(witness and restart_session.get("restart_login_day") == today
                    and day_record.get("recovered", {}).get(owner) != witness)
     override = bool(owner) and vault.get("day-login-override:" + owner) == today
@@ -78,6 +79,7 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
     limit = MAX_DAILY_LOGINS if working_hours(now) else 1
     code = retry_at = None
     priority = False
+    watch_recovery = False
     if session_deadline(now, manual_until) <= now.timestamp():
         code = "day_closed"
     elif vault.get("edof-throttled"):
@@ -87,7 +89,6 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
         priority_at = day_record.get("priority_at", 0)
         # A verified private session after the last request may genuinely expire
         # again. Otherwise space requests even across jobs, owners and restarts.
-        verified = max(witness or 0, (restart_session.get("previous") or {}).get("last", 0))
         if (priority_at and now.timestamp() < priority_at + LOGIN_RETRY_SECONDS
                 and not (day_record.get("priority_owner") == owner and verified > priority_at)):
             code, retry_at = "day_login_wait", priority_at + LOGIN_RETRY_SECONDS
@@ -102,10 +103,21 @@ def login_policy(vault, *, owner=None, now=None, manual_until=0, shared_session=
         window = preparation_start(now)
         if now < window and (vault.get("edof-evening-deadline") == today or
                              remember_evening_deadline(vault, operational_snapshot(vault, owner), now)):
-            code, retry_at = "day_login_reserved", window.timestamp()
+            # Only the automatic CPF watch may recover a verified session once
+            # per account/day. Never borrow the evening slot or its cooldown.
+            watch_recovery = (
+                shared_session and operation == "directory" and working_hours(now)
+                and not day_record.get("watch_recovery_at")
+                and last < verified <= now.timestamp()
+                and datetime.fromtimestamp(verified, PARIS).date() == now.date()
+                and now.timestamp() + LOGIN_RETRY_SECONDS <= window.timestamp()
+            )
+            if not watch_recovery:
+                code, retry_at = "day_login_reserved", window.timestamp()
     return {"allowed":code is None, "code":code, "used":count, "limit":MAX_DAILY_LOGINS,
             "remaining":max(0,MAX_DAILY_LOGINS-count), "retry_at":retry_at,
             "priority":priority, "priority_count":day_record.get("priority_count", 0),
+            "watch_recovery":watch_recovery,
             "override":override, "restart_witness":witness if restart else None, "restarts":day_record.get("restarts", 0)}
 
 
@@ -129,6 +141,8 @@ def allow_login(vault, *, owner=None, now=None, manual_until=0, shared_session=T
         record.update(priority_at=now.timestamp(), priority_owner=owner, priority_count=policy["priority_count"] + 1)
     elif policy["restart_witness"] is not None:
         record["restarts"] = policy["restarts"] + 1
+    elif policy["watch_recovery"]:
+        record["watch_recovery_at"] = now.timestamp()
     else:
         record["count"] += 1
     vault.put("efp-login-day", record, ttl=2*86400)

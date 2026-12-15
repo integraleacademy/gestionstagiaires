@@ -106,6 +106,7 @@ def test_working_tab_sees_next_request_without_another_code(monkeypatch, tmp_pat
         reply.body.return_value = json.dumps({"items":items, "numberOfItems":len(items)}).encode()
         return reply
     monkeypatch.setattr(APIRequestContext, "get", private_read)
+    original_pending = runner.read_pending_with_private_session
     monkeypatch.setattr(runner, "read_pending_with_private_session", lambda *_: None)
     monkeypatch.setattr(Route, "continue_", local_reply)
     with sync_playwright() as pw:
@@ -140,6 +141,19 @@ def test_working_tab_sees_next_request_without_another_code(monkeypatch, tmp_pat
         assert vault.get(directory.record_key("fixture")) == full
         with monkeypatch.context() as scoped:
             scoped.setattr(runner, "open_workspace_or_login", lambda *a: pytest.fail("Warm poll reopened the portal"))
+            witness = live["pending_witness"]
+            original_check = runner.session_clock.read_clock(vault, "fixture")
+            with scoped.context() as outage:
+                outage.setattr(runner, "read_pending_with_private_session", original_pending)
+                def unavailable(context, witness, state, checkpoint, report):
+                    report.update(http=503)
+                    raise directory.IncompleteDirectory("http")
+                outage.setattr(runner, "read_recent_directory", unavailable)
+                result = runner.run_browser({"mode":"directory","day_session":True,"owner":"fixture"},live=live)
+                assert result["code"] == "pending_unavailable" and not result.get("session_saved")
+                assert result["diagnostics"]["directory"]["http"] == 503
+                assert live["pending_witness"] is witness
+                assert runner.session_clock.read_clock(vault, "fixture") == original_check
             assert runner.run_browser({"mode":"directory","day_session":True,"owner":"fixture"},live=live)["code"] == "requests_ready"
         with monkeypatch.context() as scoped:
             scoped.setattr(runner, "read_pending_with_private_session", lambda *a: None)

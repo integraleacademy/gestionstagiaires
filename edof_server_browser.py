@@ -604,10 +604,11 @@ def read_full_directory(context, witness, checkpoint, progress, cursor):
         return read_recent_directory(context, witness, "all", checkpoint, progress, size=size, cursor=cursor, overlap_retry=True)
 
 
-def read_pending_with_private_session(context, witness, checkpoint=lambda: None):
+def read_pending_with_private_session(context, witness, checkpoint=lambda: None, report=None):
     from playwright.sync_api import Error as BrowserError
     try:
-        return read_recent_directory(context, witness, "notProcessed", checkpoint, {})
+        return read_recent_directory(context, witness, "notProcessed", checkpoint,
+                                     report if report is not None else {})
     except (ValueError, TypeError, AttributeError, OSError, BrowserError):
         return None
 
@@ -1572,10 +1573,10 @@ def _run_browser(spec, *, live=None, traffic=None):
                         **({"diagnostics":{"crm_details":coverage}} if coverage else {}),
                         "fresh_session":not reused,"session_saved":True,"gmail_code_used":gmail_code_used}
 
-            def poll_pending(witness):
+            def poll_pending(witness, report=None):
                 if vault:
                     vault.put("pending-attempt:"+spec["owner"],time.time(),ttl=900)
-                return read_pending_with_private_session(context,witness,checkpoint)
+                return read_pending_with_private_session(context,witness,checkpoint,report)
 
             def run_status_request(witness):
                 from edof_entry_request import run_entry, run_full_completion
@@ -1755,9 +1756,16 @@ def _run_browser(spec, *, live=None, traffic=None):
                 if witness is not None and private_page(page.url):
                     stage = "directory"
                     progress("reading_pending_tab")
-                    pending = poll_pending(witness)
+                    report = {}
+                    pending = poll_pending(witness, report)
                     if pending is not None:
                         return save_pending(pending, witness, True)
+                    if report.get("http") in {500, 502, 503, 504}:
+                        # A temporary list failure is not an authentication failure.
+                        # Keep the tab for the next poll without certifying a read.
+                        live["pending_witness"] = witness
+                        return {"code":"pending_unavailable", "stage":stage, "fresh_session":False,
+                                "gmail_code_used":False, "diagnostics":{"directory":{**report, "failure":"http"}}}
 
             stage = "login_page"
             progress("opening_workspace")
