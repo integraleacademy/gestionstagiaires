@@ -19,6 +19,8 @@ from werkzeug.utils import secure_filename
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 
 import chorus_pdf
+import chorus_portal
+import chorus_sync as portal_sync
 
 import billing_debit_scheduling
 import billing_invoice_parts
@@ -67,7 +69,7 @@ def database(host):
                 UNIQUE(identity, service_key)
             );
             CREATE TABLE IF NOT EXISTS recipient_imports (digest TEXT PRIMARY KEY);
-        ''')
+        ''' + chorus_portal.SCHEMA)
         with db:
             yield db
 
@@ -1048,8 +1050,57 @@ def register(host):
         rows = listing(host, db)
         if session.get('admin_role') != 'viewer':
             remember_recipients(db, rows)
-        response = jsonify(ok=True, rows=rows, recipients=directory(db), today=today.isoformat(),
+        response = jsonify(ok=True, rows=rows, portal=portal_sync.view(host, db, rows),
+                           recipients=directory(db), today=today.isoformat(),
                            due=(today + timedelta(days=30)).isoformat())
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
+    @app.get(BASE + '/portal/status')
+    @protected
+    def chorus_portal_status(db):
+        state = portal_sync.control(db)
+        response = jsonify(ok=True, busy=bool(state['job'] or state['requested']))
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
+    @app.post(BASE + '/portal/command')
+    @protected
+    def chorus_connection(db):
+        if not portal_sync.can_manage(host):
+            abort(403)
+        if not request.content_length or request.content_length > 8192:
+            abort(400)
+        portal_sync.command(host, db, body())
+        return jsonify(ok=True, portalAction=True)
+
+    @app.post(BASE + '/portal/initial')
+    @protected
+    def chorus_initial(db):
+        if not portal_sync.can_manage(host):
+            abort(403)
+        if not request.content_length or request.content_length > chorus_portal.MAX_BYTES + 16384:
+            abort(413)
+        file = request.files.get('export')
+        if not file:
+            raise Invalid('Sélectionnez le fichier CSV de Chorus Pro.')
+        try:
+            batch = chorus_portal.parse_export(file.read(chorus_portal.MAX_BYTES + 1))
+            db.execute('BEGIN IMMEDIATE')
+            state = portal_sync.control(db)
+            if state['success'] or state['sealed']:
+                raise Invalid('Le suivi du portail a déjà été initialisé.', 409)
+            chorus_portal.publish(db, batch, now(), 'initial')
+        except chorus_portal.Incomplete:
+            raise Invalid('Vérifiez le fichier CSV des factures émises et le fournisseur sélectionné.') from None
+        return jsonify(ok=True, portalAction=True)
+
+    @app.get(BASE + '/portal/history/<key>')
+    @protected
+    def chorus_portal_history(db, key):
+        if not portal_sync.can_manage(host):
+            abort(403)
+        response = jsonify(ok=True, items=chorus_portal.history(db, key))
         response.headers['Cache-Control'] = 'private, no-store'
         return response
 

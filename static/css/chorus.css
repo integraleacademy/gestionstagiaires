@@ -164,3 +164,31 @@
 .ch-directory-use{color:var(--accent);font-weight:700;flex:none;font-size:12px}
 #ch-add-profile{justify-self:start}
 @media(max-width:740px){.ch-actions #ch-directory{flex-basis:100%}#ch-add-profile{grid-column:1/-1}}
+
+/* Chorus Pro and the internal ledger deliberately show two different dates. */
+#ch-portal{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 17px;margin-bottom:14px}
+#ch-portal>div:first-child{flex:1 1 270px}
+#ch-portal strong:before{content:'';display:inline-block;width:8px;height:8px;border-radius:100%;margin-right:8px;background:#8192a9}
+#ch-portal[data-state=active] strong:before{background:#15906c}
+#ch-portal[data-state=error] strong:before{background:#c22c40}
+#ch-portal[data-state=error] p{color:#a82a39}
+#ch-portal p{margin-top:3px;font-size:12px}
+#ch-portal .ch-btn{min-height:36px;font-size:12px;padding:8px 11px}
+.ch-portal-badge{white-space:normal;line-height:1.35;max-width:230px}
+.ch-portal-line{border-bottom:1px solid var(--edge);padding:11px 1px;display:grid;grid-template-columns:1fr auto;gap:3px 14px;align-items:start;overflow-wrap:anywhere}
+.ch-portal-line summary{cursor:pointer;list-style-position:inside}
+.ch-portal-line>div:last-child{text-align:right}
+.ch-portal-line .ch-link{font-size:12px;margin-top:6px}
+#ch-portal-results{max-height:51vh;overflow-y:auto;padding-right:5px}
+.ch-portal-info{border:1px solid var(--edge);background:#f8faff;border-radius:12px;padding:14px;overflow-wrap:anywhere}
+.ch-portal-info p,.ch-portal-line p{margin:5px 0}
+.ch-portal-info details{margin-top:8px}
+.ch-portal-info summary{cursor:pointer;color:var(--accent);font-weight:650}
+#ch-fields label.ch-consent{display:flex;align-items:flex-start;line-height:1.5;gap:10px;font-weight:500}
+.ch-portal-line .ch-tag,.ch-portal-info .ch-tag{white-space:normal}
+.ch-portal-info .ch-link.danger{color:#a82a39;margin-top:10px}
+@media(max-width:620px){
+  .ch-portal-line{grid-template-columns:1fr}
+  .ch-portal-line>div:last-child{text-align:left}
+  #ch-portal .ch-actions{width:100%;flex-wrap:wrap}
+}

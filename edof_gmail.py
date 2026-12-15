@@ -192,7 +192,7 @@ def normal_text(text):
     return " ".join("".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower().split())
 
 
-def sender_authentication(headers):
+def sender_authentication(headers, *, domain="emploi.gouv.fr"):
     """Check only the first Google ingress verdict. Never mix result clauses."""
     for value in headers.get("authentication-results", []):
         authority, separator, results = value.lower().partition(";")
@@ -223,7 +223,7 @@ def sender_authentication(headers):
             clean.append(char)
     if depth or quoted or escaped:
         return "sender_authentication_failed"
-    trusted_domain = r"(?:[a-z0-9-]+\.)*emploi\.gouv\.fr"
+    trusted_domain = r"(?:[a-z0-9-]+\.)*" + re.escape(domain)
     for clause in "".join(clean).split(";"):
         words = clause.split()
         if not words or words[0] not in {"dkim=pass", "dmarc=pass"}:
@@ -249,8 +249,8 @@ def sender_authentication(headers):
     return "sender_authentication_failed"
 
 
-def extract_code(message, recipient, started, *, rejections=None):
-    """Accept one recent authenticated EFP message addressed to this account."""
+def extract_code(message, recipient, started, *, rejections=None, issuer=None):
+    """EFP by default. An independent issuer must supply its own sender, domain and parser."""
     def reject(reason):
         # Only fixed categories and counts leave the mail reader.
         if rejections is not None:
@@ -270,11 +270,12 @@ def extract_code(message, recipient, started, *, rejections=None):
         for header in payload.get("headers", []):
             headers.setdefault(header["name"].lower(), []).append(header["value"])
         senders = getaddresses(headers.get("from", []))
-        if len(senders) != 1 or senders[0][1].lower() not in EFP_SENDERS:
+        allowed = issuer.senders if issuer else EFP_SENDERS
+        if len(senders) != 1 or senders[0][1].lower() not in allowed:
             return reject("sender_mismatch")
         if recipient.lower() not in [address.lower() for _, address in getaddresses(headers.get("to", []) + headers.get("delivered-to", []))]:
             return reject("recipient_mismatch")
-        auth_error = sender_authentication(headers)
+        auth_error = sender_authentication(headers, domain=issuer.domain) if issuer else sender_authentication(headers)
         if auth_error:
             return reject(auth_error)
         texts = []
@@ -293,6 +294,8 @@ def extract_code(message, recipient, started, *, rejections=None):
             for child in part.get("parts", [])[:20]:
                 visit(child, depth + 1)
         visit(payload)
+        if issuer:
+            return issuer.parse(headers.get("subject", []), texts)
         sources = [normal_text(value) for value in headers.get("subject", []) + texts]
         text = " ".join(sources)
         if "efp" not in text and "edof" not in text:
@@ -320,6 +323,8 @@ def extract_code(message, recipient, started, *, rejections=None):
 
 
 class GmailCodes:
+    issuer = None
+
     def __init__(self, vault, recipient):
         self.vault = vault
         self.recipient = recipient.strip().lower()
@@ -344,7 +349,8 @@ class GmailCodes:
 
     def list_ids(self, since):
         # No broad inbox enumeration and no mailbox changes. Maximum 10 hits.
-        sender_filter = "{" + " ".join(f"from:{address}" for address in EFP_SENDERS) + "}"
+        senders = self.issuer.senders if self.issuer else EFP_SENDERS
+        sender_filter = "{" + " ".join(f"from:{address}" for address in senders) + "}"
         result = google_json("GET", GMAIL_URL + "/messages", headers=self.headers,
             params={"q": f"{sender_filter} to:({self.recipient}) after:{int(since)}", "maxResults": 10})
         if result.get("nextPageToken"):
@@ -363,7 +369,7 @@ class GmailCodes:
                 message = google_json("GET", GMAIL_URL + "/messages/" + message_id,
                     headers=self.headers, params={"format": "full"})
                 diagnostics["gmail_messages_checked"] += 1
-                code = extract_code(message, self.recipient, started, rejections=diagnostics["gmail_rejections"])
+                code = extract_code(message, self.recipient, started, rejections=diagnostics["gmail_rejections"], issuer=self.issuer)
                 seen.add(message_id)
                 if code:
                     matches.append(code)
