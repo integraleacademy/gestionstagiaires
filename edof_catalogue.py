@@ -11,6 +11,8 @@ import json
 import os
 import re
 import secrets
+import sqlite3
+import threading
 import time
 
 from flask import abort, jsonify, request
@@ -20,6 +22,7 @@ from cpf_provider import ProviderStore
 from edof_day_session import PARIS, working_hours
 from edof_dispatch import wake
 from edof_gmail import Vault
+from edof_session_clock import read_clock
 
 STATUS_URL = "/api/integrations/edof-sessions"
 CLAIM_URL = "https://plateformegestion.onrender.com/api/integrations/edof-sessions/claim"
@@ -34,6 +37,7 @@ MESSAGES = {
     "catalogue_uncertain": "Résultat non confirmé. Relisez le catalogue avant toute autre action.",
     "catalogue_confirmed": "Opération confirmée par relecture du catalogue EDOF.",
     "catalogue_expired": "Demande expirée avant envoi. Relancez le contrôle.",
+    "catalogue_rejected": "Validation du planning refusée ou expirée. Aucun envoi à EDOF. Actualisez le contrôle.",
     "catalogue_offline": "Connexion Intégrale EDOF inactive. Ouvrez la connexion dans Gestion Stagiaires.",
     "queued": "Demande en attente du navigateur Intégrale EDOF.",
     "running": "Lecture du catalogue EDOF en cours.",
@@ -59,6 +63,8 @@ def install(db):
     db.execute("DELETE FROM catalogue_requests WHERE updated < ?", (time.time() - 90*86400,))
     db.execute("""UPDATE catalogue_requests SET code='catalogue_expired',updated=?
         WHERE code='queued' AND created<?""", (time.time(), time.time()-300))
+    db.execute("""UPDATE catalogue_requests SET code='catalogue_rejected',updated=?
+        WHERE code='queued' AND operation='validate' AND created<?""", (time.time(), time.time()-60))
     db.execute("""UPDATE catalogue_requests SET code=CASE WHEN operation='check'
         THEN 'catalogue_unavailable' ELSE 'catalogue_uncertain' END, updated=?
         WHERE code='running' AND (updated<? OR job_id IN (SELECT id FROM jobs WHERE finished IS NOT NULL))""",
@@ -72,20 +78,37 @@ def latest(db):
 def audit(row):
     intent = json.loads(row["intent"])
     code = row["code"]
+    if row["operation"] == "validate" and code == "queued":
+        return dict(code=code,operation="validate",message="Validation de la demande par Plateforme Gestion…",
+                    at=row["updated"],ref="",sid="",start="",end="")
     return dict(code=code, operation=row["operation"], message=MESSAGES.get(code, MESSAGES["catalogue_unavailable"]),
                 at=row["updated"], ref=intent.get("row", {}).get("ref", ""), sid=intent.get("sid", ""),
                 start=intent.get("start", ""), end=intent.get("end", ""))
 
 
-def available(store, active):
+def available(store, active, *, owner=None):
     if not store.connector_key or active["pending"] or active["provider"] != "integrale":
         return False
+    vault = Vault(store.directory, store.connector_key)
+    if vault.get("edof-throttled"):
+        return False
     with closing(store.connect()) as db:
-        return bool(db.execute("""SELECT 1 FROM jobs j WHERE j.mode='directory' AND j.finished>?
+        # A previous success is no longer evidence once the browser was
+        # stopped, the account changed or EFP requested another login.
+        users = db.execute("""SELECT j.owner FROM jobs j WHERE j.mode='directory' AND j.finished>?
+            AND j.id=(SELECT id FROM jobs newer WHERE newer.mode='directory' AND newer.owner=j.owner
+                       AND newer.finished IS NOT NULL ORDER BY newer.finished DESC, newer.rowid DESC LIMIT 1)
             AND json_extract(j.result,'$.code') IN ('directory_ready','requests_ready','directory_progress')
             AND (EXISTS (SELECT 1 FROM manual_sessions m WHERE m.owner=j.owner AND m.until>?)
-              OR (? AND EXISTS (SELECT 1 FROM directory_activity d WHERE d.owner=j.owner))) LIMIT 1""",
-            (time.time()-900, time.time(), int(working_hours()))).fetchone())
+              OR (? AND EXISTS (SELECT 1 FROM directory_activity d WHERE d.owner=j.owner)))""",
+            (max(time.time()-900, active.get("changed") or 0), time.time(), int(working_hours()))).fetchall()
+    for user in users:
+        if owner is not None and user["owner"] != owner:
+            continue
+        clock = read_clock(vault, user["owner"]).get("current") or {}
+        if not clock.get("interrupted") and clock.get("last", 0) > time.time()-900:
+            return True
+    return False
 
 
 def check_intent(intent, snap):
@@ -115,24 +138,76 @@ def check_intent(intent, snap):
     return clean
 
 
-def enqueue(store, active, intent, daily=None):
+def enqueue(store, active, intent, daily=None, *, validation=None):
     with closing(store.connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         install(db)
+        if validation:
+            if not db.execute("""DELETE FROM catalogue_requests WHERE id=? AND operation='validate'
+                  AND revision=? AND code='queued' AND created>?""",
+                  (validation, active["revision"], time.time()-60)).rowcount:
+                return False
         last = latest(db)
         if last and last["code"] in ("queued", "running"):
             return False
-        if daily and db.execute("SELECT 1 FROM catalogue_requests WHERE daily=?", (daily,)).fetchone():
-            return False
+        if daily:
+            # Only a read that expired *before* dispatch may be scheduled
+            # again. Keep its audit record. Never replay a running job.
+            if intent != {"operation": "check"}:
+                raise ValueError
+            previous = db.execute("SELECT * FROM catalogue_requests WHERE daily=?", (daily,)).fetchone()
+            if previous:
+                if (previous["code"] != "catalogue_expired" or previous["job_id"] is not None
+                        or previous["operation"] != "check" or previous["id"] != last["id"]
+                        or previous["revision"] != active["revision"] or previous["updated"] > time.time()-30):
+                    return False
+                db.execute("UPDATE catalogue_requests SET daily=NULL WHERE id=?", (previous["id"],))
         clean = check_intent(intent, snapshot(store))
         if last and clean["operation"] != "check" and last["code"] not in ("catalogue_ready", "catalogue_partial", "catalogue_confirmed"):
             raise ValueError
-        if last and clean["operation"] == "check" and last["updated"] > time.time()-30:
+        if last and clean["operation"] == "check" and last["code"] not in (
+                "catalogue_expired", "catalogue_rejected") and last["updated"] > time.time()-30:
+            if validation:
+                raise ValueError
             return False
         now = time.time()
         db.execute("INSERT INTO catalogue_requests VALUES(?,?,?,?,?,?,'queued',NULL,?)",
                    (secrets.token_hex(16), now, now, active["revision"], clean["operation"], json.dumps(clean), daily))
     wake(store.directory)
+    return True
+
+
+def validate_ticket(store, active, ticket, token, validation):
+    # Do not keep a planning HTTP worker waiting on its own callback. Only
+    # the fixed-origin, single-use response can turn a placeholder into a job.
+    accepted = False
+    try:
+        reply = requests.post(CLAIM_URL, json={"ticket": ticket}, headers={"Authorization":"Bearer "+token},
+                              timeout=(4, 20), allow_redirects=False)
+        current = ProviderStore(store.directory).state()
+        if reply.status_code == 200 and current["revision"] == active["revision"] and available(store,current):
+            accepted = enqueue(store, current, reply.json(), validation=validation)
+    except (requests.RequestException, TypeError, ValueError, KeyError, sqlite3.Error, OSError):
+        pass
+    finally:
+        if not accepted:
+            with closing(store.connect()) as db, db:
+                db.execute("""UPDATE catalogue_requests SET code='catalogue_rejected', updated=?
+                    WHERE id=? AND operation='validate' AND code='queued'""", (time.time(),validation))
+
+
+def request_validation(store, active, ticket, token):
+    validation = secrets.token_hex(16)
+    now = time.time()
+    with closing(store.connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        install(db)
+        last = latest(db)
+        if last and last["code"] in ("queued","running"):
+            return False
+        db.execute("""INSERT INTO catalogue_requests VALUES(?,?,?,?,'validate','{}','queued',NULL,NULL)""",
+                   (validation,now,now,active["revision"]))
+    threading.Thread(target=validate_ticket,args=(store,active,ticket,token,validation),daemon=True).start()
     return True
 
 
@@ -144,14 +219,19 @@ def next_job(store, worker, active, now):
     with closing(store.connect()) as db, db:
         install(db)
         last = latest(db)
-        if last and last["code"] == "running":
+        if (last and last["code"] == "running") or db.execute("SELECT 1 FROM jobs WHERE finished IS NULL").fetchone():
             return
-        if not (last and last["code"] == "queued"):
-            if not working_hours(now) or (last and datetime.fromtimestamp(last["created"], PARIS).date() == now.date()):
+        queued = last and last["code"] == "queued"
+        if queued and last["operation"] == "validate":
+            return
+        if not queued:
+            if not working_hours(now) or (last and datetime.fromtimestamp(last["created"], PARIS).date() == now.date()
+                                           and not (last["daily"] and last["code"] == "catalogue_expired")):
                 return
-            db.commit()
-            if not available(store, active):
-                return
+        db.commit()
+        if not available(store, active, owner=worker.owner):
+            return
+        if not queued:
             if not enqueue(store, active, {"operation": "check"}, daily=now.date().isoformat()):
                 return
             last = latest(db)
@@ -199,19 +279,9 @@ def register(app, store):
             ticket = data.get("ticket") if isinstance(data, dict) else None
             if not isinstance(ticket, str) or not re.fullmatch("[a-f0-9]{64}", ticket):
                 abort(400)
-            # Fetch the exact, single-use admin intent from the fixed planning origin.
-            try:
-                reply = requests.post(CLAIM_URL, json={"ticket": ticket}, headers={"Authorization": "Bearer " + token},
-                                      timeout=(3, 6), allow_redirects=False)
-                if reply.status_code != 200:
-                    abort(403)
-                if not enqueue(store, active, reply.json()):
-                    return jsonify(message="Un contrôle est en cours ou vient de se terminer. Actualisez dans 30 secondes."), 409
-            except requests.RequestException:
-                return jsonify(message="Validation indisponible. Aucune opération lancée."), 503
-            except (TypeError, ValueError, KeyError):
-                return jsonify(message="La fiche ou le relevé a changé. Relancez la vérification."), 409
-            return jsonify(message=MESSAGES["queued"]), 202
+            if not request_validation(store, active, ticket, token):
+                return jsonify(message="Une demande est en cours. Consultez le suivi."), 409
+            return jsonify(message="Demande en attente de validation."), 202
         snap = snapshot(store)
         with closing(store.connect()) as db, db:
             install(db)

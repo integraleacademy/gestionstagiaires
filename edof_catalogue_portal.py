@@ -25,6 +25,31 @@ DATE = re.compile(r"\b(?:(\d{4})[.-](\d\d)[.-](\d\d)|(\d{1,2})(?:er)?[ ./-]+([a-
 COURSES = {"APS", "A3P", "DIRIGEANT initial", "SSIAP 1", "SSIAP 1 + SST", "SSIAP 2", "SSIAP 3"}
 IDENTIFIER = re.compile(r"[\w.()+@/-]{1,140}")
 MENU = {"delete": "Supprimer", "update": "Modifier", "open": "Ouvrir à l’inscription", "close": "Fermer à l’inscription"}
+# Diagnostics contain only fixed schema names and counts. No catalogue values,
+# response text, query strings, identifiers or authentication information.
+SCHEMA = frozenset(("items content data results numberOfItems totalElements totalCount numberOfPages "
+                    "trainings trainingActions actions sessions trainingSessions offers trainingActionList "
+                    "actionList sessionList trainingSessionList formation listeActions listeSessions "
+                    "id externalId internalId reference code title name intitule label siret "
+                    "trainingId trainingActionId actionId sessionId currentState state status "
+                    "city zipCode address location trainingPlace startDate endDate sessionStartDate "
+                    "sessionEndDate dateDebut dateFin open opened isOpen isOpened numberOfSessions "
+                    "numberOfActions registrationState registrationStatus").split())
+
+
+def shape(obj, depth=0):
+    if depth > 7:
+        return set()
+    if isinstance(obj, list):
+        return shape(obj[0],depth+1) if obj else set()
+    if not isinstance(obj,dict):
+        return set()
+    names = SCHEMA.intersection(obj)
+    result = set(names)
+    for k in names:
+        if isinstance(obj[k],(dict,list)):
+            result.update(shape(obj[k],depth+1))
+    return result
 
 
 class Incomplete(Exception):
@@ -85,8 +110,8 @@ def scope(url):
     return url.startswith(ORIGIN + "/espace-prive/")
 
 
-def match_path(url, prefix, row):
-    """Only session resources, bound to the exact offer/action/session triplet."""
+def match_path(url, prefix, row, *, witnessed=()):
+    """Bind the resource to all three references or a private, verified detail."""
     if not url.startswith(ORIGIN + prefix):
         return None
     target = urlsplit(url)
@@ -102,12 +127,12 @@ def match_path(url, prefix, row):
     session_id = "_".join((SIRET, row["offer"], row["action"], row["ref"]))
     if len(parts) >= 6 and parts[0] in ("trainings", "training-offers", "offers") and parts[2] in ("actions","training-actions"):
         if (parts[1] not in {row["offer"], SIRET+"_"+row["offer"]} or
-                parts[3] not in {row["action"], "_".join((SIRET, row["offer"], row["action"]))}):
+                parts[3] not in {row["action"], SIRET+"_"+row["action"], "_".join((SIRET, row["offer"], row["action"]))}):
             return None
         parts = parts[4:]
-        accepted = {session_id, row["ref"]}
+        accepted = {session_id, row["ref"], SIRET+"_"+row["ref"]}
     else:
-        accepted = {session_id}
+        accepted = {session_id} | set(witnessed)
     if len(parts) not in (2,3) or parts[0] not in ("sessions", "training-sessions") or parts[1] not in accepted:
         return None
     return parts[2] if len(parts) == 3 else ""
@@ -125,8 +150,14 @@ def allows_body(operation, suffix, method, body, intent):
         return False
     row = intent["row"]
     full = "_".join((SIRET, row["offer"], row["action"], row["ref"]))
-    if any(str(data[k]) not in (full, row["ref"]) for k in ("id", "sessionId", "externalId") if k in data):
-        return False
+    for fields, permitted in (
+        (("id","sessionId","externalId"), (full, row["ref"], SIRET+"_"+row["ref"])),
+        (("trainingId","offerId"), (row["offer"], SIRET+"_"+row["offer"])),
+        (("trainingActionId","actionId"), (row["action"], SIRET+"_"+row["action"],
+                                           "_".join((SIRET,row["offer"],row["action"])))),
+    ):
+        if any(str(data[k]) not in permitted for k in fields if k in data):
+            return False
     for keys, expected in ((("sessionStartDate", "startDate", "beginDate", "dateDebut"), "start"),
                            (("sessionEndDate", "endDate", "dateFin"), "end")):
         found = [data[k] for k in keys if k in data]
@@ -146,6 +177,7 @@ class Catalogue:
         self.reads = 0
         self.diag_reads = 0
         self.total = None
+        self.witnessed = set()
         self.diag = dict(stage="menu", reads=0, pages=0, sessions=0, offers=0, actions=0)
         self.deadline = time.monotonic() + 275
 
@@ -162,18 +194,48 @@ class Catalogue:
             return
         self.reads += 1
         # The total of the offer list helps detect collapsed or paginated results.
-        if self.diag["stage"] != "offers" or self.total is not None:
+        reading_total = self.diag["stage"] == "offers" and self.total is None
+        stage = self.diag["stage"]
+        report = self.diag.setdefault("schema", {})
+        if not reading_total and stage in report and self.operation == "check":
             return
         try:
             raw = response.body()
             if len(raw) > 4000000:
                 return
             body = json.loads(raw)
-            if isinstance(body, dict) and isinstance(body.get("items"), list) and type(body.get("numberOfItems")) is int:
+            if stage not in report:
+                report[stage] = sorted(shape(body))
+            if reading_total and isinstance(body, dict) and isinstance(body.get("items"), list) and type(body.get("numberOfItems")) is int:
                 self.total = body["numberOfItems"]
                 self.diag["total"] = self.total
+            if self.operation != "check":
+                self.witness(body)
         except Exception:
             pass
+
+    def witness(self, data, depth=0):
+        # EDOF can expose an establishment-scoped session ID without the
+        # parent IDs in its URL. Only accept it after the portal itself tied
+        # it to the selected offer, action and original dates in this read.
+        if depth > 7:
+            return
+        if isinstance(data, list):
+            for entry in data:
+                self.witness(entry, depth+1)
+        if not isinstance(data, dict):
+            return
+        row = self.intent["row"]
+        session_id = data.get("sessionId") or data.get("id")
+        if (session_id in (row["ref"], SIRET+"_"+row["ref"])
+                and data.get("trainingId") in (row["offer"], SIRET+"_"+row["offer"])
+                and data.get("trainingActionId") in (row["action"], SIRET+"_"+row["action"])
+                and session_date(data.get("sessionStartDate") or data.get("startDate")) == row["start"]
+                and session_date(data.get("sessionEndDate") or data.get("endDate")) == row["end"]):
+            self.witnessed.add(session_id)
+        for value in data.values():
+            if isinstance(value, (dict,list)):
+                self.witness(value, depth+1)
 
     def allows_simulation(self, request):
         return False
@@ -185,7 +247,7 @@ class Catalogue:
         try:
             if request.frame != self.page.main_frame or not scope(request.frame.url):
                 return False
-            suffix = match_path(request.url, self.prefix, self.intent["row"])
+            suffix = match_path(request.url, self.prefix, self.intent["row"], witnessed=self.witnessed)
             if suffix is None or not allows_body(self.operation, suffix, request.method,
                     request.post_data_json if request.post_data else None, self.intent):
                 return False
@@ -212,6 +274,7 @@ class Catalogue:
         self.diag["records"] = len(view["records"])
         self.diag["counts"] = [sum(1 for r in view["records"] if r["kind"] == k) for k in ("offer", "action", "session")]
         self.diag["markers"] = view["markers"]
+        self.diag["controls"] = view["controls"]
         return view
 
     def wait(self, predicate, seconds=12):
@@ -233,6 +296,7 @@ class Catalogue:
         before = self.reads
         link = self.page.get_by_text(re.compile(r"^\s*(?:voir (?:le|mon) |consulter (?:le|mon) )catalogue\s*$", re.I)).filter(visible=True)
         self.diag["catalogue_links"] = self.page.locator('a[href*="catalog" i]').count()
+        self.diag["catalogue_labels"] = self.page.get_by_text(re.compile("catalogue",re.I)).filter(visible=True).count()
         if not link.count():
             menu = self.page.get_by_text(re.compile(r"^\s*(?:mon |le )?catalogue(?: de formations?| d[’']offres?)?\s*$", re.I)).filter(visible=True)
             if menu.count() == 1:
@@ -240,6 +304,7 @@ class Catalogue:
                 menu.click(timeout=5500)
                 self.page.wait_for_timeout(500)
         self.diag["stage"] = "offers"
+        self.diag["links"] = link.count()
         if link.count():
             one(link).click(timeout=6000)
         elif not re.search(r"catalog|formation|training", urlsplit(self.page.url).fragment, re.I):
@@ -367,6 +432,8 @@ class Catalogue:
         return rows, complete and total == len(seen)
 
     def save(self, rows, complete):
+        self.diag["dated"] = sum(bool(r["start"]) for r in rows)
+        self.diag["located"] = sum(bool(r["city"]) for r in rows)
         self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),
                                      version=secrets.token_hex(16)), ttl=7*86400)
 
@@ -399,7 +466,12 @@ class Catalogue:
                 control.press("Tab")
                 if session_date(control.input_value()) != iso:
                     raise Incomplete
-            save = one(self.page.get_by_role("button", name=re.compile(r"enregistrer les modifications", re.I)))
+            save = self.page.get_by_role("button", name=re.compile(r"^\s*enregistrer les modifications\s*$", re.I))
+            validate = self.page.get_by_role("button",name=label("Valider")).filter(visible=True)
+            if self.intent["row"]["state"] in ("validee","active") and validate.count():
+                # When both buttons exist the other button saves a draft.
+                save = validate
+            save = one(save)
             self.armed = True
             save.click(timeout=5000)
         elif self.operation == "delete":
@@ -437,7 +509,8 @@ class Catalogue:
             if self.operation == "delete":
                 confirmed = complete and not matches
             elif len(matches) == 1 and self.operation == "update":
-                confirmed = all(matches[0][k] == self.intent[k] for k in ("start", "end"))
+                confirmed = (all(matches[0][k] == self.intent[k] for k in ("start", "end"))
+                             and all(matches[0][k] == target[k] for k in ("state","registration")))
             else:
                 confirmed = len(matches) == 1 and matches[0]["registration"] == ("open" if self.operation == "open" else "closed")
             return "catalogue_confirmed" if confirmed else "catalogue_uncertain"

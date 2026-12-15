@@ -2,7 +2,7 @@
 
 La page Sessions de Plateforme Gestion interroge le dernier relevé du catalogue. Ce relevé est distinct des demandes d’inscription CPF et des propositions aux stagiaires.
 
-Le planificateur réutilise le navigateur Intégrale EDOF après la première lecture réussie des dossiers. Il lance au plus un contrôle automatique par jour, pendant la veille, en dehors du créneau prioritaire des déclarations. Une demande manuelle ne déclenche aucune authentification. En dehors de la veille, utiliser la connexion manuelle existante de Gestion Stagiaires.
+Le planificateur réutilise le navigateur Intégrale EDOF après la première lecture réussie des dossiers. Il lance au plus un contrôle automatique par jour, pendant la veille, en dehors du créneau prioritaire des déclarations. Si la demande quotidienne expire avant son envoi, elle peut être remise en file au retour de la connexion vérifiée. Après un redémarrage, la dernière lecture de l’ancien navigateur ne suffit plus à indiquer une connexion active. Une demande manuelle ne déclenche aucune authentification. En dehors de la veille, utiliser la connexion manuelle existante de Gestion Stagiaires.
 
 Les deux services échangent via HTTPS avec la clé de leur catalogue de sessions. Pour soumettre une opération, le serveur de planning vérifie le compte administrateur et le jeton CSRF. Gestion Stagiaires reçoit une référence aléatoire et récupère la demande une seule fois auprès du serveur de planning. Aucune clé EFP, aucun cookie, aucun dossier nominatif ni aucune adresse de connexion EDOF ne sont transmis à Plateforme Gestion.
 

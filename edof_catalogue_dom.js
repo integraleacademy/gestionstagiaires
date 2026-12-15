@@ -54,6 +54,9 @@
   const total = norm(pageText).match(/\b(\d+)\s+(?:formations?|offres?)(?:\s+de formation)?\b/);
   const range = norm(pager[0]?.innerText).match(/(\d+)\s*[-–àa]\s*(\d+)\s*(?:sur|of|\/)\s*(\d+)/);
   return {records, total: range ? +range[3] : total ? +total[1] : null, ids:hits.length,
+    controls:[records.filter(r=>r.opener).length, records.filter(r=>r.menu).length,
+      (pageText.match(/\bID\s*:/ig)||[]).length, (pageText.match(/\b\d+\s+actions?\b/ig)||[]).length,
+      (pageText.match(/\b\d+\s+sessions?\b/ig)||[]).length, !!dates.test(pageText)],
     markers:[/catalogue/i.test(pageText), /identifiant/i.test(pageText), /op.rations/i.test(pageText),
       count.test(pageText), /\bID\s*:/i.test(pageText), /(?:aucune formation|aucun r.sultat)/i.test(pageText)],
     pager:pager.length, next:next.length, ops:getControls(document).filter(ops).length,

@@ -335,6 +335,12 @@ class ServerTestStore:
                 db.execute("""UPDATE jobs SET finished=?, result=?
                     WHERE mode='directory' AND finished IS NULL""",
                     (time.time(), json.dumps({"code":"interrupted", "restart":True, "day_session":True})))
+                # The leader has reacquired the browser lock. An interrupted
+                # catalogue write stays uncertain and must not run a second time.
+                db.execute("""UPDATE jobs SET finished=?, result=?
+                    WHERE mode='catalogue' AND finished IS NULL""",
+                    (time.time(), json.dumps({"code":"interrupted", "restart":True})))
+                catalogue.install(db)
             return True
 
     def queue_sync(self, owner, scope, *, catchup_revision=None):
@@ -1068,6 +1074,14 @@ def register_edof_server_test(legacy):
                                 billing_job = invoicing.next_job(store, active, check_only=not working_hours(now))
                                 if billing_job:
                                     try:
+                                        # A long series of automatic preparations must
+                                        # not exhaust a planning request's five minutes.
+                                        # Never delay a send, receipt or resumption.
+                                        if billing_job["mode"] == "invoice_prepare" and not deadline_window and worker.owner:
+                                            task = catalogue.next_job(store, worker, active, now)
+                                            if task:
+                                                start_job(store, task["owner"], task, day_worker=worker)
+                                                continue
                                         start_job(store, billing_job["owner"], billing_job, day_worker=worker)
                                         continue
                                     except JobCooldown:
