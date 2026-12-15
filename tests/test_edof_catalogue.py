@@ -347,7 +347,8 @@ def test_nested_catalogue_response_never_uses_registration_folders():
     assert not list(portal.from_payload({"items":[dict(info,trainingActions=[],trainingActionInfo=info["trainingActions"][0])]}))
 
 
-def test_duplicate_hidden_menu_opens_list_in_verified_tab(tmp_path):
+@pytest.mark.parametrize("collapse",[False,True])
+def test_duplicate_hidden_menu_opens_list_in_verified_tab(tmp_path,collapse):
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
         try:
@@ -365,6 +366,10 @@ def test_duplicate_hidden_menu_opens_list_in_verified_tab(tmp_path):
           <a href="#/catalogue/export">Exporter</a></div>
           <script>window.onhashchange=()=>{if(location.hash==='#/catalogue/consultation')catalog()}</script>"""
         document=HTML.replace('<button onclick="catalog()">Voir le catalogue</button>',menu)
+        if collapse:
+            document = document.replace('<button>Opérations</button>','<div><span>Opérations</span></div>')
+            document = document.replace('function actions() {','function actions() { document.querySelector("header button").remove();')
+            document = document.replace('function sessions() {','function sessions() { document.querySelector("#actions button").remove();')
         def mock(route):
             if route.request.url.startswith(portal.ORIGIN+"/espace-prive/"):
                 return route.fulfill(content_type="text/html; charset=utf-8",body=document)
@@ -377,5 +382,8 @@ def test_duplicate_hidden_menu_opens_list_in_verified_tab(tmp_path):
         page.on("response",check.capture)
         assert check.run()=="catalogue_ready",check.metrics()
         assert check.diag["catalogue_links"]==5
+        if collapse:
+            assert check.diag["restored"] >= 2
+            assert check.diag["controls"][1] >= 1
         assert vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
         browser.close()

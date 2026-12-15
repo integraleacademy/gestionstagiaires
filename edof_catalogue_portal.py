@@ -304,6 +304,8 @@ class Catalogue:
         self.diag_reads = 0
         self.total = None
         self.witnessed = set()
+        self.headers, self.descriptions, self.places, self.by_action = {}, {}, {}, {}
+        self.current_offer = self.current_action = None
         self.captured = {}
         self.observed_rows = {}
         self.diag = dict(stage="menu", reads=0, pages=0, sessions=0, offers=0, actions=0)
@@ -335,6 +337,7 @@ class Catalogue:
             if reading_total and isinstance(body, dict) and isinstance(body.get("items"), list) and type(body.get("numberOfItems")) is int:
                 self.total = body["numberOfItems"]
                 self.diag["total"] = self.total
+            self.capture_descriptions(body)
             if self.operation != "check":
                 self.witness(body)
             elif stage in ("offers","pagination","actions","sessions"):
@@ -343,6 +346,66 @@ class Catalogue:
                 self.diag["nested"] = len(self.captured)
         except Exception:
             pass
+
+    def capture_descriptions(self, body):
+        """Use only the list and the action or session requested by this tab."""
+        stage = self.diag["stage"]
+        data = body
+        for nested in ("content","data","result"):
+            if isinstance(data,dict) and isinstance(data.get(nested),dict):
+                data = data[nested]
+        if stage in ("offers","pagination"):
+            candidates = data if isinstance(data,list) else children_of(data,"trainings","items","content","results")
+            if isinstance(data,dict):
+                for name in ("totalNumberOfTrainings","numberOfTrainings","totalElements","totalCount","numberOfItems","totalItems","total","nbFormations"):
+                    if type(data.get(name)) is int and data[name] >= len(candidates) and candidates:
+                        self.total = data[name]
+                        self.diag["total"] = self.total
+                        break
+            self.diag["list_size"] = len(candidates)
+            for obj in candidates:
+                if isinstance(obj,dict):
+                    ref=object_reference(obj,"trainingId")
+                    title=pick(obj,"title","trainingTitle","label","name")
+                    if ref and title:
+                        self.descriptions[ref]=title
+            return
+        if not self.current_offer or stage not in ("actions","sessions"):
+            return
+        source = self.current_offer
+        candidates = data if isinstance(data,list) else children_of(data,"items","content","results","actions","trainingActions","trainingSessions","sessions")
+        if not candidates:
+            return
+        self.diag[stage+"_size"] = len(candidates)
+        if stage=="actions":
+            for obj in candidates:
+                if not isinstance(obj,dict):
+                    continue
+                ref = object_reference(obj,"trainingActionId")
+                if ref and location_of(obj):
+                    self.places[(source["ref"],ref)] = location_of(obj)
+            return
+        if not self.current_action:
+            return
+        item = self.current_action
+        place = self.places.get((source["ref"],item["ref"])) or city(item["line"]) or city(source["line"])
+        for raw in candidates:
+            if not isinstance(raw,dict):
+                continue
+            parent_id = pick(raw,"trainingActionId","actionId").removeprefix(SIRET+"_")
+            offer_id = pick(raw,"trainingId").removeprefix(SIRET+"_")
+            if ((parent_id and parent_id not in (item["ref"],source["ref"]+"_"+item["ref"])) or
+                    (offer_id and offer_id != source["ref"])):
+                continue
+            ref = object_reference(raw,"sessionId")
+            start = session_date(pick(raw,"startDate","beginDate","sessionStartDate","dateDebut","dateDebutSession"))
+            end = session_date(pick(raw,"endDate","sessionEndDate","dateFin","dateFinSession"))
+            if ref and start and end and end >= start:
+                entry=dict(offer=source["ref"],action=item["ref"],ref=ref,start=start,end=end,
+                           course=source["course"],city=place,state="unknown",registration="unknown")
+                self.by_action.setdefault((source["ref"],item["ref"]),{})[ref] = entry
+                if self.operation=="check":
+                    self.captured[key(entry)] = entry
 
     def witness(self, data, depth=0):
         # EDOF can expose an establishment-scoped session ID without the
@@ -400,6 +463,17 @@ class Catalogue:
     def scan(self):
         self.guard()
         view = self.page.evaluate(DOM)
+        # Expanded EDOF cards no longer display the counter with their ID.
+        # Keep the header only if its ID and position match the control
+        # clicked in this exact page. Never reconstruct a session or its menu.
+        records = view["records"]
+        for pos, entry in enumerate(records):
+            original = self.headers.get((entry["i"],entry["ref"]))
+            if original and original["kind"] in ("offer","action"):
+                if entry["kind"] != original["kind"]:
+                    self.diag["restored"] = self.diag.get("restored",0)+1
+                records[pos] = dict(original,opener=entry["opener"],menu=entry["menu"])
+        self.diag["unclassified"] = sum(r["kind"]=="unclassified" for r in records)
         self.diag.update({k: view[k] for k in ("ops", "ids", "pager", "next")})
         self.diag["records"] = len(view["records"])
         self.diag["counts"] = [sum(1 for r in view["records"] if r["kind"] == k) for k in ("offer", "action", "session")]
@@ -421,6 +495,8 @@ class Catalogue:
 
     def catalogue(self):
         self.guard()
+        self.headers.clear()
+        self.current_offer = self.current_action = None
         self.diag["stage"] = "menu"
         self.total = None
         before = self.reads
@@ -457,7 +533,7 @@ class Catalogue:
             existing = self.scan()
             if existing["records"] or existing["empty"]:
                 self.page.reload(wait_until="domcontentloaded", timeout=25000)
-        return self.wait(lambda view: self.reads > before and (view["records"] or view["empty"]), 22)
+        return self.wait(lambda view: self.reads > before and (any(r["kind"]=="offer" for r in view["records"]) or view["empty"]), 22)
 
     @staticmethod
     def children(view, kind, ref):
@@ -494,9 +570,20 @@ class Catalogue:
             same = [r for r in candidates if r["ref"] == ref]
             if len(same) != 1 or not same[0]["opener"]:
                 raise Incomplete
+            self.headers[(same[0]["i"],ref)] = dict(same[0])
             self.control("expand", same[0]["i"]).click(timeout=4500)
-            view = self.wait(lambda v: len(children(v)) > 0)
-        return children(view)
+            def ready(v):
+                try:
+                    found = children(v)
+                except Incomplete:
+                    return False
+                return bool(found) or (kind=="action" and bool(self.by_action.get((parent,ref))))
+            view = self.wait(ready, 8)
+        result = children(view)
+        if kind=="action" and not result and (parent,ref) in self.by_action:
+            return [dict(ref=r["ref"],line=r["start"]+" au "+r["end"],menu=False)
+                    for r in self.by_action[(parent,ref)].values()]
+        return result
 
     def traversal(self, target=None):
         view = self.catalogue()
@@ -508,16 +595,24 @@ class Catalogue:
         for _ in range(50):
             self.diag["pages"] += 1
             offers = [r for r in view["records"] if r["kind"] == "offer"]
-            if not offers or view["ids"] != len(view["records"]):
+            if not offers or view["ids"] != len(view["records"]) or any(r["kind"]=="unclassified" for r in view["records"]):
                 complete = False
             if not offers:
                 raise Incomplete
             for offer in offers:
                 if offer["ref"] in seen or not IDENTIFIER.fullmatch(offer["ref"]):
-                    raise Incomplete
+                    if target:
+                        raise Incomplete
+                    self.diag["skipped_offers"] = self.diag.get("skipped_offers",0)+1
+                    complete = False
+                    continue
                 seen.add(offer["ref"])
                 self.diag["offers"] += 1
                 offer["course"] = course_key(re.split(r"\bID\s*:", offer["line"], flags=re.I)[0] or offer["title"])
+                if self.descriptions.get(offer["ref"]):
+                    offer["course"] = course_key(self.descriptions[offer["ref"]]) or offer["course"]
+                if not offer["course"]:
+                    offer["course"] = course_key(offer["title"] or offer["line"])
                 if offer["course"] not in COURSES:
                     if not offer["course"] and re.search(r"ssiap|desp|\baps\b|a3p|protection rapproch", offer["line"], re.I):
                         complete = False
@@ -526,7 +621,15 @@ class Catalogue:
                     continue
                 self.diag["eligible"] = self.diag.get("eligible", 0) + 1
                 self.diag["stage"] = "actions"
-                actions = self.expand(offer)
+                self.current_offer, self.current_action = offer, None
+                try:
+                    actions = self.expand(offer)
+                except Incomplete:
+                    if target or time.monotonic() > self.deadline or not scope(self.page.url):
+                        raise
+                    complete = False
+                    self.diag["missing_actions"] = self.diag.get("missing_actions",0)+1
+                    continue
                 if len(actions) != offer["count"] or len(set(r["ref"] for r in actions)) != len(actions):
                     complete = False
                 for action in actions:
@@ -537,7 +640,18 @@ class Catalogue:
                         continue
                     self.diag["actions"] += 1
                     self.diag["stage"] = "sessions"
-                    items = self.expand(action, offer["ref"])
+                    self.current_action = action
+                    try:
+                        items = self.expand(action, offer["ref"])
+                    except Incomplete:
+                        if target or time.monotonic() > self.deadline or not scope(self.page.url):
+                            raise
+                        self.diag["missing_sessions"] = self.diag.get("missing_sessions",0)+1
+                        complete = False
+                        continue
+                    place = self.places.get((offer["ref"],action["ref"]))
+                    if place and not city(action["line"]):
+                        action["line"] += " " + place
                     if len(items) != action["count"]:
                         complete = False
                     for item in items:
@@ -547,7 +661,10 @@ class Catalogue:
                         row = session_row(offer, action, item)
                         fingerprint = key(row)
                         if fingerprint in valid:
-                            raise Incomplete
+                            if target:
+                                raise Incomplete
+                            complete = False
+                            continue
                         valid.add(fingerprint)
                         if not row["start"]:
                             complete = False
@@ -566,6 +683,7 @@ class Catalogue:
             if view["next"] != 1:
                 raise Incomplete
             self.scan()
+            self.headers.clear()
             one(self.page.locator('[data-ia-edof="next"]')).click(timeout=5000)
             view = self.wait(lambda v: any(r["kind"] == "offer" and r["ref"] not in seen for r in v["records"]))
         else:
@@ -573,6 +691,10 @@ class Catalogue:
         if target or (seen and not self.diag["actions"] and not rows):
             raise Incomplete
         self.diag["stage"] = "summary"
+        if not rows and self.captured:
+            return list(self.captured.values()),False
+        if not rows and not complete:
+            raise Incomplete
         return rows, complete and total == len(seen)
 
     def partial_rows(self, rows):
@@ -584,6 +706,7 @@ class Catalogue:
                              if k not in present and (entry["course"],entry["start"],entry["end"]) not in visible]
 
     def save(self, rows, complete):
+        self.diag["saved"] = len(rows)
         self.diag["dated"] = sum(bool(r["start"]) for r in rows)
         self.diag["located"] = sum(bool(r["city"]) for r in rows)
         self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),

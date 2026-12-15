@@ -16,21 +16,28 @@
   const control = 'button,a,mat-expansion-panel-header,.dropdown-toggle,[role=button],[role=combobox],mat-select,select,[aria-haspopup],[aria-expanded]';
   const getControls = e => [...e.querySelectorAll(control)].filter(shown);
   const actionText = e => norm(e.getAttribute('aria-label') || e.innerText || e.title);
-  const ops = e => /^(?:les )?operations?\b/.test(actionText(e)) || e.matches('mat-select,select');
+  const ops = e => /\boperations?\b/.test(actionText(e)) || e.matches('mat-select,select');
+  const opLabels = [...document.querySelectorAll('body *')].filter(e => e.textContent.length<100
+    && /\boperations?\b/.test(norm(e.textContent)) && shown(e)
+    && ![...e.children].some(child=>/\boperations?\b/.test(norm(child.textContent))));
+  const opControl = e => e.closest(control) || e;
   const records = [];
   document.querySelectorAll('[data-ia-edof]').forEach(e => e.removeAttribute('data-ia-edof'));
   for (const [i,hit] of hits.entries()) {
-    let line, opener, menu, title;
+    let line, opener, menu, title, fallback;
+    const ref = id.exec(clean(hit.innerText))[1];
     for (let p = hit; p && p !== document.body; p = p.parentElement) {
       if (hits.some(h => h !== hit && p.contains(h))) break;
       const t = clean([...p.childNodes].map(n => n.nodeType===3 ? n.nodeValue : (n.innerText || '')).join(' '));
       const controls = getControls(p);
       if (t.length > 2000) break;
+      fallback = t;
       const valid = count.test(t) || dates.test(t) || /permanent|sans date|non renseign|garantie|entrées? et sorties?/i.test(t);
       if (!valid) continue;
       line = t;
       title = clean(p.querySelector('h2,h3,h4,h5,strong')?.innerText);
-      menu = controls.find(ops);
+      const menuText = opLabels.find(e=>p.contains(e));
+      menu = menuText ? opControl(menuText) : controls.find(ops);
       if (count.test(t)) {
         const labels = [...p.querySelectorAll('*')].filter(e => shown(e) && count.test(clean(e.innerText)) && clean(e.innerText).length < 70);
         const label = labels.at(-1);
@@ -41,28 +48,34 @@
       }
       if (menu && (!count.test(t) || opener)) break;
     }
-    if (!line) continue;
+    if (!line) {
+      records.push({i,ref,line:fallback||'',title:'',kind:'unclassified',count:0,menu:false,opener:false});
+      continue;
+    }
+    const hints = menu?.parentElement ? [...menu.parentElement.querySelectorAll('[title],[aria-label]')].map(e=>e.title||e.getAttribute('aria-label')).filter(t=>/^(?:ouverte?s?|ferm[ée]es?)\b/i.test(clean(t))) : [];
+    if (hints.length===1 && !dates.test(hints[0])) line += ' '+clean(hints[0]);
     if (opener && !ops(opener)) opener.setAttribute('data-ia-edof','expand-'+i);
     if (menu) menu.setAttribute('data-ia-edof','menu-'+i);
     const counter = count.exec(line);
-    records.push({i, ref:id.exec(clean(hit.innerText))[1], line, title,
+    records.push({i, ref, line, title,
       kind:counter ? (counter[2].toLowerCase()==='action' ? 'offer' : 'action') : 'session',
       count:counter ? Number(counter[1]) : 0, menu:!!menu, opener:!!opener});
   }
   const pager = [...document.querySelectorAll('mat-paginator,.mat-paginator,.mat-mdc-paginator,[aria-label*="pagination" i],.pagination')].filter(shown);
   const next = getControls(document).filter(e =>
-    (/(?:page suivante|next page|^suivant[e]?$)/i.test(actionText(e)) || e.matches('.mat-mdc-paginator-navigation-next,.mat-paginator-navigation-next'))
-    && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+    (/(?:page suivante|next page|^suivant[e]?$)/i.test(actionText(e)) || e.matches('.mat-mdc-paginator-navigation-next,.mat-paginator-navigation-next,[rel="next"],.page-next,.pagination-next,.p-paginator-next'))
+    && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && !e.closest('.disabled,[disabled]'));
   if (next.length===1) next[0].setAttribute('data-ia-edof','next');
   const total = norm(pageText).match(/\b(\d+)\s+(?:formations?|offres?)(?:\s+de formation)?\b/);
   const range = norm(pager[0]?.innerText).match(/(\d+)\s*[-–àa]\s*(\d+)\s*(?:sur|of|\/)\s*(\d+)/);
-  return {records, total: range ? +range[3] : total ? +total[1] : null, ids:hits.length,
+  const alternate = norm(pageText).match(/\b\d+\s*[-–a]\s*\d+\s*(?:sur|of|\/)\s*(\d+)\b/) || norm(pageText).match(/\b(\d+)\s+resultats?\b/);
+  return {records, total: range ? +range[3] : total ? +total[1] : alternate ? +alternate[1] : null, ids:hits.length,
     controls:[records.filter(r=>r.opener).length, records.filter(r=>r.menu).length,
       (pageText.match(/\bID\s*:/ig)||[]).length, (pageText.match(/\b\d+\s+actions?\b/ig)||[]).length,
       (pageText.match(/\b\d+\s+sessions?\b/ig)||[]).length, !!dates.test(pageText)],
     markers:[/catalogue/i.test(pageText), /identifiant/i.test(pageText), /op.rations/i.test(pageText),
       count.test(pageText), /\bID\s*:/i.test(pageText), /(?:aucune formation|aucun r.sultat)/i.test(pageText)],
-    pager:pager.length, next:next.length, ops:getControls(document).filter(ops).length,
+    pager:pager.length, next:next.length, ops:opLabels.length,
     busy:[...document.querySelectorAll('mat-spinner,mat-progress-spinner,[aria-busy=true]')].some(shown),
     empty:/aucune (?:formation|offre)|aucun (?:resultat|element)/.test(norm(pageText))};
 }
