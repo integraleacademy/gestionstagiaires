@@ -1,0 +1,456 @@
+"""Read the EDOF catalogue tree, then interact with one verified session at most.
+
+No API route is invented for an operation. Only the portal's own form may
+issue a single, scoped request, after a fresh match on all three identifiers.
+"""
+from datetime import date
+import json
+from pathlib import Path
+import re
+import secrets
+import time
+import unicodedata
+from urllib.parse import unquote, urlsplit
+
+from edof_academy_catalogue import course_key
+from edof_catalogue import SNAPSHOT, key
+from edof_directory import normalized, session_date
+from edof_readonly_test import SIRET
+from edof_throttle import PortalThrottled
+
+DOM = Path(__file__).with_name("edof_catalogue_dom.js").read_text(encoding="utf-8")
+ORIGIN = "https://of.moncompteformation.gouv.fr"
+MONTHS = "janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre".split()
+DATE = re.compile(r"\b(?:(\d{4})[.-](\d\d)[.-](\d\d)|(\d{1,2})(?:er)?[ ./-]+([a-z]+|\d{1,2})\.?[ ./-]+(\d{4}))\b")
+COURSES = {"APS", "A3P", "DIRIGEANT initial", "SSIAP 1", "SSIAP 1 + SST", "SSIAP 2", "SSIAP 3"}
+IDENTIFIER = re.compile(r"[\w.()+@/-]{1,140}")
+MENU = {"delete": "Supprimer", "update": "Modifier", "open": "Ouvrir à l’inscription", "close": "Fermer à l’inscription"}
+
+
+class Incomplete(Exception):
+    pass
+
+
+def dates(line):
+    text = ''.join(c for c in unicodedata.normalize("NFD", line.lower()) if not unicodedata.combining(c))
+    values = []
+    for year, month, day, d, m, y in DATE.findall(text):
+        try:
+            if not year:
+                year, day = y, d
+                month = m if m.isdigit() else next(i for i, name in enumerate(MONTHS, 1) if len(m) >= 3 and name.startswith(m))
+            values.append(date(int(year), int(month), int(day)).isoformat())
+        except (ValueError, StopIteration):
+            continue
+    return tuple(values) if len(values) == 2 and values[0] <= values[1] else ("", "")
+
+
+def city(line):
+    text = normalized(line)
+    candidates = [site for site, pattern in (("puget", r"\b(?:puget|83480|carreou)\b"),
+                                             ("paris", r"\b(?:paris|75002|poissonniere)\b"),
+                                             ("arpajon", r"\b(?:aurillac|arpajon|15130)\b")) if re.search(pattern, text)]
+    return candidates[0] if len(candidates) == 1 else ""
+
+
+def session_row(offer, action, item):
+    status = normalized(item["line"])
+    state = next((name for name in ("active", "validee", "brouillon", "archivee")
+                  if re.search(r"\b" + name + r"\b", status)), "unknown")
+    registration = "unknown"
+    if re.search(r"\b(?:fermee|fermees|non ouverte)\b", status):
+        registration = "closed"
+    elif re.search(r"\b(?:ouverte|ouvertes)\b", status):
+        registration = "open"
+    line = re.sub(r"\b(?:id|identifiant(?: interne)?)\s*:\s*" + re.escape(item["ref"]), "", item["line"], flags=re.I)
+    start, end = dates(line)
+    return dict(offer=offer["ref"], action=action["ref"], ref=item["ref"], course=offer["course"],
+                city=city(action["line"]) or city(offer["line"]), start=start, end=end,
+                state=state, registration=registration)
+
+
+def one(locator):
+    visible = locator.filter(visible=True)
+    visible.first.wait_for(state="visible", timeout=5000)
+    if visible.count() != 1:
+        raise Incomplete
+    return visible
+
+
+def label(text):
+    return re.compile(r"^\s*" + re.escape(text).replace("’", "['’]") + r"\s*$", re.I)
+
+
+def scope(url):
+    return url.startswith(ORIGIN + "/espace-prive/")
+
+
+def match_path(url, prefix, row):
+    """Only session resources, bound to the exact offer/action/session triplet."""
+    if not url.startswith(ORIGIN + prefix):
+        return None
+    target = urlsplit(url)
+    if target.query or target.fragment or any("/" in row[k] or row[k] in (".", "..") for k in ("ref","offer","action")):
+        return None
+    parts = [unquote(v) for v in target.path[len(prefix):].strip("/").split("/")]
+    if any("/" in part or part in ("", ".", "..") for part in parts):
+        return None
+    if parts[:2] == ["organisms", "current"]:
+        parts = parts[2:]
+    if parts[:1] in (["catalogue"], ["catalog"]):
+        parts = parts[1:]
+    session_id = "_".join((SIRET, row["offer"], row["action"], row["ref"]))
+    if len(parts) >= 6 and parts[0] in ("trainings", "training-offers", "offers") and parts[2] in ("actions","training-actions"):
+        if (parts[1] not in {row["offer"], SIRET+"_"+row["offer"]} or
+                parts[3] not in {row["action"], "_".join((SIRET, row["offer"], row["action"]))}):
+            return None
+        parts = parts[4:]
+        accepted = {session_id, row["ref"]}
+    else:
+        accepted = {session_id}
+    if len(parts) not in (2,3) or parts[0] not in ("sessions", "training-sessions") or parts[1] not in accepted:
+        return None
+    return parts[2] if len(parts) == 3 else ""
+
+
+def allows_body(operation, suffix, method, body, intent):
+    if operation == "delete":
+        return method == "DELETE" and not suffix and body in (None, {})
+    if operation in ("open", "close"):
+        return method in ("POST", "PUT", "PATCH") and suffix in (operation, operation+"-registration", operation+"-registrations") and body in (None, {})
+    if operation != "update" or method not in ("PUT", "PATCH") or suffix or not isinstance(body, dict):
+        return False
+    data = body.get("session", body)
+    if not isinstance(data, dict):
+        return False
+    row = intent["row"]
+    full = "_".join((SIRET, row["offer"], row["action"], row["ref"]))
+    if any(str(data[k]) not in (full, row["ref"]) for k in ("id", "sessionId", "externalId") if k in data):
+        return False
+    for keys, expected in ((("sessionStartDate", "startDate", "beginDate", "dateDebut"), "start"),
+                           (("sessionEndDate", "endDate", "dateFin"), "end")):
+        found = [data[k] for k in keys if k in data]
+        if len(found) != 1 or session_date(found[0]) != intent[expected]:
+            return False
+    return True
+
+
+class Catalogue:
+    def __init__(self, page, spec, vault, prefix, checkpoint):
+        self.page, self.spec, self.vault, self.prefix = page, spec, vault, prefix
+        self.checkpoint = checkpoint
+        self.intent = spec["intent"]
+        self.operation = self.intent["operation"]
+        self.armed = self.sent = False
+        self.request_key = self.status = None
+        self.reads = 0
+        self.diag_reads = 0
+        self.total = None
+        self.diag = dict(stage="menu", reads=0, pages=0, sessions=0, offers=0, actions=0)
+        self.deadline = time.monotonic() + 275
+
+    def metrics(self):
+        return {**self.diag, "reads":self.reads, "private_reads":self.diag_reads, "sent":self.sent, "status":self.status}
+
+    def capture(self, response):
+        if (response.request.method != "GET" or response.status != 200 or
+                not response.url.startswith(ORIGIN + self.prefix)):
+            return
+        self.diag_reads += 1
+        tail = urlsplit(response.url).path[len(self.prefix):].lower()
+        if not re.search(r"trainings?|offres?|catalog|actions?|sessions?|offers?|formations?", tail) or "registration-folders" in tail:
+            return
+        self.reads += 1
+        # The total of the offer list helps detect collapsed or paginated results.
+        if self.diag["stage"] != "offers" or self.total is not None:
+            return
+        try:
+            raw = response.body()
+            if len(raw) > 4000000:
+                return
+            body = json.loads(raw)
+            if isinstance(body, dict) and isinstance(body.get("items"), list) and type(body.get("numberOfItems")) is int:
+                self.total = body["numberOfItems"]
+                self.diag["total"] = self.total
+        except Exception:
+            pass
+
+    def allows_simulation(self, request):
+        return False
+
+    def allows(self, request):
+        if (not self.armed or self.sent or self.operation == "check" or time.time() >= self.spec["expires"]
+                or request.resource_type not in ("xhr", "fetch")):
+            return False
+        try:
+            if request.frame != self.page.main_frame or not scope(request.frame.url):
+                return False
+            suffix = match_path(request.url, self.prefix, self.intent["row"])
+            if suffix is None or not allows_body(self.operation, suffix, request.method,
+                    request.post_data_json if request.post_data else None, self.intent):
+                return False
+        except Exception:
+            return False
+        self.sent = True
+        self.armed = False
+        self.request_key = (request.url, request.method)
+        return True
+
+    def observe(self, response):
+        if self.sent and self.request_key == (response.url, response.request.method):
+            self.status = response.status
+
+    def guard(self):
+        if time.monotonic() > self.deadline or not scope(self.page.url):
+            raise Incomplete
+        self.checkpoint(False)
+
+    def scan(self):
+        self.guard()
+        view = self.page.evaluate(DOM)
+        self.diag.update({k: view[k] for k in ("ops", "ids", "pager", "next")})
+        self.diag["records"] = len(view["records"])
+        self.diag["counts"] = [sum(1 for r in view["records"] if r["kind"] == k) for k in ("offer", "action", "session")]
+        self.diag["markers"] = view["markers"]
+        return view
+
+    def wait(self, predicate, seconds=12):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.page.wait_for_timeout(300)
+            view = self.scan()
+            if not view["busy"] and predicate(view):
+                return view
+        raise Incomplete
+
+    def control(self, kind, number):
+        return one(self.page.locator(f'[data-ia-edof="{kind}-{number}"]'))
+
+    def catalogue(self):
+        self.guard()
+        self.diag["stage"] = "menu"
+        self.total = None
+        before = self.reads
+        link = self.page.get_by_text(re.compile(r"^\s*(?:voir (?:le|mon) |consulter (?:le|mon) )catalogue\s*$", re.I)).filter(visible=True)
+        self.diag["catalogue_links"] = self.page.locator('a[href*="catalog" i]').count()
+        if not link.count():
+            menu = self.page.get_by_text(re.compile(r"^\s*(?:mon |le )?catalogue(?: de formations?| d[’']offres?)?\s*$", re.I)).filter(visible=True)
+            if menu.count() == 1:
+                self.diag["stage"] = "open_menu"
+                menu.click(timeout=5500)
+                self.page.wait_for_timeout(500)
+        self.diag["stage"] = "offers"
+        if link.count():
+            one(link).click(timeout=6000)
+        elif not re.search(r"catalog|formation|training", urlsplit(self.page.url).fragment, re.I):
+            one(self.page.locator('a[href*="catalog" i]').filter(visible=True)).click(timeout=6000)
+        # Re-entering an already selected tab must force an independent server read.
+        self.page.wait_for_timeout(750)
+        if self.reads == before and not self.page.locator('mat-spinner:visible,mat-progress-spinner:visible').count():
+            existing = self.scan()
+            if existing["records"] or existing["empty"]:
+                self.page.reload(wait_until="domcontentloaded", timeout=25000)
+        return self.wait(lambda view: self.reads > before and (view["records"] or view["empty"]), 22)
+
+    @staticmethod
+    def children(view, kind, ref):
+        rows = view["records"]
+        matches = [i for i, r in enumerate(rows) if r["kind"] == kind and r["ref"] == ref]
+        if len(matches) != 1:
+            raise Incomplete
+        i = matches[0]
+        stop = ("offer",) if kind == "offer" else ("offer", "action")
+        result = []
+        for record in rows[i+1:]:
+            if record["kind"] in stop:
+                break
+            if record["kind"] == ("action" if kind == "offer" else "session"):
+                result.append(record)
+        return result
+
+    def expand(self, row, parent=None):
+        kind, ref = row["kind"], row["ref"]
+        def children(v):
+            if parent:
+                # The actual child list needs all sessions, not only action headers.
+                records = v["records"]
+                indices = [i for i, r in enumerate(records) if r["kind"] == "offer" and r["ref"] == parent]
+                if len(indices) != 1:
+                    raise Incomplete
+                index = indices[0]
+                stop = next((i for i in range(index+1,len(records)) if records[i]["kind"] == "offer"), len(records))
+                v = {"records": records[index+1:stop]}
+            return self.children(v, kind, ref)
+        view = self.scan()
+        if row["count"] and not children(view):
+            candidates = ([r for r in view["records"] if r["kind"] == kind] if not parent else self.children(view,"offer",parent))
+            same = [r for r in candidates if r["ref"] == ref]
+            if len(same) != 1 or not same[0]["opener"]:
+                raise Incomplete
+            self.control("expand", same[0]["i"]).click(timeout=4500)
+            view = self.wait(lambda v: len(children(v)) > 0)
+        return children(view)
+
+    def traversal(self, target=None):
+        view = self.catalogue()
+        self.diag["stage"] = "tree"
+        total = self.total if self.total is not None else view["total"]
+        seen, rows, valid, complete = set(), [], set(), True
+        if view["empty"] and not view["ids"] and total == 0:
+            return [], True
+        for _ in range(50):
+            self.diag["pages"] += 1
+            offers = [r for r in view["records"] if r["kind"] == "offer"]
+            if not offers or view["ids"] != len(view["records"]):
+                complete = False
+            if not offers:
+                raise Incomplete
+            for offer in offers:
+                if offer["ref"] in seen or not IDENTIFIER.fullmatch(offer["ref"]):
+                    raise Incomplete
+                seen.add(offer["ref"])
+                self.diag["offers"] += 1
+                offer["course"] = course_key(re.split(r"\bID\s*:", offer["line"], flags=re.I)[0] or offer["title"])
+                if offer["course"] not in COURSES:
+                    if not offer["course"] and re.search(r"ssiap|desp|\baps\b|a3p|protection rapproch", offer["line"], re.I):
+                        complete = False
+                    continue
+                if target and target["offer"] != offer["ref"]:
+                    continue
+                self.diag["eligible"] = self.diag.get("eligible", 0) + 1
+                self.diag["stage"] = "actions"
+                actions = self.expand(offer)
+                if len(actions) != offer["count"] or len(set(r["ref"] for r in actions)) != len(actions):
+                    complete = False
+                for action in actions:
+                    if not IDENTIFIER.fullmatch(action["ref"]):
+                        complete = False
+                        continue
+                    if target and target["action"] != action["ref"]:
+                        continue
+                    self.diag["actions"] += 1
+                    self.diag["stage"] = "sessions"
+                    items = self.expand(action, offer["ref"])
+                    if len(items) != action["count"]:
+                        complete = False
+                    for item in items:
+                        if not IDENTIFIER.fullmatch(item["ref"]):
+                            complete = False
+                            continue
+                        row = session_row(offer, action, item)
+                        fingerprint = key(row)
+                        if fingerprint in valid:
+                            raise Incomplete
+                        valid.add(fingerprint)
+                        if not row["start"]:
+                            complete = False
+                        rows.append(row)
+                        self.diag["sessions"] = len(rows)
+                    if target:
+                        matches = [(r, item) for item in items if (r := session_row(offer, action, item))["ref"] == target["ref"]]
+                        if (not complete or len(matches) != 1 or matches[0][0] != target or not matches[0][1]["menu"]):
+                            raise Incomplete
+                        return matches[0][1], True
+            if view["next"] == 0:
+                break
+            self.diag["stage"] = "pagination"
+            if view["next"] != 1:
+                raise Incomplete
+            self.scan()
+            one(self.page.locator('[data-ia-edof="next"]')).click(timeout=5000)
+            view = self.wait(lambda v: any(r["kind"] == "offer" and r["ref"] not in seen for r in v["records"]))
+        else:
+            raise Incomplete
+        if target or (seen and not self.diag["actions"] and not rows):
+            raise Incomplete
+        self.diag["stage"] = "summary"
+        return rows, complete and total == len(seen)
+
+    def save(self, rows, complete):
+        self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),
+                                     version=secrets.token_hex(16)), ttl=7*86400)
+
+    def change(self, item):
+        self.diag["stage"] = "operation"
+        menu = self.control("menu", item["i"])
+        text = MENU[self.operation]
+        if menu.evaluate("e => e.tagName") == "SELECT":
+            option = menu.locator("option").filter(has_text=label(text))
+            if option.count() != 1:
+                raise Incomplete
+            self.armed = self.operation in ("open", "close")
+            menu.select_option(label=option.inner_text())
+        else:
+            menu.click(timeout=5000)
+            choice = one(self.page.get_by_text(label(text)))
+            self.armed = self.operation in ("open", "close")
+            choice.click(timeout=5000)
+        if self.operation == "update":
+            dates_fields = self.page.locator('input[matdatepicker]:visible, input.mat-datepicker-input:visible, input[placeholder*="JJ/MM/AAAA" i]:visible, input[type=date]:visible')
+            dates_fields.first.wait_for(state="visible", timeout=8000)
+            if dates_fields.count() != 2:
+                raise Incomplete
+            for index, field in enumerate(("start", "end")):
+                control = dates_fields.nth(index)
+                if session_date(control.input_value()) != self.intent["row"][field]:
+                    raise Incomplete
+                iso = self.intent[field]
+                control.fill(iso if control.get_attribute("type") == "date" else date.fromisoformat(iso).strftime("%d/%m/%Y"))
+                control.press("Tab")
+                if session_date(control.input_value()) != iso:
+                    raise Incomplete
+            save = one(self.page.get_by_role("button", name=re.compile(r"enregistrer les modifications", re.I)))
+            self.armed = True
+            save.click(timeout=5000)
+        elif self.operation == "delete":
+            dialog = one(self.page.locator('[role="dialog"],[role="alertdialog"],dialog[open]'))
+            if not re.search(r"\bsession\b", dialog.inner_text(), re.I):
+                raise Incomplete
+            confirm = one(dialog.get_by_role("button", name=re.compile(r"^(?:oui[, ]*|confirmer(?: la suppression)?|supprimer(?: la session)?|oui, supprimer)$", re.I)))
+            self.armed = True
+            confirm.click(timeout=5000)
+        for _ in range(70):
+            self.page.wait_for_timeout(200)
+            self.guard()
+            if self.status is not None:
+                break
+        self.armed = False
+        if self.status is None or not 200 <= self.status < 300:
+            raise Incomplete
+
+    def run(self):
+        try:
+            if self.operation == "check":
+                rows, complete = self.traversal()
+                self.save(rows, complete)
+                return "catalogue_ready" if complete else "catalogue_partial"
+            snap = self.vault.get(SNAPSHOT)
+            if not snap or snap["version"] != self.intent["version"] or self.spec["expires"] <= time.time():
+                return "catalogue_stale"
+            target = self.intent["row"]
+            item, _ = self.traversal(target)
+            self.change(item)
+            self.page.wait_for_timeout(650)
+            rows, complete = self.traversal()
+            self.save(rows, complete)
+            matches = [r for r in rows if key(r) == key(target)]
+            if self.operation == "delete":
+                confirmed = complete and not matches
+            elif len(matches) == 1 and self.operation == "update":
+                confirmed = all(matches[0][k] == self.intent[k] for k in ("start", "end"))
+            else:
+                confirmed = len(matches) == 1 and matches[0]["registration"] == ("open" if self.operation == "open" else "closed")
+            return "catalogue_confirmed" if confirmed else "catalogue_uncertain"
+        except PortalThrottled:
+            raise
+        except Exception as exc:
+            self.diag["failure"] = type(exc).__name__ if type(exc).__name__ in {
+                "Error", "ValueError", "KeyError", "Incomplete", "TimeoutError", "StopRun", "AttributeError", "TypeError"
+            } else "other"
+            if self.sent:
+                return "catalogue_uncertain"
+            if self.operation == "check":
+                return "catalogue_unavailable"
+            return "catalogue_blocked" if self.diag["stage"] == "operation" else "catalogue_stale"
+        finally:
+            self.armed = False

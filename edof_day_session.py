@@ -19,7 +19,7 @@ OPEN_HOUR = 7
 CLOSE_HOUR = 19
 MAX_DAILY_LOGINS = 4
 LOGIN_RETRY_SECONDS = 15 * 60
-SHARED_JOB_MODES = frozenset({"declare","reconcile","proposal_read","proposal_check","proposal_send","invoice_prepare","invoice_send","invoice_check","invoice_resume"})
+SHARED_JOB_MODES = frozenset({"catalogue","declare","reconcile","proposal_read","proposal_check","proposal_send","invoice_prepare","invoice_send","invoice_check","invoice_resume"})
 
 
 def working_hours(now=None, *, daily=True):
@@ -170,6 +170,8 @@ class DayWorker:
                 raise ValueError("Opération hors veille EDOF.")
             if (self.process is None or self.owner != spec["owner"] or self.provider != spec.get("provider")
                     or self.process.poll() is not None):
+                if spec["mode"] == "catalogue":
+                    return {"code": "catalogue_offline"}
                 self.close()
                 from edof_gmail import Vault
                 vault = Vault(env["EDOF_CONNECTOR_DIRECTORY"], env["EDOF_CONNECTOR_KEY"])

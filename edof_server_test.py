@@ -30,6 +30,7 @@ from edof_readonly_test import TEST_SERVICE_ID, ID_RE, STATE_LABELS
 from edof_day_session import DayWorker, OPEN_HOUR, POLL_SECONDS, PARIS, working_hours, awaiting_edof_return, login_policy, priority_operation
 import edof_recovery as recovery
 import edof_dispatch as dispatch
+import edof_catalogue as catalogue
 import edof_directory as directory
 import edof_throttle as throttle
 import edof_session_clock as session_clock
@@ -44,8 +45,9 @@ DIRECTORY_TIMEOUT = 420
 DECLARATION_TIMEOUT = 360
 RETENTION = 86400
 PROPOSAL_MODES = {"proposal_read", "proposal_send", "proposal_check"}
-AUTH_MODES = invoicing.MODES | PROPOSAL_MODES | {"read", "directory", "declare", "reconcile", "inspect_forms"}
+AUTH_MODES = invoicing.MODES | PROPOSAL_MODES | {"catalogue", "read", "directory", "declare", "reconcile", "inspect_forms"}
 MESSAGES = {
+    **catalogue.MESSAGES,
     **declarations.REASONS,
     **invoicing.MESSAGES,
     "day_login_used": "Le quota de connexions EFP ordinaires est atteint. Une déclaration de 18 h peut déclencher une nouvelle demande de code automatiquement.",
@@ -175,7 +177,7 @@ class ServerTestStore:
         automation_audit.install_jobs(db)
         recovery.install(db)
         db.execute("UPDATE jobs SET finished = ?, result = ? WHERE finished IS NULL "
-                   "AND created < ? - CASE WHEN mode = 'directory' THEN ? WHEN mode IN ('declare','reconcile','proposal_read','proposal_send','proposal_check') THEN ? ELSE ? END",
+                   "AND created < ? - CASE WHEN mode = 'directory' THEN ? WHEN mode IN ('catalogue','declare','reconcile','proposal_read','proposal_send','proposal_check') THEN ? ELSE ? END",
                    (time.time(), json.dumps({"code": "interrupted"}), time.time() - 30, DIRECTORY_TIMEOUT, DECLARATION_TIMEOUT, JOB_TIMEOUT))
         db.execute("DELETE FROM jobs WHERE created < ?", (time.time() - RETENTION,))
         db.commit()
@@ -202,7 +204,7 @@ class ServerTestStore:
                        LIMIT 1""", (owner, time.time()-300)).fetchone() and Vault(self.directory,self.connector_key).get("browser")
                 # The same live worker can send the next declaration without a new
                 # login. Its EFP login budget and portal throttling still apply.
-                shared_reuse = shared_session and mode in invoicing.MODES | PROPOSAL_MODES | {"declare", "reconcile"}
+                shared_reuse = shared_session and mode in invoicing.MODES | PROPOSAL_MODES | {"catalogue", "declare", "reconcile"}
                 if remaining > 0 and not (day_session or reuse or shared_reuse):
                     if not (operation and self.connector_key and declarations.evening_connection_needed(
                             Vault(self.directory, self.connector_key), owner, dt.datetime.now(PARIS), operation)):
@@ -814,6 +816,8 @@ def execute_job(store, job_id, spec, lock_fd, provider_fd=None, day_worker=None)
                     # Keep the verified source snapshot. The next full sync
                     # can retry local analysis without replaying external work.
                     result.setdefault("diagnostics", {})["local_analysis_pending"] = True
+            if spec["mode"] == "catalogue":
+                catalogue.complete(store, spec, result)
             if spec["mode"] in invoicing.MODES:
                 invoicing.complete(store, spec, result)
                 if result["code"] == "invoice_confirmed":
@@ -892,6 +896,9 @@ def start_job(store, owner, spec, *, day_worker=None):
                                operation=priority_operation(spec) if day_worker else None,
                                shared_session=bool(day_worker and day_worker.owner == owner and day_worker.provider == spec.get("provider")
                                                    and day_worker.process and day_worker.process.poll() is None))
+        if spec["mode"] == "catalogue" and (day_worker is None or not catalogue.claim(store, spec, job_id)):
+            store.finish(job_id, {"code":"catalogue_expired"})
+            raise ValueError("Demande de contrôle expirée.")
         if spec["mode"] == "proposal_read" and not proposals.reading(store.directory,spec):
             store.finish(job_id,{"code":"interrupted"})
             raise ValueError("Une autre lecture est déjà programmée.")
@@ -914,6 +921,8 @@ def register_edof_server_test(legacy):
     nightly_associations = register_routes(legacy.app, store, legacy=legacy,
         admin_required=legacy.admin_login_required,
         can_access=lambda: legacy._is_super_admin_session() and not session.get("assist_partner_id"))
+
+    catalogue.register(legacy.app, store)
 
     def start_next_proposal(active, worker, now):
         proposal = proposals.next_job(store.directory, active)
@@ -1068,6 +1077,11 @@ def register_edof_server_test(legacy):
                                 start_job(store, user, {"mode":"directory", "owner":user, "provider":active["provider"],
                                           "sync_scope":manual_sync["scope"], "sync_until":manual_sync["requested"] + 3600}, day_worker=worker)
                                 continue
+                            if daily and not deadline_window and worker.owner and store.connector_key:
+                                task = catalogue.next_job(store, worker, active, now)
+                                if task:
+                                    start_job(store, task["owner"], task, day_worker=worker)
+                                    continue
                             start_next_watch(active, worker, now)
                         except (OSError, sqlite3.Error, ValueError):
                             continue

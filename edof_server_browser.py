@@ -1233,7 +1233,8 @@ def _run_browser(spec, *, live=None, traffic=None):
     proposal_mode = spec["mode"] in {"proposal_read","proposal_send","proposal_check"}
     proposal_witness = None
     invoice_mode = spec["mode"] in invoicing.MODES
-    authenticated = invoice_mode or proposal_mode or spec["mode"] in {"read", "directory", "inspect_forms"} | business_modes
+    catalogue_mode = spec["mode"] == "catalogue"
+    authenticated = catalogue_mode or invoice_mode or proposal_mode or spec["mode"] in {"read", "directory", "inspect_forms"} | business_modes
     gate = None
     if authenticated and os.environ.get("EDOF_CONNECTOR_KEY"):
         try:
@@ -1705,6 +1706,24 @@ def _run_browser(spec, *, live=None, traffic=None):
                         if pending is not None:
                             pending_result = save_pending(pending,witness,True)
                     return run_full(witness,True)
+
+            if catalogue_mode:
+                # The catalogue never starts a login, uses a saved account on its
+                # own, or runs in a second browser. Only the verified day worker.
+                if not (warm and live.get("verified") and vault and on_production_service()
+                        and spec.get("provider") == "integrale" and private_page(page.url)):
+                    return {"code": "catalogue_offline"}
+                from edof_catalogue_portal import Catalogue
+                stage = "catalogue"
+                gate = Catalogue(page, spec, vault, WORKSPACE_API_PREFIX, checkpoint)
+                page.on("response", gate.capture)
+                try:
+                    result = gate.run()
+                    return {"code": result, "stage": stage, "blocked_writes": blocked,
+                            "diagnostics": {"catalogue": gate.metrics()}}
+                finally:
+                    page.remove_listener("response", gate.capture)
+                    gate.armed = False
 
             if warm and invoice_mode and vault and private_page(page.url) and live.get("pending_witness"):
                 return run_invoice(live["pending_witness"], True)

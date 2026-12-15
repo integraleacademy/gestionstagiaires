@@ -1,0 +1,62 @@
+/* Executed in the verified EDOF tab. Use the visible hierarchy only. */
+() => {
+  const clean = s => (s || '').replace(/\s+/g,' ').trim();
+  const norm = s => clean(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const shown = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+  const id = /\b(?:id|identifiant(?: interne)?)\s*:\s*([^\s]+)/i;
+  const count = /\b(\d+)\s+(action|session)s?\b/i;
+  const dates = /\d{1,2}(?:er)?(?:[/.-]\d{1,2}[/.-]|\s+[a-zéûô.]+\s+)\d{4}/i;
+  const pageText = clean(document.body.innerText);
+  const hits = [...document.querySelectorAll('body *')].filter(e => {
+    if (!/^(?:ID|Identifiant)/i.test(clean(e.textContent).slice(0,12)) || !shown(e)) return false;
+    return id.test(clean(e.innerText)) && ![...e.children].some(child => id.test(clean(child.innerText)));
+  });
+  const control = 'button,a,[role=button],[role=combobox],mat-select,select,[aria-haspopup],[aria-expanded]';
+  const getControls = e => [...e.querySelectorAll(control)].filter(shown);
+  const actionText = e => norm(e.getAttribute('aria-label') || e.innerText || e.title);
+  const ops = e => /^(?:les )?operations?\b/.test(actionText(e)) || e.matches('mat-select,select');
+  const records = [];
+  document.querySelectorAll('[data-ia-edof]').forEach(e => e.removeAttribute('data-ia-edof'));
+  for (const [i,hit] of hits.entries()) {
+    let line, opener, menu, title;
+    for (let p = hit; p && p !== document.body; p = p.parentElement) {
+      if (hits.some(h => h !== hit && p.contains(h))) break;
+      const t = clean([...p.childNodes].map(n => n.nodeType===3 ? n.nodeValue : (n.innerText || '')).join(' '));
+      const controls = getControls(p);
+      if (t.length > 2000) break;
+      const valid = count.test(t) || dates.test(t) || /permanent|sans date|non renseign|garantie|entrées? et sorties?/i.test(t);
+      if (!valid) continue;
+      line = t;
+      title = clean(p.querySelector('h2,h3,h4,h5,strong')?.innerText);
+      menu = controls.find(ops);
+      if (count.test(t)) {
+        const labels = [...p.querySelectorAll('*')].filter(e => shown(e) && count.test(clean(e.innerText)) && clean(e.innerText).length < 70);
+        const label = labels.at(-1);
+        opener = controls.find(e => !ops(e) && count.test(clean(e.innerText)))
+          || label?.closest(control) || controls.find(e => !ops(e) && /expand|keyboard.arrow|chevron|arrow.drop|afficher|voir|deplier/.test(actionText(e)))
+          || label;
+      }
+      if (menu && (!count.test(t) || opener)) break;
+    }
+    if (!line) continue;
+    if (opener && !ops(opener)) opener.setAttribute('data-ia-edof','expand-'+i);
+    if (menu) menu.setAttribute('data-ia-edof','menu-'+i);
+    const counter = count.exec(line);
+    records.push({i, ref:id.exec(clean(hit.innerText))[1], line, title,
+      kind:counter ? (counter[2].toLowerCase()==='action' ? 'offer' : 'action') : 'session',
+      count:counter ? Number(counter[1]) : 0, menu:!!menu, opener:!!opener});
+  }
+  const pager = [...document.querySelectorAll('mat-paginator,.mat-paginator,.mat-mdc-paginator,[aria-label*="pagination" i],.pagination')].filter(shown);
+  const next = getControls(document).filter(e =>
+    (/(?:page suivante|next page|^suivant[e]?$)/i.test(actionText(e)) || e.matches('.mat-mdc-paginator-navigation-next,.mat-paginator-navigation-next'))
+    && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+  if (next.length===1) next[0].setAttribute('data-ia-edof','next');
+  const total = norm(pageText).match(/\b(\d+)\s+(?:formations?|offres?)(?:\s+de formation)?\b/);
+  const range = norm(pager[0]?.innerText).match(/(\d+)\s*[-–àa]\s*(\d+)\s*(?:sur|of|\/)\s*(\d+)/);
+  return {records, total: range ? +range[3] : total ? +total[1] : null, ids:hits.length,
+    markers:[/catalogue/i.test(pageText), /identifiant/i.test(pageText), /op.rations/i.test(pageText),
+      count.test(pageText), /\bID\s*:/i.test(pageText), /(?:aucune formation|aucun r.sultat)/i.test(pageText)],
+    pager:pager.length, next:next.length, ops:getControls(document).filter(ops).length,
+    busy:!!document.querySelector('mat-spinner,mat-progress-spinner,[aria-busy=true]'),
+    empty:/aucune (?:formation|offre)|aucun (?:resultat|element)/.test(norm(pageText))};
+}
