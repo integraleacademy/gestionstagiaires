@@ -287,8 +287,12 @@ def test_chromium_issued_invoice_search_and_csv(monkeypatch, responsive):
         signin = gate+'protocol/openid-connect/auth?redirect_uri='+browser.PORTAL+'/navpage.do'
         action = gate+'login-actions/authenticate'
         prefix = browser.CRITERIA[1:]
-        search = f'''<input type="radio" id="{prefix}Destinataire_Tous">
-         <select id="{prefix}Fournisseur"><option>Tous</option><option>{portal.SIRET} - École</option></select>
+        search = f'''<input type="radio" style="position:absolute;left:-10000px" id="{prefix}Destinataire_Tous">
+         <label for="{prefix}Destinataire_Tous">Toutes structures
+          <span>La page se rechargera après sélection de la case à cocher</span></label>
+         <select id="{prefix}Fournisseur"><option>Tous</option><option>
+             {portal.SIRET} - École
+         </option></select>
          <input id="{prefix}PeriodeEmission_Du"><input id="{prefix}PeriodeEmission_Au"><input id="{prefix}NumeroFacture">
          <input type="checkbox" checked id="GDP_SaisieFacture_Entete_Reference_TypeFacture_Facture">
          <input type="checkbox" id="GDP_SaisieFacture_Entete_Reference_TypeFacture_Avoir">

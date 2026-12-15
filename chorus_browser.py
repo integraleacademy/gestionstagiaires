@@ -158,15 +158,20 @@ def read_invoices(page):
         english.first.click()
         page.get_by_role('button', name=re.compile('Langue française', re.I)).click()
         page.get_by_role('button', name='Rechercher', exact=True).first.wait_for()
-    # Selecting the radio posts the form and replaces its DOM. A .check()
-    # can fail when Playwright re-checks a detached pre-navigation element.
+    # Chorus positions the native radio outside the viewport. Only its
+    # associated label is on screen. The click posts and rebuilds the form.
     all_recipients = page.locator(CRITERIA + 'Destinataire_Tous')
     if not all_recipients.is_checked():
-        all_recipients.click()
+        label = page.locator('label[for="' + CRITERIA[1:] + 'Destinataire_Tous"]:visible')
+        if label.count() != 1:
+            raise Stop('scope')
+        label.click()
     # Both filter controls can refresh the search form. Settle the updated DOM
     # before selecting the issuer, then verify every criterion again on results.
     page.wait_for_load_state('load')
     page.wait_for_function("() => !window.jQuery || !window.jQuery.active", timeout=12000)
+    if not all_recipients.is_checked():
+        raise Stop('scope')
     supplier = page.locator(CRITERIA + 'Fournisseur')
     options = [label for label in supplier.locator('option').all_text_contents()
                if label.strip().startswith(SIRET + ' -')]
