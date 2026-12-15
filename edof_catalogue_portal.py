@@ -134,6 +134,14 @@ def scope(url):
     return url.startswith(ORIGIN + "/espace-prive/")
 
 
+def form_url(url):
+    """The native form may distinguish validation from draft by one flag."""
+    parsed=urlsplit(url)
+    if parsed.query in ("validate=true","validated=true","validation=true","draft=false","isDraft=false"):
+        return parsed._replace(query="").geturl()
+    return url
+
+
 def match_path(url, prefix, row, *, witnessed=()):
     """Bind the resource to all three references or a private, verified detail."""
     if not url.startswith(ORIGIN + prefix):
@@ -198,7 +206,7 @@ def allows_creation(url, prefix, method, body, intent):
     """
     if method!="POST" or not isinstance(body,dict) or not url.startswith(ORIGIN+prefix):
         return False
-    target=urlsplit(url)
+    target=urlsplit(form_url(url))
     if target.query or target.fragment:
         return False
     row=intent["row"]
@@ -701,7 +709,8 @@ class Catalogue:
                 if not allows_creation(request.url,self.prefix,request.method,data,self.intent):
                     return False
             else:
-                suffix = match_path(request.url, self.prefix, self.intent["row"], witnessed=self.witnessed)
+                address=form_url(request.url) if self.operation=="update" else request.url
+                suffix = match_path(address, self.prefix, self.intent["row"], witnessed=self.witnessed)
                 if suffix is None or not allows_body(self.operation, suffix, request.method,data,self.intent):
                     return False
         except Exception:
@@ -839,7 +848,15 @@ class Catalogue:
             self.guard()
             from edof_server_browser import LIST_URL
             self.diag["stage"]="workspace"
-            self.page.goto(LIST_URL,wait_until="domcontentloaded",timeout=20000)
+            # A local duplicate form can retain the route until its unsaved
+            # edits are discarded. Reset the verified tab once, without
+            # accepting any dialog or replaying the form.
+            if self.page.locator('input.mat-datepicker-input:visible, input[placeholder*="JJ/MM/AA" i]:visible, input[type=date]:visible').count():
+                self.diag["form_reset"]=True
+                self.page.reload(wait_until="domcontentloaded",timeout=22000)
+                self.guard()
+            else:
+                self.page.goto(LIST_URL,wait_until="domcontentloaded",timeout=20000)
             self.page.locator('a[href*="catalog" i]').first.wait_for(state="attached",timeout=12000)
             self.guard()
             if catalogue_target(self.page,self.diag)!=target:
@@ -1391,6 +1408,41 @@ class Catalogue:
         self.diag["step"]="choice"
         return one(self.page.locator(f'[data-ia-edof-choice="{operation}"]'))
 
+    def validate_button(self, *, draft=False):
+        """Locate the final control by its rendered caption, including links.
+
+        Do not accept actions on enrolments or any other catalogue level.
+        Material sometimes includes its icon in the accessible name.
+        """
+        word="enregistrer" if draft else "valider"
+        candidates=self.page.locator('button:visible,a:visible,[role=button]:visible').filter(
+            has_text=re.compile(word,re.I))
+        candidates.first.wait_for(state="visible",timeout=5500)
+        accepted=[]
+        self.diag["validation_choices"]=[]
+        for candidate in candidates.all():
+            info=candidate.evaluate("""e=>{
+              const label=e.cloneNode(true);
+              for(const i of label.querySelectorAll('svg,mat-icon,i,[aria-hidden=true],.material-icons,.mat-icon,.sr-only,.visually-hidden'))
+                i.remove();
+              return [e.tagName,label.textContent,e.innerText,!!e.closest('[disabled],:disabled,[aria-disabled=true],.disabled')];
+            }""")
+            tag,content,caption,disabled=info
+            descriptions=[normalized(x) for x in (content,caption)]
+            descriptions.extend(re.sub(r"^(?:save|done|check|check circle(?: outline)?|arrow forward|done all|verified) ?| ?(?:save|done|check|check circle(?: outline)?|arrow forward|done all|verified)$",
+                                       "",x).strip() for x in descriptions.copy())
+            valid=any(re.fullmatch(r"enregistrer les modifications" if draft else
+                    r"(?:enregistrer et )?valider(?: (?:la session|cette session|les modifications|ma session|la saisie|mes modifications|la fiche)(?: de formation)?)?",x)
+                    for x in descriptions)
+            self.diag["validation_choices"].append([tag,valid,disabled,len(content),len(caption)])
+            if valid and not disabled and not any(re.search(
+                    r"inscri|publier|ouvrir|offre|consent|accepte|condition|archiver|supprimer",t) for t in descriptions):
+                accepted.append(candidate)
+        if len(accepted)!=1:
+            raise Incomplete
+        return accepted[0]
+
+
     def prepare_duplicate(self):
         """Reuse only the selected action's registration details, never its dates or id."""
         self.diag["step"]="identifier"
@@ -1475,20 +1527,16 @@ class Catalogue:
                     raise Incomplete
             self.diag["step"]="validate"
             self.page.wait_for_timeout(250)
-            save = self.page.get_by_role("button", name=re.compile(r"^\s*enregistrer les modifications\s*$", re.I))
-            validate = self.page.get_by_role("button",name=re.compile(
-                r"^\s*(?:(?:save|done|check|check_circle|arrow_forward|done_all)\s*)?valider(?: (?:la session|les modifications|ma session))?(?:\s*(?:save|done|check|check_circle|arrow_forward|done_all))?\s*$",re.I)).filter(visible=True)
             if creating:
                 optional=self.page.locator('textarea:visible')
                 if optional.count()>1:
                     raise Incomplete
                 if optional.count()==1 and optional.input_value():
                     optional.fill("")
-                save=validate
-            elif getattr(self,"verified",self.intent["row"])["state"] in ("validee","active") and validate.count():
-                # When both buttons exist the other button saves a draft.
-                save = validate
-            save = one(save)
+            active=getattr(self,"verified",self.intent["row"])["state"] in ("validee","active")
+            has_validation=self.page.locator('button:visible,a:visible,[role=button]:visible').filter(
+                has_text=re.compile("valider",re.I)).count()
+            save=self.validate_button(draft=not creating and not (active and has_validation))
             self.diag["step"]="save"
             self.armed = True
             save.click(timeout=5000)

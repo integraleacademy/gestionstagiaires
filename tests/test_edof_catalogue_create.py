@@ -43,6 +43,9 @@ def test_creation_only_scoped_post_to_collection():
     def permitted(url=TARGET,method="POST",data=body):
         return portal.allows_creation(url,PREFIX,method,data,intent)
     assert permitted() and permitted(url=BASE+"sessions")
+    assert permitted(url=TARGET+"?validate=true")
+    assert not permitted(url=TARGET+"?validate=true&open=true")
+    assert not permitted(url=TARGET+"?draft=true")
     assert permitted(url=BASE+"actions/"+portal.SIRET+"_OF_PARIS/sessions")
     assert not permitted(method="PUT")
     assert not permitted(url=BASE+"sessions",data={k:v for k,v in body.items() if k!="actionId"})
@@ -140,7 +143,7 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
         if hover:
             html=html.replace('onclick="menu()"','onmouseenter="menu()"').replace(
                 'onclick="duplicate()">Dupliquer</button>', 'onclick="duplicate()"><i>content_copy</i> Dupliquer la session</button>').replace(
-                'onclick="save()">Valider','onclick="save()"><i>check</i> Valider')
+                '<button onclick="save()">Valider</button>', '<a onclick="save()"><i>check_circle_outline</i> Valider la session</a>')
         writes=[]
         def intercept(route):
             req=route.request
