@@ -1,5 +1,5 @@
 /* Executed in the verified EDOF tab. Use the visible hierarchy only. */
-() => {
+(pageNumber = 1) => {
   const clean = s => (s || '').replace(/\s+/g,' ').trim();
   const norm = s => clean(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const shown = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
@@ -22,6 +22,7 @@
     && ![...e.children].some(child=>/\boperations?\b/.test(norm(child.textContent))));
   const opControl = e => e.closest(control) || e;
   const records = [];
+  document.querySelectorAll('[data-ia-edof-last]').forEach(e => e.removeAttribute('data-ia-edof-last'));
   document.querySelectorAll('[data-ia-edof]').forEach(e => e.removeAttribute('data-ia-edof'));
   for (const [i,hit] of hits.entries()) {
     let line, opener, menu, title, fallback;
@@ -42,7 +43,7 @@
         const labels = [...p.querySelectorAll('*')].filter(e => shown(e) && count.test(clean(e.innerText)) && clean(e.innerText).length < 70);
         const label = labels.at(-1);
         opener = controls.find(e => !ops(e) && count.test(clean(e.innerText)))
-          || label?.closest(control) || controls.find(e => !ops(e) && /expand|keyboard.arrow|chevron|arrow.drop|afficher|voir|deplier/.test(actionText(e)))
+          || label?.closest(control) || controls.find(e => !ops(e) && /expand|keyboard.arrow|chevron|arrow.drop|deplier|(?:afficher|voir) (?:les )?(?:actions|sessions)/.test(actionText(e)))
           || [...p.querySelectorAll('mat-icon,i,[class*="chevron"]')].find(e=>shown(e) && !e.closest('[aria-haspopup]') && /expand|arrow|chevron/.test(norm(e.textContent+' '+e.className)))
           || label;
       }
@@ -61,10 +62,25 @@
       kind:counter ? (counter[2].toLowerCase()==='action' ? 'offer' : 'action') : 'session',
       count:counter ? Number(counter[1]) : 0, menu:!!menu, opener:!!opener});
   }
-  const pager = [...document.querySelectorAll('mat-paginator,.mat-paginator,.mat-mdc-paginator,[aria-label*="pagination" i],.pagination')].filter(shown);
-  const next = getControls(document).filter(e =>
-    (/(?:page suivante|next page|^suivant[e]?$)/i.test(actionText(e)) || e.matches('.mat-mdc-paginator-navigation-next,.mat-paginator-navigation-next,[rel="next"],.page-next,.pagination-next,.p-paginator-next'))
-    && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && !e.closest('.disabled,[disabled]'));
+  const pages = 'mat-paginator,ngb-pagination,p-pagination,p-paginator,mat-paginator-container,[aria-label*="pagination" i],[class*="paginat" i],[class*="pager" i]';
+  const pager = [...document.querySelectorAll(pages)].filter(shown);
+  const enabled = e => !e.closest('.disabled,[disabled],[aria-disabled="true"],[aria-current="page"]')
+    && (!e.closest('a[href]') || e.closest('a[href]').href.startsWith(location.origin + '/espace-prive/'));
+  const controls = getControls(document).filter(enabled);
+  const nav = e => (!e.closest('form') || (e.closest(pages) && e.type!=='submit')) && !e.hasAttribute('data-ia-edof') && !ops(e);
+  const captions = e => [e.getAttribute('aria-label'),e.title,e.innerText].map(norm);
+  const directed = controls.filter(e => nav(e) &&
+    (captions(e).some(s=>/\b(?:page suivante|next page|resultats suivants|formations suivantes)\b|^suivante?$/.test(s))
+     || e.matches('.mat-mdc-paginator-navigation-next,.mat-paginator-navigation-next,[rel="next"],.page-next,.pagination-next,.p-paginator-next,.fr-pagination__link--next')
+     || e.closest('.page-next,.pagination-next,.next.page-item')
+     || (e.closest(pages) && captions(e).some(s=>/^(?:>|›|→|chevron_right|keyboard_arrow_right|navigate_next|next)$/.test(s)))));
+  const numbered = controls.filter(e => nav(e) && e.closest(pages) &&
+    captions(e).some(s=>s===String(pageNumber+1) || s==='page '+(pageNumber+1)));
+  const more = controls.filter(e => nav(e) && hits.length &&
+    (hits.at(-1).compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+    captions(e).some(s=>/^(?:voir|afficher|charger|montrer)\s+(?:les?\s+)?(?:\d+\s+)?(?:plus|davantage|la suite|(?:offres|formations|resultats) suivant(?:e)?s)(?: (?:de |d'|d’)?(?:formations|offres|resultats))?(?:\s*(?:\(\d+\)|\+|…|\.{3}))?$/.test(s)));
+  const next = numbered.length===1 ? numbered : directed.length ? directed : more;
+  if (hits.length) hits.at(-1).setAttribute('data-ia-edof-last','true');
   if (next.length===1) next[0].setAttribute('data-ia-edof','next');
   const total = norm(pageText).match(/\b(\d+)\s+(?:formations?|offres?)(?:\s+de formation)?\b/);
   const range = norm(pager[0]?.innerText).match(/(\d+)\s*[-–àa]\s*(\d+)\s*(?:sur|of|\/)\s*(\d+)/);
@@ -75,7 +91,8 @@
       (pageText.match(/\b\d+\s+sessions?\b/ig)||[]).length, !!dates.test(pageText)],
     markers:[/catalogue/i.test(pageText), /identifiant/i.test(pageText), /op.rations/i.test(pageText),
       count.test(pageText), /\bID\s*:/i.test(pageText), /(?:aucune formation|aucun r.sultat)/i.test(pageText)],
-    pager:pager.length, next:next.length, ops:opLabels.length,
+    pager:pager.length, next:next.length, navigationCounts:[directed.length,numbered.length,more.length,
+      pager.length,controls.filter(e=>captions(e).some(s=>/suivant|voir plus|afficher plus|charger plus/.test(s))).length], ops:opLabels.length,
     busy:[...document.querySelectorAll('mat-spinner,mat-progress-spinner,[aria-busy=true]')].some(shown),
     empty:/aucune (?:formation|offre)|aucun (?:resultat|element)/.test(norm(pageText))};
 }

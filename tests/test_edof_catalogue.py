@@ -387,3 +387,76 @@ def test_duplicate_hidden_menu_opens_list_in_verified_tab(tmp_path,collapse):
             assert check.diag["controls"][1] >= 1
         assert vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
         browser.close()
+
+
+def test_training_totals_ignore_action_counts_and_conflicting_totals():
+    body = {"trainings":{"content":[{"total":50}], "page":{"totalElements":19}}}
+    assert portal.offer_total(body,1) == 19
+    assert portal.offer_total({"data":body,"totalItems":20},1) is None
+    assert portal.offer_total({"trainings":{"content":[{"total":3}]}},1) is None
+
+
+@pytest.mark.parametrize("pager",[
+    '<nav class="fr-pagination"><button aria-current="page">1</button><button onclick="catalog(2)">2</button></nav>',
+    '<button title="Aller à la page suivante" onclick="catalog(2)">›</button>',
+    '<button onclick="catalog(2)">Afficher plus de formations</button>',
+])
+def test_read_all_training_pages_and_unrendered_sessions(tmp_path,pager):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        history = []
+        doc = """<!doctype html><meta charset="utf-8">
+        <button onclick="catalog(1)">Voir le catalogue</button><main></main>
+        <script>
+        const list = 'BASEURL', root = document.querySelector("main")
+        async function catalog(n) {
+          await fetch(list+'trainings?page='+n)
+          root.innerHTML = n===1 ? '<article>VTC <span>ID : CTA</span> 1 action</article>PAGER' :
+            '<article><header>Formation SSIAP 1 + SST <span>ID : SSIAP1</span></header>' +
+            '<button onclick="actions(this)">1 action</button><section id="actions"></section></article>'
+        }
+        async function actions(btn) {
+          await fetch(list+'trainings/SSIAP1/actions')
+          document.querySelector('#actions').innerHTML =
+            '<article><header>Puget-sur-Argens <span>ID : PUGET</span></header>' +
+            '<button onclick="sessions(this)">2 sessions</button><section id="sessions"></section></article>'
+        }
+        async function sessions(btn) {
+          await fetch(list+'trainings/SSIAP1/actions/PUGET/sessions')
+          document.querySelector('#sessions').innerHTML =
+            '<article><span>Du 03/01/2099 au 15/01/2099</span> <span>ID : S27</span> Active Ouverte</article>'
+        }
+        </script>""".replace("BASEURL", BASE).replace("PAGER",pager)
+        def fake(route):
+            history.append(route.request.method)
+            url = route.request.url
+            if url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+            if url.startswith(BASE+"trainings?page="):
+                offer = {"id":"CTA","title":"VTC"} if url.endswith("1") else {"id":"SSIAP1","title":"SSIAP 1 + SST"}
+                return route.fulfill(json={"trainings":{"content":[offer],"page":{"totalElements":2}}})
+            if url.endswith("/actions"):
+                return route.fulfill(json=[{"id":"PUGET","trainingId":"SSIAP1"}])
+            if url.endswith("/sessions"):
+                return route.fulfill(json=[dict(id="S27",trainingId="SSIAP1",actionId="PUGET",
+                    beginDate=ROW["start"],endDate=ROW["end"]),dict(id="S28",trainingId="SSIAP1",
+                    actionId="PUGET",beginDate="2099-02-01",endDate="2099-02-15")])
+            return route.abort()
+        page.route("**/*",fake)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        check = portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",check.capture)
+        result = check.run()
+        assert result == "catalogue_ready", check.metrics()
+        assert check.diag["pages"]==2
+        assert [r["ref"] for r in vault.get(jobs.SNAPSHOT)["rows"]] == ["S27","S28"]
+        assert history==["GET"]*5 and not check.sent
+        browser.close()

@@ -34,7 +34,9 @@ SCHEMA = frozenset(("items content data results numberOfItems totalElements tota
                     "trainingId trainingActionId actionId sessionId currentState state status "
                     "city zipCode address location trainingPlace startDate endDate sessionStartDate "
                     "sessionEndDate dateDebut dateFin open opened isOpen isOpened numberOfSessions "
-                    "numberOfActions registrationState registrationStatus").split())
+                    "numberOfActions registrationState registrationStatus beginDate pagination page paging pageInfo "
+                    "pageNumber pageSize totalPages total totalItems totalResults totalTrainings hasNext last "
+                    "first size number totalNumberOfTrainings totalNumberOfElements totalNumberOfPages").split())
 
 
 def shape(obj, depth=0):
@@ -201,6 +203,23 @@ def children_of(obj, *fields):
     return []
 
 
+def offer_total(payload, count):
+    """Read totals only on the list envelope, never on a training or an action."""
+    numbers = set()
+    def collect(obj, depth):
+        if not isinstance(obj, dict) or depth > 4:
+            return
+        for field in ("totalNumberOfTrainings","numberOfTrainings","totalTrainings","totalNumberOfElements",
+                      "totalElements","totalCount","numberOfItems","totalItems","totalResults","total","nbFormations"):
+            n = obj.get(field)
+            if type(n) is int and n >= count:
+                numbers.add(n)
+        for field in ("content","data","result","trainings","pagination","page","paging","pageInfo"):
+            collect(obj.get(field),depth+1)
+    collect(payload,0)
+    return numbers.pop() if len(numbers) == 1 else None
+
+
 def location_of(obj):
     if not isinstance(obj,dict):
         return ""
@@ -356,12 +375,11 @@ class Catalogue:
                 data = data[nested]
         if stage in ("offers","pagination"):
             candidates = data if isinstance(data,list) else children_of(data,"trainings","items","content","results")
-            if isinstance(data,dict):
-                for name in ("totalNumberOfTrainings","numberOfTrainings","totalElements","totalCount","numberOfItems","totalItems","total","nbFormations"):
-                    if type(data.get(name)) is int and data[name] >= len(candidates) and candidates:
-                        self.total = data[name]
-                        self.diag["total"] = self.total
-                        break
+            total = offer_total(body,len(candidates))
+            if total is not None and candidates:
+                if self.total is not None and total != self.total:
+                    self.diag["total_changed"] = True
+                self.total = self.diag["total"] = total
             self.diag["list_size"] = len(candidates)
             for obj in candidates:
                 if isinstance(obj,dict):
@@ -462,7 +480,7 @@ class Catalogue:
 
     def scan(self):
         self.guard()
-        view = self.page.evaluate(DOM)
+        view = self.page.evaluate(DOM,self.page_number)
         # Expanded EDOF cards no longer display the counter with their ID.
         # Keep the header only if its ID and position match the control
         # clicked in this exact page. Never reconstruct a session or its menu.
@@ -496,6 +514,7 @@ class Catalogue:
     def catalogue(self):
         self.guard()
         self.headers.clear()
+        self.page_number = 1
         self.current_offer = self.current_action = None
         self.diag["stage"] = "menu"
         self.total = None
@@ -580,21 +599,62 @@ class Catalogue:
                 return bool(found) or (kind=="action" and bool(self.by_action.get((parent,ref))))
             view = self.wait(ready, 8)
         result = children(view)
-        if kind=="action" and not result and (parent,ref) in self.by_action:
-            return [dict(ref=r["ref"],line=r["start"]+" au "+r["end"],menu=False)
-                    for r in self.by_action[(parent,ref)].values()]
+        if kind=="action" and self.operation=="check" and (parent,ref) in self.by_action:
+            # The portal can render only a window of older dates. Use the
+            # matching GET only when all visible IDs and dates agree. It may
+            # supply missing dates, never an operation button.
+            entries = self.by_action[(parent,ref)]
+            visible = {r["ref"]:r for r in result}
+            if (len(entries)==row["count"] and len(result)==len(visible) and visible.keys() <= entries.keys()
+                    and all(dates(r["line"]) in (("",""),(entries[k]["start"],entries[k]["end"]))
+                            for k,r in visible.items())):
+                recovered = []
+                for k,entry in entries.items():
+                    if k in visible and dates(visible[k]["line"])[0]:
+                        recovered.append(visible[k])
+                    else:
+                        recovered.append(dict(ref=k,line=entry["start"]+" au "+entry["end"],menu=False))
+                        self.diag["from_action"] = self.diag.get("from_action",0)+1
+                return recovered
         return result
 
     def traversal(self, target=None):
         view = self.catalogue()
         self.diag["stage"] = "tree"
         total = self.total if self.total is not None else view["total"]
+        # A long catalogue can lazy-load its next batch at the last card.
+        # Stay inside this tab and keep the original controls and traffic limits.
+        if self.operation=="check" and not view["next"] and view["ids"] and (
+                total is not None and total>view["ids"] or total is None and view["ids"]>=10):
+            self.diag["stage"] = "pagination"
+            for _ in range(10):
+                last = self.page.locator('[data-ia-edof-last="true"]')
+                if last.count()!=1:
+                    break
+                size = view["ids"]
+                last.scroll_into_view_if_needed(timeout=3500)
+                try:
+                    view = self.wait(lambda v: v["ids"]>size or v["next"],5)
+                except Incomplete:
+                    self.guard()
+                    break
+                if view["next"] or total is not None and view["ids"]>=total:
+                    break
+            self.diag["stage"] = "tree"
         seen, rows, valid, complete = set(), [], set(), True
         if view["empty"] and not view["ids"] and total == 0:
             return [], True
+        previous = []
         for _ in range(50):
             self.diag["pages"] += 1
             offers = [r for r in view["records"] if r["kind"] == "offer"]
+            if self.operation=="check":
+                self.diag.setdefault("page_nav",[]).append([len(offers),view["total"],*view["navigationCounts"]])
+            # Some interfaces append results rather than replacing the page.
+            refs = [r["ref"] for r in offers]
+            if previous and refs[:len(previous)]==previous:
+                offers = offers[len(previous):]
+            previous = refs
             if not offers or view["ids"] != len(view["records"]) or any(r["kind"]=="unclassified" for r in view["records"]):
                 complete = False
             if not offers:
@@ -631,6 +691,7 @@ class Catalogue:
                     self.diag["missing_actions"] = self.diag.get("missing_actions",0)+1
                     continue
                 if len(actions) != offer["count"] or len(set(r["ref"] for r in actions)) != len(actions):
+                    self.diag["action_mismatch"] = self.diag.get("action_mismatch",0)+1
                     complete = False
                 for action in actions:
                     if not IDENTIFIER.fullmatch(action["ref"]):
@@ -653,6 +714,7 @@ class Catalogue:
                     if place and not city(action["line"]):
                         action["line"] += " " + place
                     if len(items) != action["count"]:
+                        self.diag["session_mismatch"] = self.diag.get("session_mismatch",0)+1
                         complete = False
                     for item in items:
                         if not IDENTIFIER.fullmatch(item["ref"]):
@@ -677,15 +739,18 @@ class Catalogue:
                         if (not complete or len(matches) != 1 or matches[0][0] != target or not matches[0][1]["menu"]):
                             raise Incomplete
                         return matches[0][1], True
-            if view["next"] == 0:
+            if total is not None and len(seen)==total and not view["next"]:
+                break
+            current = self.scan()
+            if not current["next"] and not view["next"]:
                 break
             self.diag["stage"] = "pagination"
-            if view["next"] != 1:
+            if current["next"] != 1:
                 raise Incomplete
-            self.scan()
             self.headers.clear()
+            self.page_number += 1
             one(self.page.locator('[data-ia-edof="next"]')).click(timeout=5000)
-            view = self.wait(lambda v: any(r["kind"] == "offer" and r["ref"] not in seen for r in v["records"]))
+            view = self.wait(lambda v: any(r["kind"] == "offer" and r["ref"] not in seen for r in v["records"]),18)
         else:
             raise Incomplete
         if target or (seen and not self.diag["actions"] and not rows):
@@ -695,15 +760,14 @@ class Catalogue:
             return list(self.captured.values()),False
         if not rows and not complete:
             raise Incomplete
-        return rows, complete and total == len(seen)
+        return rows, complete and not self.diag.get("total_changed") and total == len(seen)
 
     def partial_rows(self, rows):
         # Prefer the visible controls over a second representation of the
         # same session. Only use the private response for additional dates.
-        visible = {(r["course"],r["start"],r["end"]) for r in rows}
-        present = {key(r) for r in rows}
-        return list(rows) + [entry for k,entry in self.captured.items()
-                             if k not in present and (entry["course"],entry["start"],entry["end"]) not in visible]
+        merged = [self.captured.get(key(r), r) if not r["start"] else r for r in rows]
+        present = {key(r) for r in merged}
+        return merged + [entry for k,entry in self.captured.items() if k not in present]
 
     def save(self, rows, complete):
         self.diag["saved"] = len(rows)
