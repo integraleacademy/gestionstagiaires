@@ -717,7 +717,8 @@ def test_one_broken_action_does_not_repeat_or_conceal_another(failure,continue_o
     assert len(set(called))==len(called)
 
 
-def test_next_read_reenters_private_workspace_after_error(tmp_path):
+@pytest.mark.parametrize("initial", ["error", "empty_workspace", "already_open"])
+def test_next_read_reenters_private_workspace_after_error(tmp_path, initial):
     pw=pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
         try:
@@ -739,16 +740,26 @@ def test_next_read_reenters_private_workspace_after_error(tmp_path):
             history.append(route.request.method)
             url = route.request.url
             if url.startswith(portal.ORIGIN+"/espace-prive/"):
-                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+                if initial=="empty_workspace" and len(history)==1:
+                    return route.fulfill(content_type="text/html",body="<main></main>")
+                html = doc
+                if initial != "error":
+                    html += '<nav hidden><a href="#/catalogue/liste">Voir le catalogue</a></nav>'
+                return route.fulfill(content_type="text/html; charset=utf-8",body=html)
             if url==BASE+"trainings":
                 return route.fulfill(json={"items":[ROW],"numberOfItems":1})
             route.abort()
         page.route("**/*",fake)
-        page.goto(portal.ORIGIN+"/espace-prive/html/#/erreur")
+        route = {"error":"erreur", "empty_workspace":"dossiers/en-cours", "already_open":"catalogue/liste"}[initial]
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/"+route)
         gate=portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
         page.on("response",gate.capture)
         assert gate.run()=="catalogue_ready",gate.metrics()
-        assert gate.diag["workspace_restored"] and vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
+        if initial!="already_open":
+            assert gate.diag["workspace_restored"]
+        assert bool(gate.diag.get("workspace_reload"))==(initial=="empty_workspace")
+        assert len(history)==(3 if initial=="empty_workspace" else 2)
+        assert vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
         assert set(history)=={"GET"} and not gate.sent
         browser.close()
 
@@ -938,3 +949,32 @@ def test_catalogue_get_keeps_its_original_scope_while_body_arrives():
     gate.capture(SimpleNamespace(request=request,url=BASE+"trainings/F1/actions/ONE/sessions",status=200,body=listing))
     assert list(gate.by_action)==[("F1","ONE")]
     assert gate.by_action[("F1","ONE")]["S"]["city"]=="puget"
+
+
+@pytest.mark.parametrize("reason",["sent","armed","redirect","denied","form","already_reloaded","stopped"])
+def test_workspace_timeout_cannot_restart_a_form_or_login(tmp_path,reason):
+    pw=pytest.importorskip("playwright.sync_api")
+    from edof_server_browser import LIST_URL
+    class NoMenu:
+        def wait_for(self,**kwargs):
+            raise pw.TimeoutError("no menu")
+        def count(self):
+            return int(reason=="form")
+    missing = NoMenu()
+    class PrivatePage:
+        url=LIST_URL
+        def locator(self,selector):
+            if reason=="redirect":
+                self.url=portal.ORIGIN+"/espace-prive/html/#/other"
+            return SimpleNamespace(first=missing,count=missing.count)
+        def reload(self,**kwargs):
+            pytest.fail("unexpected reload")
+    gate=portal.Catalogue(PrivatePage(),dict(intent={"operation":"check"},expires=time.time()+180),
+        Vault(tmp_path,connector_key("t"*40)),PREFIX,lambda _:None)
+    gate.sent = reason=="sent"
+    gate.armed = reason=="armed"
+    gate.workspace_denied = reason=="denied"
+    gate.pages.stopped = reason=="stopped"
+    gate.diag["workspace_reload"] = reason=="already_reloaded"
+    with pytest.raises(portal.Incomplete):
+        gate.enter_workspace()

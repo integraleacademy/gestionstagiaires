@@ -558,6 +558,8 @@ class Catalogue:
         self.intent = spec["intent"]
         self.operation = self.intent["operation"]
         self.armed = self.sent = False
+        self.workspace_denied = False
+        self.last_expansion = None
         self.request_key = self.status = None
         self.reads = 0
         self.diag_reads = 0
@@ -583,6 +585,8 @@ class Catalogue:
         return {**self.diag, "reads":self.reads, "private_reads":self.diag_reads, "sent":self.sent, "status":self.status}
 
     def capture(self, response):
+        if response.status in (401,403,429) and response.url.startswith(ORIGIN + "/"):
+            self.workspace_denied = True
         if response.request.method != "GET" or not response.url.startswith(ORIGIN + self.prefix):
             return
         tail = urlsplit(response.url).path[len(self.prefix):].lower()
@@ -910,6 +914,37 @@ class Catalogue:
     def control(self, kind, number):
         return one(self.page.locator(f'[data-ia-edof="{kind}-{number}"]'))
 
+    def enter_workspace(self):
+        """Recover a missing private menu without starting a login or repeating a form."""
+        from edof_server_browser import LIST_URL
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+        self.guard()
+        if self.armed or self.workspace_denied:
+            raise Incomplete
+        self.diag["stage"] = "workspace"
+        if self.page.url != LIST_URL:
+            self.page.goto(LIST_URL, wait_until="domcontentloaded", timeout=20000)
+        self.guard()
+        menu = self.page.locator('a[href*="catalog" i]').first
+        try:
+            menu.wait_for(state="attached", timeout=6000)
+        except BrowserTimeout:
+            # Hash-only navigation can leave Angular on the same empty shell.
+            # Only refresh the exact private folder list and only once per job.
+            self.guard()
+            if (self.page.url != LIST_URL or self.armed or self.sent or self.workspace_denied
+                    or self.diag.get("workspace_reload") or self.pages.stopped
+                    or self.page.locator('input[type=password],input[type=date]:visible,'
+                                         'input.mat-datepicker-input:visible,[role=dialog]:visible').count()):
+                raise Incomplete
+            self.diag["workspace_reload"] = True
+            self.page.reload(wait_until="domcontentloaded", timeout=22000)
+            self.guard()
+            menu.wait_for(state="attached", timeout=12000)
+        self.guard()
+        if self.workspace_denied:
+            raise Incomplete
+
     def catalogue(self):
         self.guard()
         self.headers.clear()
@@ -938,11 +973,7 @@ class Catalogue:
             # An individual 5xx can replace the catalogue with a private error
             # screen. Re-enter the standard workspace before a fresh read. The
             # day worker must still own the authenticated tab. No login here.
-            from edof_server_browser import LIST_URL
-            self.diag["stage"]="workspace"
-            self.page.goto(LIST_URL,wait_until="domcontentloaded",timeout=20000)
-            self.page.locator('a[href*="catalog" i]').first.wait_for(state="attached",timeout=12000)
-            self.guard()
+            self.enter_workspace()
             target = catalogue_target(self.page,self.diag)
             self.diag["workspace_restored"] = bool(target)
         if not target and not link.count():
@@ -960,6 +991,14 @@ class Catalogue:
         self.diag["links"] = link.count()
         if target:
             # Hash navigation stays in the already authenticated Angular app.
+            if self.page.url == target and not self.sent:
+                # A previous check left the catalogue open. Navigate back from
+                # the workspace instead of reloading a deep link with stale UI.
+                self.enter_workspace()
+                if catalogue_target(self.page, self.diag) != target:
+                    raise Incomplete
+                self.diag["stage"] = "offers"
+                before = self.reads
             if self.page.url == target:
                 self.page.reload(wait_until="domcontentloaded",timeout=25000)
             else:
@@ -987,7 +1026,6 @@ class Catalogue:
             if not target or self.armed or self.reads!=before or not scope(self.page.url):
                 raise
             self.guard()
-            from edof_server_browser import LIST_URL
             self.diag["stage"]="workspace"
             # A local duplicate form can retain the route until its unsaved
             # edits are discarded. Reset the verified tab once, without
@@ -996,10 +1034,10 @@ class Catalogue:
                 self.diag["form_reset"]=True
                 self.page.reload(wait_until="domcontentloaded",timeout=22000)
                 self.guard()
+                self.page.locator('a[href*="catalog" i]').first.wait_for(state="attached",timeout=12000)
+                self.guard()
             else:
-                self.page.goto(LIST_URL,wait_until="domcontentloaded",timeout=20000)
-            self.page.locator('a[href*="catalog" i]').first.wait_for(state="attached",timeout=12000)
-            self.guard()
+                self.enter_workspace()
             if catalogue_target(self.page,self.diag)!=target:
                 raise Incomplete
             self.diag["workspace_restored"]=True
@@ -1060,6 +1098,12 @@ class Catalogue:
                 stop = next((i for i in range(index+1,len(records)) if records[i]["kind"] == "offer"), len(records))
                 v = {"records": records[index+1:stop]}
             return self.children(v, kind, ref)
+        # Pace large catalogue traversals before locating the next control.
+        # All existing traffic limits, timeouts and write checks still apply.
+        if self.operation == "check" and self.diag_reads >= 5 and self.last_expansion is not None:
+            delay = 3.0 - (time.monotonic() - self.last_expansion)
+            if delay > 0:
+                self.page.wait_for_timeout(int(delay*1000))
         view = self.scan()
         opened = children(view)
         if parent and self.operation=="check" and (parent,ref) not in self.by_action:
@@ -1072,6 +1116,8 @@ class Catalogue:
             same = [r for r in candidates if r["ref"] == ref]
             if len(same) != 1 or not same[0]["opener"]:
                 raise Incomplete
+            if self.operation == "check":
+                self.last_expansion = time.monotonic()
             self.headers[(same[0]["i"],ref)] = dict(same[0])
             self.control("expand", same[0]["i"]).click(timeout=4500)
             def ready(v):
