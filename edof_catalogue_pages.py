@@ -23,7 +23,7 @@ TOTAL = ("totalNumberOfTrainings","numberOfTrainings","totalElements","totalCoun
          "totalRecords","totalResultCount","nbTotalElements","totalNumberOfResults","totalOffers")
 
 
-def parent_url(url, old, new):
+def parent_url(url, old, new, *, require_all=False):
     """Replace whole, witnessed parent keys only, never URL fragments or text."""
     if len(new) != len(old) or not old or len(old) > 2:
         return
@@ -47,7 +47,7 @@ def parent_url(url, old, new):
     path = "/".join(quote(replace(unquote(v)),safe="()+@") for v in origin.path.split("/"))
     query = [(k,replace(v) if re.fullmatch(r"(?:id|(?:training|action|trainingaction|formation|offer)(?:id|ref|key)?)",k,re.I) else v)
              for k,v in parse_qsl(origin.query,keep_blank_values=True)]
-    if len(old)-1 not in found:
+    if len(old)-1 not in found or (require_all and len(found)!=len(old)):
         return
     return origin._replace(path=path,query=urlencode(query)).geturl()
 
@@ -75,6 +75,7 @@ class Pages:
         self.examples, self.fetched = {}, set()
         self.stopped = False
         self.failures = 0
+        self.empty_actions = set()
 
     def safe(self, url):
         if not url.startswith(self.base):
@@ -119,7 +120,18 @@ class Pages:
                     return
                 raw = response.body()
                 if len(raw)<=4000000:
-                    return json.loads(raw)
+                    result = json.loads(raw)
+                    # A bare empty list has no row IDs to compare. Count it
+                    # only when the observed, unfiltered request identifies
+                    # both parents, with neither a redirect nor pagination.
+                    if stage=="sessions" and result==[] and len(parents)==2:
+                        exact=parent_url(request.url,old,parents,require_all=True)==url
+                        if exact and not urlsplit(url).query and response.url==url:
+                            self.empty_actions.add(parents)
+                            self.diag["empty_actions"]=len(self.empty_actions)
+                        else:
+                            self.diag["unconfirmed_empty"]=[exact,bool(urlsplit(url).query),response.url==url]
+                    return result
             finally:
                 response.dispose()
         except PortalThrottled:

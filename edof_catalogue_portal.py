@@ -540,17 +540,12 @@ class Catalogue:
                 if pair in self.by_action or self.action_counts.get(pair)==0 or pair in self.failed_lists:
                     continue
                 sessions = self.pages.more("sessions",pair)
-                if sessions==[] and pair not in self.action_counts:
-                    # An action without a counter may genuinely be empty.
-                    # Require an explicit unfiltered GET for both exact IDs.
-                    example = self.pages.examples.get("sessions")
-                    if example:
-                        from edof_catalogue_pages import parent_url
-                        url = parent_url(example[0].url,example[1],pair)
-                        if url and not urlsplit(url).query:
-                            segments = [unquote(v).removeprefix(SIRET+"_") for v in urlsplit(url).path.split("/")]
-                            if ref!=action and ref in segments and action in segments:
-                                self.unpaged[pair] = 0
+                if (sessions==[] and pair in self.pages.empty_actions and pair not in self.unpaged
+                        and pair not in self.action_counts):
+                    self.unpaged[pair]=0
+                elif pair not in self.action_counts:
+                    self.diag["counterless_list"]=[course, type(sessions).__name__ if type(sessions) in
+                        (list,dict) else "unknown",len(collection(sessions,"sessions")) if sessions else 0]
                 if sessions:
                     item = dict(ref=action,line=self.parent_lines.get(pair,""))
                     self.capture_descriptions(sessions,stage="sessions",source=source,item=item)
@@ -1094,16 +1089,20 @@ class Catalogue:
         """
         if (not self.total or len(self.descriptions)!=self.total or self.diag.get("total_changed") or self.failed_lists
                 or set(self.offer_counts)!=set(self.descriptions) or self.conflicts or not rows):
+            self.diag["coverage_gap"]=["offers",self.total,len(self.descriptions),len(self.offer_counts),
+                                      len(set(self.offer_counts)-set(self.descriptions)),len(self.failed_lists)]
             return False
         known = set()
         for ref,title in self.descriptions.items():
             course = course_of(title,ref)
             if course not in COURSES:
                 if not course and re.search(r"ssiap|desp|\baps\b|a3p|protection rapproch",title,re.I):
+                    self.diag["coverage_gap"]=["course",bool(re.search(r"module complementaire|equivalence",normalized(title)))]
                     return False
                 continue
             actions = self.action_ids.get(ref,set())
             if self.offer_counts[ref]!=len(actions):
+                self.diag["coverage_gap"]=["actions",course,self.offer_counts[ref],len(actions)]
                 return False
             for action in actions:
                 pair = ref,action
@@ -1114,12 +1113,17 @@ class Catalogue:
                     # parent list is authoritative if the accordion is closed.
                     expected = self.unpaged.get(pair)
                 if expected!=len(entries):
+                    self.diag["coverage_gap"]=["sessions",course,expected,len(entries),self.unpaged.get(pair)]
                     return False
                 for entry in entries.values():
                     if not entry["start"] or not entry["end"] or not entry["city"]:
+                        self.diag["coverage_gap"]=["detail",course,bool(entry["city"])]
                         return False
                     known.add(key(entry))
-        return len(known)==len(rows) and known=={key(row) for row in rows}
+        if len(known)!=len(rows) or known!={key(row) for row in rows}:
+            self.diag["coverage_gap"]=["rows",len(known),len(rows)]
+            return False
+        return True
 
     def read_catalogue(self):
         try:

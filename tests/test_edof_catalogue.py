@@ -848,3 +848,45 @@ def test_unfiltered_empty_list_requires_both_known_parents():
     assert gate.verified_tree([ROW])
     gate.action_counts[("ref","A2")]=1
     assert not gate.verified_tree([ROW])
+
+
+@pytest.mark.parametrize("path,valid",[
+    ("trainings/OLD/actions/OLDER/sessions",True),
+    ("trainings/OLD/actions/OLDER/sessions?page=0",False),
+    ("actions/OLDER/sessions",False),
+    ("trainings/OLD_OLDER/sessions",True),
+    ("trainings/"+portal.SIRET+"_OLD_OLDER/sessions",True),
+])
+def test_empty_list_requires_both_parents_and_no_filter(path,valid):
+    from edof_catalogue_pages import Pages
+    sample=SimpleNamespace(url=BASE+path,method="GET",all_headers=lambda:{})
+    def get(url,**kwargs):
+        assert not kwargs["max_redirects"]
+        return SimpleNamespace(status=200,url=url,body=lambda:b'[]',dispose=lambda:None)
+    helper=Pages(portal.ORIGIN+PREFIX,SimpleNamespace(get=get),lambda:None,{})
+    helper.remember("sessions",sample,("OLD","OLDER"),10)
+    assert helper.more("sessions",("ONE","A1"))==[]
+    assert (("ONE","A1") in helper.empty_actions)==valid
+
+
+def test_unfiltered_combined_key_can_identify_equal_offer_and_action_ids():
+    def get(url,**kwargs):
+        assert url==BASE+"actions/"+portal.SIRET+"_SAME_SAME/sessions"
+        return SimpleNamespace(status=200,url=url,body=lambda:b"[]",dispose=lambda:None)
+    gate=portal.Catalogue(SimpleNamespace(url=portal.ORIGIN+"/espace-prive/html/#/catalogue"),
+        dict(intent=dict(operation="check")),None,PREFIX,lambda _:None,client=SimpleNamespace(get=get))
+    gate.descriptions={"SSIAP1":"SSIAP 1 + SST","SAME":"TFP APS"}
+    gate.action_ids={"SSIAP1":{"PUGET"},"SAME":{"SAME"}}
+    gate.total=2
+    gate.offer_counts={"SSIAP1":1,"SAME":1}
+    gate.by_action[("SSIAP1","PUGET")]={"S27":ROW}
+    gate.action_counts[("SSIAP1","PUGET")]=1
+    sample=SimpleNamespace(method="GET",url=BASE+"actions/"+portal.SIRET+"_SSIAP1_PUGET/sessions",all_headers=lambda:{})
+    gate.pages.remember("sessions",sample,("SSIAP1","PUGET"),1)
+    gate.additional_lists()
+    assert gate.verified_tree([ROW])
+    assert gate.diag["empty_actions"]==1 and not gate.sent
+    gate.action_counts[("SAME","SAME")]=1
+    assert not gate.verified_tree([ROW])
+    assert gate.diag["coverage_gap"][:4]==["sessions","APS",1,0]
+    assert "SAME" not in repr(gate.metrics())
