@@ -212,7 +212,7 @@
             <label class="wide">Export Chorus Pro (.csv)<input name="export" required type="file" accept=".csv,text/csv"></label>`,
             (_,data) => request('/portal/initial',data), 'Importer le relevé'));
         add(portal.enabled ? 'Connexion' : 'Activer la synchronisation', portalSettings, !portal.enabled);
-        if (portal.enabled && !portal.paused) add('Synchroniser maintenant',async e => {
+        if (portal.retry) add('Synchroniser maintenant',async e => {
           e.currentTarget.disabled = true;
           try { await request('/portal/command',{action:'sync'}); await load(); }
           catch (error) { notice(error.message,'error'); displayPortal(portal); }
