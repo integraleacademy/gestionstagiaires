@@ -376,6 +376,7 @@ class Catalogue:
         self.parent_lines = {}
         self.offer_counts = {}
         self.action_counts = {}
+        self.unpaged = {}
         self.conflicts = set()
 
     def metrics(self):
@@ -466,6 +467,13 @@ class Catalogue:
         place = self.places.get((offer,action)) or city(item["line"]) or city(source["line"])
         if not place:
             place = city(re.sub(r"(paris|puget|arpajon)",r" \1 ",action,flags=re.I))
+        if isinstance(body,list) and self.operation=="check" and all(
+                pick(obj,"trainingId").removeprefix(SIRET+"_")==offer and
+                pick(obj,"trainingActionId","actionId").removeprefix(SIRET+"_") in (action,offer+"_"+action)
+                for obj in candidates):
+            witness = request or (self.pages.examples.get("sessions") or (None,))[0]
+            if witness and not urlsplit(witness.url).query:
+                self.unpaged[(offer,action)] = len(body)
         for raw in candidates:
             parent_id = pick(raw,"trainingActionId","actionId").removeprefix(SIRET+"_")
             offer_id = pick(raw,"trainingId").removeprefix(SIRET+"_")
@@ -617,6 +625,10 @@ class Catalogue:
         self.descriptions.clear()
         self.places.clear()
         self.action_ids.clear()
+        self.unpaged.clear()
+        self.offer_counts.clear()
+        self.action_counts.clear()
+        self.parent_lines.clear()
         self.observed_rows.clear()
         self.conflicts.clear()
         self.current_offer = self.current_action = None
@@ -726,6 +738,26 @@ class Catalogue:
                 return bool(found) or (kind=="action" and bool(self.by_action.get((parent,ref))))
             view = self.wait(ready, 8)
         result = children(view)
+        if kind=="action" and self.operation!="check":
+            # A change always needs the real visible menu. Reveal a later
+            # session only inside its own action after a fresh private match.
+            target = self.intent["row"]
+            entry = self.by_action.get((parent,ref),{}).get(target["ref"])
+            expected = ("offer","action","ref","course","start","end")
+            if entry and all(entry[k]==target[k] for k in expected):
+                for _ in range(20):
+                    if any(i["ref"]==target["ref"] for i in result) or len(result)>=row["count"]:
+                        break
+                    matches = [a for a in self.children(view,"offer",parent) if a["ref"]==ref]
+                    if len(matches)!=1:
+                        raise Incomplete
+                    more = self.page.locator(f'[data-ia-edof-more="{matches[0]["i"]}"]')
+                    if more.count()!=1:
+                        break
+                    seen = {i["ref"] for i in result}
+                    more.click(timeout=4500)
+                    view = self.wait(lambda v: any(i["ref"] not in seen for i in children(v)),8)
+                    result = children(view)
         if kind=="action" and self.operation=="check" and (parent,ref) in self.by_action:
             # The portal can render only a window of older dates. Use the
             # matching GET only when all visible IDs and dates agree. It may
@@ -755,8 +787,9 @@ class Catalogue:
         def ids(state):
             return [r["ref"] for r in state["records"] if r["kind"]=="offer"]
         refs = ids(view)
-        if (self.operation!="check" or not refs or not self.total or len(refs)>=self.total
-                or self.diag.get("cursor") is not False or view["navigationCounts"][:3]!=[0,0,1]):
+        if (not refs or not self.total or len(refs)>=self.total or len(refs)!=view["ids"]
+                or (self.operation=="check" and self.diag.get("cursor") is not False)
+                or view["navigationCounts"][:3]!=[0,0,1]):
             return view
         self.diag["batches"] = [len(refs)]
         for _ in range(12):
@@ -785,8 +818,9 @@ class Catalogue:
 
     def traversal(self, target=None):
         view = self.catalogue()
-        if not target:
-            view = self.load_more_offers(view)
+        # For a change as well as a check, resolve the exact same offer
+        # hierarchy. A session is actionable only with its own visible menu.
+        view = self.load_more_offers(view)
         self.diag["stage"] = "tree"
         total = self.total if self.total is not None else view["total"]
         # A long catalogue can lazy-load its next batch at the last card.
@@ -812,6 +846,10 @@ class Catalogue:
         if view["empty"] and not view["ids"] and total == 0:
             return [], True
         previous = []
+        # Record all collapsed headers before expanding any individual offer.
+        for record in view["records"]:
+            if record["kind"]=="offer" and IDENTIFIER.fullmatch(record["ref"]):
+                self.offer_counts[record["ref"]] = record["count"]
         for _ in range(50):
             self.diag["pages"] += 1
             offers = [r for r in view["records"] if r["kind"] == "offer"]
@@ -917,7 +955,7 @@ class Catalogue:
                                 or matches[0][0] != target or not matches[0][1]["menu"]):
                             raise Incomplete
                         return matches[0][1], True
-            if total is not None and len(seen)==total and not view["next"]:
+            if total is not None and len(seen)==total and (not view["next"] or self.diag.get("batches",[None])[-1]==total):
                 break
             current = self.scan()
             if not current["next"] and not view["next"]:
@@ -962,6 +1000,42 @@ class Catalogue:
             merged.setdefault(fingerprint,row)
         return [r for k,r in merged.items() if k not in self.conflicts]
 
+    def verified_tree(self, rows):
+        """Prove coverage independently of hidden menus using exact cardinalities.
+
+        Only the catalogue's announced total, every visible offer, every
+        action and every dated record from the corresponding official GET
+        count. Guessed totals, missing parents and conflicts remain partial.
+        """
+        if (not self.total or len(self.descriptions)!=self.total or self.diag.get("total_changed")
+                or set(self.offer_counts)!=set(self.descriptions) or self.conflicts or not rows):
+            return False
+        known = set()
+        for ref,title in self.descriptions.items():
+            course = course_of(title,ref)
+            if course not in COURSES:
+                if not course and re.search(r"ssiap|desp|\baps\b|a3p|protection rapproch",title,re.I):
+                    return False
+                continue
+            actions = self.action_ids.get(ref,set())
+            if self.offer_counts[ref]!=len(actions):
+                return False
+            for action in actions:
+                pair = ref,action
+                expected = self.action_counts.get(pair)
+                entries = self.by_action.get(pair,{})
+                if expected is None:
+                    # An unpaginated array explicitly returned by the observed
+                    # parent list is authoritative if the accordion is closed.
+                    expected = self.unpaged.get(pair)
+                if expected!=len(entries):
+                    return False
+                for entry in entries.values():
+                    if not entry["start"] or not entry["end"] or not entry["city"]:
+                        return False
+                    known.add(key(entry))
+        return len(known)==len(rows) and known=={key(row) for row in rows}
+
     def read_catalogue(self):
         try:
             rows, complete = self.traversal()
@@ -979,6 +1053,9 @@ class Catalogue:
             raise Incomplete
         if self.conflicts or len(result)!=len(rows) or any(not row["start"] for row in result):
             complete = False
+        if not complete and self.verified_tree(result):
+            self.diag["verified_totals"] = True
+            complete = True
         return result, complete
 
     def save(self, rows, complete):
@@ -1057,7 +1134,14 @@ class Catalogue:
             item, _ = self.traversal(target)
             self.change(item)
             self.page.wait_for_timeout(650)
-            rows, complete = self.traversal()
+            # Read back with the same coverage safeguards as a manual check.
+            # The write gate remains permanently closed after its first send.
+            operation = self.operation
+            self.operation = "check"
+            try:
+                rows, complete = self.read_catalogue()
+            finally:
+                self.operation = operation
             self.save(rows, complete)
             matches = [r for r in rows if key(r) == key(target)]
             if self.operation == "delete":

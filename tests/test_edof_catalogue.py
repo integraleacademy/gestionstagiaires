@@ -629,3 +629,70 @@ def test_edof_loads_10_10_8_before_opening_offers(tmp_path):
         assert [r["course"] for r in vault.get(jobs.SNAPSHOT)["rows"]]==["APS","SSIAP 1 + SST","SSIAP 3"]
         assert history==["GET"]*4 and not check.sent
         browser.close()
+
+
+def test_catalogue_proof_requires_every_parent_count():
+    gate=portal.Catalogue(None,dict(intent={"operation":"check"}),None,PREFIX,None)
+    gate.total=1
+    gate.descriptions={"SSIAP1":"SSIAP 1 + SST"}
+    gate.offer_counts={"SSIAP1":1}
+    gate.action_ids={"SSIAP1":{"PUGET"}}
+    pair=("SSIAP1","PUGET")
+    gate.by_action[pair]={"S27":ROW}
+    assert not gate.verified_tree([ROW])
+    gate.unpaged[pair]=1
+    assert gate.verified_tree([ROW])
+    gate.action_counts[pair]=2
+    assert not gate.verified_tree([ROW])
+    gate.action_counts[pair]=1
+    assert gate.verified_tree([ROW])
+    gate.total=2
+    assert not gate.verified_tree([ROW])
+    gate.total=1
+    gate.conflicts.add(jobs.key(ROW))
+    assert not gate.verified_tree([ROW])
+
+def test_hidden_menu_requires_identified_action_and_matching_session(tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        history = []
+        doc = HTML.replace('function sessions() {',"""async function sessions() {
+          await fetch('"""+BASE+"""trainings/SSIAP1/actions/PUGET/sessions')
+          document.querySelector('#sessions').innerHTML =
+            '<header>Du 03/01/2098 au 15/01/2098 <span>ID : S26</span> Active Ouverte <button>Opérations</button></header>'+
+            '<button onclick="moreDates(this)">Afficher plus de sessions</button>'
+        }
+        function moreDates(btn) {
+          btn.remove()
+          document.querySelector('#sessions').insertAdjacentHTML('beforeend',
+             '<header>Du 03/01/2099 au 15/01/2099 <span>ID : S27</span> Active Ouverte <button>Opérations</button></header>')
+        }
+        function unused() {""")
+        def fake(route):
+            history.append(route.request.method)
+            url = route.request.url
+            if url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+            if url==BASE+"trainings":
+                return route.fulfill(json={"items":[{},{}],"numberOfItems":1})
+            if url.endswith("/sessions"):
+                return route.fulfill(json=[dict(id="S27",trainingId="SSIAP1",actionId="PUGET",
+                    beginDate=ROW["start"],endDate=ROW["end"]),dict(id="S26",trainingId="SSIAP1",
+                    actionId="PUGET",beginDate="2098-01-03",endDate="2098-01-15")])
+            route.abort()
+        page.route("**/*",fake)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        check = portal.Catalogue(page,dict(intent={"operation":"update","row":ROW},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",check.capture)
+        item, _ = check.traversal(ROW)
+        assert item["ref"]=="S27" and item["menu"]
+        assert history==["GET"]*3 and not check.sent and not check.armed
+        browser.close()

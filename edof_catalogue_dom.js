@@ -69,6 +69,22 @@
   const controls = getControls(document).filter(enabled);
   const nav = e => (!e.closest('form') || (e.closest(pages) && e.type!=='submit')) && !e.hasAttribute('data-ia-edof') && !ops(e);
   const captions = e => [e.getAttribute('aria-label'),e.title,e.innerText].map(norm);
+  // Bind a nested 'more sessions' control only to the preceding action
+  // inside the same card. It can never become the catalogue's next page.
+  document.querySelectorAll('[data-ia-edof-more]').forEach(e=>e.removeAttribute('data-ia-edof-more'));
+  const further = controls.filter(e => nav(e) && captions(e).some(s =>
+    /^(?:(?:voir|afficher|charger|montrer) (?:les? )?(?:\d+ )?(?:plus de |davantage de |autres |toutes les )?sessions(?: suivantes| supplementaires)?|sessions suivantes)$/.test(s)));
+  for (const e of further) {
+    for(let p=e.parentElement;p && p!==document.body;p=p.parentElement) {
+      const inside = records.filter(r=>p.contains(hits[r.i]));
+      if(!inside.length || inside.every(r=>r.kind==='session')) continue;
+      const owner = inside[0];
+      if(['action','unclassified'].includes(owner.kind) && inside.slice(1).every(r=>r.kind==='session') &&
+         (hits[owner.i].compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))
+        e.setAttribute('data-ia-edof-more',owner.i);
+      break;
+    }
+  }
   const directed = controls.filter(e => nav(e) &&
     (captions(e).some(s=>/\b(?:page suivante|next page|resultats suivants|formations suivantes)\b|^suivante?$/.test(s))
      || e.matches('.mat-mdc-paginator-navigation-next,.mat-paginator-navigation-next,[rel="next"],.page-next,.pagination-next,.p-paginator-next,.fr-pagination__link--next')
