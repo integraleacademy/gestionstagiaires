@@ -25,7 +25,7 @@ MONTHS = "janvier fevrier mars avril mai juin juillet aout septembre octobre nov
 DATE = re.compile(r"\b(?:(\d{4})[.-](\d\d)[.-](\d\d)|(\d{1,2})(?:er)?[ ./-]+([a-z]+|\d{1,2})\.?[ ./-]+(\d{4}))\b")
 COURSES = {"APS", "A3P", "DIRIGEANT initial", "SSIAP 1", "SSIAP 1 + SST", "SSIAP 2", "SSIAP 3"}
 IDENTIFIER = re.compile(r"[\w.()+@/-]{1,140}")
-MENU = {"delete": "Supprimer", "update": "Modifier", "open": "Ouvrir à l’inscription", "close": "Fermer à l’inscription"}
+MENU = {"create":"Dupliquer", "delete": "Supprimer", "update": "Modifier", "open": "Ouvrir à l’inscription", "close": "Fermer à l’inscription"}
 # Diagnostics contain only fixed schema names and counts. No catalogue values,
 # response text, query strings, identifiers or authentication information.
 SCHEMA = frozenset(("items content data results numberOfItems totalElements totalCount numberOfPages "
@@ -172,6 +172,61 @@ def allows_body(operation, suffix, method, body, intent):
         if len(found) != 1 or session_date(found[0]) != intent[expected]:
             return False
     return True
+
+
+def allows_creation(url, prefix, method, body, intent):
+    """Only the verified duplicate form can add one new, unopened session.
+
+    Both parents must be explicit, either in the URL or in the body. Never
+    PUT the source, publish an offer, or accept an unscoped session id.
+    """
+    if method!="POST" or not isinstance(body,dict) or not url.startswith(ORIGIN+prefix):
+        return False
+    target=urlsplit(url)
+    if target.query or target.fragment:
+        return False
+    row=intent["row"]
+    new_ref=intent["reference"]
+    if (new_ref.casefold()==row["ref"].casefold() or not re.fullmatch(r"[a-zA-Z0-9]{1,32}",new_ref)
+            or any("/" in row[k] or row[k] in (".","..") for k in ("offer","action","ref"))):
+        return False
+    parts=[unquote(p) for p in target.path[len(prefix):].strip("/").split("/")]
+    if parts[:2]==["organisms","current"]:
+        parts=parts[2:]
+    if parts[:1] in (["catalogue"],["catalog"]):
+        parts=parts[1:]
+    if not parts or parts[-1] not in ("sessions","training-sessions"):
+        return False
+    parent="_".join((row["offer"],row["action"]))
+    full_parent=SIRET+"_"+parent
+    offers=(row["offer"],SIRET+"_"+row["offer"])
+    actions=(row["action"],SIRET+"_"+row["action"],parent,full_parent)
+    nested=(len(parts)==5 and parts[0] in ("trainings","training-offers","offers") and parts[1] in offers
+            and parts[2] in ("actions","training-actions") and parts[3] in actions)
+    scoped=len(parts)==3 and parts[0] in ("actions","training-actions") and parts[1] in (parent,full_parent)
+    if len(parts)!=1 and not (nested or scoped):
+        return False
+    data=body.get("session",body)
+    if not isinstance(data,dict):
+        return False
+    ids=("id","sessionId","externalId","internalId","idInterne","reference")
+    parents=(("trainingId","offerId"),("trainingActionId","actionId"))
+    if not any(k in data for k in ids) or (not nested and not scoped and not all(
+            any(k in data for k in fields) for fields in parents)):
+        return False
+    for obj in (body,data):
+        for fields, valid in ((ids,(new_ref,SIRET+"_"+new_ref,full_parent+"_"+new_ref)),
+                              (parents[0],offers),(parents[1],actions),(("siret",),(SIRET,))):
+            if any(obj[k] not in valid for k in fields if k in obj):
+                return False
+        if any(obj.get(k) not in (False,None) for k in ("open","opened","isOpen","isOpened","openToRegistration",
+                "isOpenForRegistration","openForRegistration","registrationOpen","isOpenToRegistration",
+                "openedForRegistration","published","isActive","active")):
+            return False
+        if any(normalized(str(obj[k])) in ("active","ouverte","ouvert","opened","open","published")
+               for k in ("state","status","statusCode","registrationState","registrationStatus") if k in obj):
+            return False
+    return allows_body("update","","PUT",data,{**intent,"row":dict(row,ref=new_ref)})
 
 
 def pick(row, *fields):
@@ -592,6 +647,31 @@ class Catalogue:
     def allows_simulation(self, request):
         return False
 
+    def operation_shape(self,request,data):
+        # Fixed vocabulary and predicates only. Never log a request body,
+        # a URL, a parameter value, or a reference from the catalogue.
+        words={"organisms","current","catalogue","catalog","trainings","actions","training-actions",
+               "sessions","session","training-sessions","offers","validate","creation","duplicate",
+               "edit","create","update","open","close","registration","check","validate-session"}
+        parsed=urlsplit(request.url)
+        path=parsed.path[len(self.prefix):] if request.url.startswith(ORIGIN+self.prefix) else ""
+        pieces=[unquote(p) for p in path.strip("/").split("/")]
+        fields=SCHEMA|{"session","siret","isActive","isOpenToRegistration","guaranteed","status","state",
+                       "trainingActionId","identifier","code","registration","externalId","trainingSessionId"}
+        row=self.intent["row"]
+        details=data.get("session",data) if isinstance(data,dict) else {}
+        visible=sorted(fields.intersection(details)) if isinstance(details,dict) else []
+        desired=self.intent.get("reference",row["ref"])
+        def category(value):
+            return next((k for k,s in (("offer",row["offer"]),("action",row["action"]),("session",desired),
+                ("source",row["ref"]),("parent","_".join((row["offer"],row["action"]))),
+                ("full","_".join((row["offer"],row["action"],desired))))
+                if isinstance(value,str) and value in (s,SIRET+"_"+s)), "other")
+        self.diag["attempt"]={"route":[s if s in words else category(s) for s in pieces[:10]],
+                "method":request.method if request.method in ("POST","PUT","PATCH","DELETE") else "other",
+                "query":bool(parsed.query),"fields":visible,
+                "ids":{k:category(details[k]) for k in visible if k.lower().endswith("id")}}
+
     def allows(self, request):
         if (not self.armed or self.sent or self.operation == "check" or time.time() >= self.spec["expires"]
                 or request.resource_type not in ("xhr", "fetch")):
@@ -599,10 +679,15 @@ class Catalogue:
         try:
             if request.frame != self.page.main_frame or not scope(request.frame.url):
                 return False
-            suffix = match_path(request.url, self.prefix, self.intent["row"], witnessed=self.witnessed)
-            if suffix is None or not allows_body(self.operation, suffix, request.method,
-                    request.post_data_json if request.post_data else None, self.intent):
-                return False
+            data=request.post_data_json if request.post_data else None
+            self.operation_shape(request,data)
+            if self.operation=="create":
+                if not allows_creation(request.url,self.prefix,request.method,data,self.intent):
+                    return False
+            else:
+                suffix = match_path(request.url, self.prefix, self.intent["row"], witnessed=self.witnessed)
+                if suffix is None or not allows_body(self.operation, suffix, request.method,data,self.intent):
+                    return False
         except Exception:
             return False
         self.sent = True
@@ -1042,6 +1127,19 @@ class Catalogue:
                     if target:
                         matches = [(self.combine(session_row(offer, action, item),details.get(item["ref"])),item)
                                    for item in items if item["ref"]==target["ref"]]
+                        self.diag["match"]=[complete,len(matches),len(items),len(details),action["count"]]
+                        if len(matches)==1:
+                            self.diag["difference"]=[k for k in ("offer","action","ref","course","start","end","state","registration","city")
+                                                      if matches[0][0][k]!=target[k]]
+                            self.diag["menu_found"]=bool(matches[0][1].get("menu"))
+                        if self.operation=="create":
+                            # Recheck the whole parent list, including collapsed dates,
+                            # just before opening the portal's duplicate form.
+                            if (not details or len(details)!=action["count"] or target["ref"] not in details
+                                    or any(r["ref"].casefold()==self.intent["reference"].casefold()
+                                           or r["start"]==self.intent["start"] or r["end"]==self.intent["end"]
+                                           for r in details.values())):
+                                raise Incomplete
                         if (not complete or key(target) in self.conflicts or len(matches) != 1
                                 or matches[0][0] != target or not matches[0][1]["menu"]):
                             raise Incomplete
@@ -1169,8 +1267,35 @@ class Catalogue:
         self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),
                                      version=secrets.token_hex(16)), ttl=7*86400)
 
+    def prepare_duplicate(self):
+        """Reuse only the selected action's registration details, never its dates or id."""
+        self.diag["step"]="identifier"
+        selector = self.page.locator('input[placeholder*="identifiant" i]:visible, input[formcontrolname*="internalId" i]:visible, input[formcontrolname="id"]:visible, input[name="sessionId"]:visible')
+        labelled = self.page.get_by_role("textbox",name=re.compile("identifiant",re.I))
+        if not selector.count() and not labelled.count():
+            self.page.get_by_role("button",name=re.compile(r"^\s*V[ée]rifier\s*$",re.I)).first.wait_for(
+                state="visible",timeout=8000)
+        if not selector.count() and not labelled.count():
+            selector=self.page.locator('input:visible:not([type]),input[type=text]:visible')
+        identifier=one(labelled if labelled.count()==1 else selector)
+        if not identifier.is_editable():
+            raise Incomplete
+        ref=self.intent["reference"]
+        identifier.fill(ref)
+        if identifier.input_value()!=ref:
+            raise Incomplete
+        self.diag["step"]="availability"
+        verify=one(self.page.get_by_role("button",name=re.compile(r"^\s*V[ée]rifier\s*$",re.I)))
+        verify.click(timeout=5500)
+        # A duplicate may contain free text specific to last year's session.
+        # Omit optional details instead of republishing the old dates.
+        fixed=self.page.get_by_label(re.compile(r"^(?:Entrées?[- ]sorties? )?(?:à )?dates fixes",re.I))
+        if fixed.count()==1 and fixed.is_enabled() and not fixed.is_checked():
+            fixed.check(timeout=3000)
+
     def change(self, item):
         self.diag["stage"] = "operation"
+        self.diag["step"]="menu"
         menu = self.control("menu", item["i"])
         text = MENU[self.operation]
         if menu.evaluate("e => e.tagName") == "SELECT":
@@ -1181,29 +1306,44 @@ class Catalogue:
             menu.select_option(label=option.inner_text())
         else:
             menu.click(timeout=5000)
+            self.diag["step"]="choice"
             choice = one(self.page.get_by_text(label(text)))
             self.armed = self.operation in ("open", "close")
             choice.click(timeout=5000)
-        if self.operation == "update":
+        creating=self.operation=="create"
+        if creating:
+            self.prepare_duplicate()
+        if self.operation == "update" or creating:
+            self.diag["step"]="dates"
             dates_fields = self.page.locator('input[matdatepicker]:visible, input.mat-datepicker-input:visible, input[placeholder*="JJ/MM/AAAA" i]:visible, input[type=date]:visible')
             dates_fields.first.wait_for(state="visible", timeout=8000)
+            self.diag["date_fields"]=dates_fields.count()
             if dates_fields.count() != 2:
                 raise Incomplete
             for index, field in enumerate(("start", "end")):
                 control = dates_fields.nth(index)
-                if session_date(control.input_value()) != self.intent["row"][field]:
+                if not creating and session_date(control.input_value()) != self.intent["row"][field]:
                     raise Incomplete
                 iso = self.intent[field]
                 control.fill(iso if control.get_attribute("type") == "date" else date.fromisoformat(iso).strftime("%d/%m/%Y"))
                 control.press("Tab")
                 if session_date(control.input_value()) != iso:
                     raise Incomplete
+            self.diag["step"]="validate"
             save = self.page.get_by_role("button", name=re.compile(r"^\s*enregistrer les modifications\s*$", re.I))
             validate = self.page.get_by_role("button",name=label("Valider")).filter(visible=True)
-            if self.intent["row"]["state"] in ("validee","active") and validate.count():
+            if creating:
+                optional=self.page.locator('textarea:visible')
+                if optional.count()>1:
+                    raise Incomplete
+                if optional.count()==1 and optional.input_value():
+                    optional.fill("")
+                save=validate
+            elif self.intent["row"]["state"] in ("validee","active") and validate.count():
                 # When both buttons exist the other button saves a draft.
                 save = validate
             save = one(save)
+            self.diag["step"]="save"
             self.armed = True
             save.click(timeout=5000)
         elif self.operation == "delete":
@@ -1245,7 +1385,13 @@ class Catalogue:
                 self.operation = operation
             self.save(rows, complete)
             matches = [r for r in rows if key(r) == key(target)]
-            if self.operation == "delete":
+            if self.operation=="create":
+                added=[r for r in rows if r["ref"]==self.intent["reference"] and
+                       all(r[k]==target[k] for k in ("offer","action","course","city"))]
+                confirmed=(len(added)==1 and matches==[target] and
+                           all(added[0][k]==self.intent[k] for k in ("start","end"))
+                           and added[0]["state"] not in ("brouillon","archivee"))
+            elif self.operation == "delete":
                 confirmed = complete and not matches
             elif len(matches) == 1 and self.operation == "update":
                 confirmed = (all(matches[0][k] == self.intent[k] for k in ("start", "end"))
@@ -1261,6 +1407,20 @@ class Catalogue:
             } else "other"
             if self.sent:
                 return "catalogue_uncertain"
+            if self.diag["stage"]=="operation":
+                try:
+                    self.diag["controls_on_form"]=self.page.evaluate("""() => {
+                      const shown=e=>e.getClientRects().length>0;
+                      const buttons=Array.from(document.querySelectorAll('button,a,[role=button]')).filter(shown);
+                      const form=Array.from(document.querySelectorAll('input,textarea,select,mat-select')).filter(shown);
+                      const text=document.body.innerText.toLowerCase();
+                      return {inputs:form.length,disabled:form.filter(e=>e.disabled).length,
+                        invalid:form.filter(e=>e.matches('.ng-invalid,[aria-invalid=true]')).length,
+                        labels:['dupliquer','modifier','identifiant','vérifier','valider','enregistrer','date de début','obligatoire','erreur','déjà utilisé','confirmer','inscription'].filter(k=>text.includes(k)),
+                        buttons:buttons.filter(e=>/valider|vérifier|enregistrer|confirmer/i.test(e.innerText)).map(b=>!!b.disabled).slice(0,8)};
+                    }""")
+                except Exception:
+                    pass
             if self.operation == "check":
                 if self.reads and scope(self.page.url) and isinstance(exc,Incomplete):
                     rows = self.partial_rows(self.observed_rows.values())

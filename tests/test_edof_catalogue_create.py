@@ -1,0 +1,168 @@
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+import os
+import time
+
+import pytest
+
+import edof_catalogue as jobs
+import edof_catalogue_portal as portal
+from edof_server_browser import WORKSPACE_API_PREFIX as PREFIX
+from edof_server_test import ServerTestStore
+from edof_gmail import connector_key, Vault
+from cpf_provider import ProviderStore
+
+BASE=portal.ORIGIN+PREFIX+"organisms/current/"
+TARGET=BASE+"trainings/OF/actions/PARIS/sessions"
+ROW=dict(offer="OF",action="PARIS",city="paris",course="DIRIGEANT initial",ref="PREV",
+         start="2099-01-03",end="2099-02-02",state="active",registration="open")
+NEW=dict(start="2099-09-06",end="2099-10-21",reference="DESPPARIS20990906")
+INTENT=dict(operation="create",key=jobs.key(ROW),version="v1",sid="demo",**NEW)
+
+
+def snapshot():
+    return dict(rows=[ROW],version="v1",complete=True,checked=time.time())
+
+
+def test_creation_needs_fresh_complete_read_and_unique_dates_and_ref():
+    assert jobs.check_intent(INTENT,snapshot())["reference"]==NEW["reference"]
+    for change in (dict(complete=False),dict(rows=[ROW,dict(ROW,ref=NEW["reference"].lower())]),
+                   dict(rows=[ROW,dict(ROW,ref="ANOTHER",start=NEW["start"],action="OTHER")]),
+                   dict(rows=[dict(ROW,city="")]),dict(rows=[dict(ROW,state="archivee")]),
+                   dict(checked=time.time()-1810)):
+        with pytest.raises(ValueError):
+            jobs.check_intent(INTENT,dict(snapshot(),**change))
+    for ref in ("","PREV","../x","Q"*33):
+        with pytest.raises(ValueError):
+            jobs.check_intent(dict(INTENT,reference=ref),snapshot())
+
+
+def test_creation_only_scoped_post_to_collection():
+    intent=jobs.check_intent(INTENT,snapshot())
+    body=dict(id=NEW["reference"],actionId="PARIS",trainingId="OF",beginDate=NEW["start"],endDate=NEW["end"])
+    def permitted(url=TARGET,method="POST",data=body):
+        return portal.allows_creation(url,PREFIX,method,data,intent)
+    assert permitted() and permitted(url=BASE+"sessions")
+    assert permitted(url=BASE+"actions/"+portal.SIRET+"_OF_PARIS/sessions")
+    assert not permitted(method="PUT")
+    assert not permitted(url=BASE+"sessions",data={k:v for k,v in body.items() if k!="actionId"})
+    for url in (TARGET+"/PREV",TARGET+"?open=true",TARGET.replace("PARIS","PUGET"),TARGET.replace("OF/","OF2/"),
+                BASE+"registration-folders",TARGET.replace(portal.ORIGIN,"https://other.invalid")):
+        assert not permitted(url=url)
+    for change in (dict(id="PREV"),dict(id=None),dict(actionId="OTHER"),dict(trainingId="WRONG"),dict(isOpen=True),
+                   dict(statusCode="ACTIVE"),dict(beginDate="2099-02-04"),dict(siret="00000000000000")):
+        assert not permitted(data=dict(body,**change))
+
+
+def test_scheduled_reads_calendar_weekends_retries_and_no_writes(tmp_path,monkeypatch):
+    s=ServerTestStore(tmp_path)
+    s.connector_key=connector_key("x"*40)
+    active=ProviderStore(tmp_path).switch("integrale",0,"test")
+    worker=SimpleNamespace(provider="integrale",owner="admin",process=SimpleNamespace(poll=lambda:None))
+    now=datetime(2026,12,19,6,59,tzinfo=jobs.PARIS)  # Saturday
+    monkeypatch.setattr(jobs,"available",lambda *a,**kw:True)
+    monkeypatch.setattr(jobs,"time",SimpleNamespace(time=lambda:now.timestamp()))
+    def run(status):
+        spec=jobs.next_job(s,worker,active,now)
+        assert spec["intent"]==dict(operation="check")
+        assert jobs.claim(s,spec,spec["catalogue_id"])
+        jobs.complete(s,spec,dict(code=status))
+        with s.connect() as db:
+            assert jobs.audit(jobs.latest(db))["automatic"]
+    assert not jobs.next_job(s,worker,active,now)
+    now+=timedelta(minutes=1)
+    run("catalogue_partial")
+    now+=timedelta(minutes=14)
+    assert not jobs.next_job(s,worker,active,now)
+    now+=timedelta(minutes=1)
+    run("catalogue_unavailable")
+    now+=timedelta(minutes=60)
+    run("catalogue_partial")
+    now+=timedelta(hours=3)
+    assert not jobs.next_job(s,worker,active,now)
+    now+=timedelta(days=1)
+    run("catalogue_ready")
+    now+=timedelta(hours=2)
+    assert not jobs.next_job(s,worker,active,now)
+
+
+HTML="""<!doctype html><meta charset="utf-8">
+<button onclick="catalog()">Voir le catalogue</button><main></main>
+<script>
+const root=document.querySelector('main'), base="BASEURL", path="COLLECTION"
+async function catalog() {
+  await fetch(base+'trainings')
+  root.innerHTML='<div>1 formation</div><article><header>Formation dirigeant d\\'une entreprise de sécurité privée (DESP) <span>ID : OF</span><button onclick="actions()">1 action</button><button>Opérations</button></header><div id="actions"></div></article>'
+}
+async function actions() {
+  const parents=await (await fetch(base+'trainings/OF/actions')).json()
+  document.querySelector('#actions').innerHTML='<header>Paris <span>ID : PARIS</span><button onclick="sessions()">'+parents[0].numberOfSessions+' sessions</button><button>Opérations</button></header><div id="sessions"></div>'
+}
+async function sessions() {
+  const rows=await (await fetch(path)).json()
+  document.querySelector('#sessions').innerHTML=rows.map(r=>'<header>'+r.beginDate+' au '+r.endDate+' <span>ID : '+r.id+'</span> '+(r.id==='PREV'?'Active Ouverte':'Validée')+' <button onclick="menu()">Opérations</button></header>').join('')
+}
+function menu() {root.insertAdjacentHTML('beforeend','<button onclick="duplicate()">Dupliquer</button>')}
+function duplicate(){
+  root.innerHTML='<label>Identifiant interne<input name="sessionId"></label><button onclick="dates()">Vérifier</button>'
+}
+function dates(){
+  root.insertAdjacentHTML('beforeend','<label>Dates fixes<input type="radio" checked></label><input type="date"><input type="date"><textarea>Anciennes informations</textarea><button onclick="save()">Valider</button>')
+}
+function save(){
+  const fields=document.querySelectorAll('input')
+  if(document.querySelector('textarea').value)throw Error('Stale description')
+  fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:fields[0].value,
+     trainingId:"OF",actionId:"PARIS",beginDate:fields[2].value,endDate:fields[3].value})})
+}
+</script>""".replace("BASEURL",BASE).replace("COLLECTION",TARGET)
+
+
+@pytest.mark.parametrize("collision",[False,True])
+def test_create_offline_real_form_readback_and_collision(tmp_path,collision):
+    pw=pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser=driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page=browser.new_page(offline=True)
+        vault=Vault(tmp_path,connector_key("t"*40))
+        snap=snapshot()
+        vault.put(jobs.SNAPSHOT,snap)
+        intent=jobs.check_intent(INTENT,snap)
+        data=[dict(id="PREV",actionId="PARIS",trainingId="OF",beginDate=ROW["start"],endDate=ROW["end"])]
+        if collision:
+            data.append(dict(data[0],id="OTHER",beginDate=NEW["start"],endDate=NEW["end"]))
+        writes=[]
+        def intercept(route):
+            req=route.request
+            if req.method=="GET":
+                if req.url.startswith(portal.ORIGIN+"/espace-prive/"):
+                    return route.fulfill(content_type="text/html; charset=utf-8",body=HTML)
+                if req.url==BASE+"trainings":
+                    return route.fulfill(json={"items":[{"id":"OF","title":"Formation dirigeant d'entreprise de sécurité privée (DESP)"}],"numberOfItems":1})
+                if req.url==BASE+"trainings/OF/actions":
+                    return route.fulfill(json=[dict(id="PARIS",trainingId="OF",numberOfSessions=len(data))])
+                if req.url==TARGET:
+                    return route.fulfill(json=data)
+                return route.abort()
+            if not gate.allows(req):
+                return route.abort()
+            writes.append(req.method)
+            data.append(req.post_data_json)
+            return route.fulfill(status=201,json={})
+        page.route("**/*",intercept)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        gate=portal.Catalogue(page,dict(intent=intent,expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",gate.capture)
+        page.on("response",gate.observe)
+        result=gate.run()
+        assert result==("catalogue_stale" if collision else "catalogue_confirmed"),gate.metrics()
+        assert writes==([] if collision else ["POST"])
+        assert data[0]["id"]=="PREV" and data[0]["beginDate"]==ROW["start"]
+        if not collision:
+            assert vault.get(jobs.SNAPSHOT)["rows"][1]["ref"]==NEW["reference"]
+        browser.close()

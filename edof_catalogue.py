@@ -27,7 +27,8 @@ from edof_session_clock import read_clock
 STATUS_URL = "/api/integrations/edof-sessions"
 CLAIM_URL = "https://plateformegestion.onrender.com/api/integrations/edof-sessions/claim"
 SNAPSHOT = "edof-catalogue-v1"
-WRITE = {"update", "delete", "open", "close"}
+WRITE = {"create", "update", "delete", "open", "close"}
+READ_RETRY_DELAYS = (15*60, 60*60)
 MESSAGES = {
     "catalogue_ready": "Catalogue EDOF vérifié.",
     "catalogue_partial": "Lecture partielle du catalogue. Les absences restent à vérifier.",
@@ -82,7 +83,8 @@ def audit(row):
         return dict(code=code,operation="validate",message="Validation de la demande par Plateforme Gestion…",
                     at=row["updated"],ref="",sid="",start="",end="")
     return dict(code=code, operation=row["operation"], message=MESSAGES.get(code, MESSAGES["catalogue_unavailable"]),
-                at=row["updated"], ref=intent.get("row", {}).get("ref", ""), sid=intent.get("sid", ""),
+                at=row["updated"], automatic=bool(row["daily"]) or intent.get("automatic") is True,
+                ref=intent.get("reference") or intent.get("row", {}).get("ref", ""), sid=intent.get("sid", ""),
                 start=intent.get("start", ""), end=intent.get("end", ""))
 
 
@@ -127,7 +129,12 @@ def check_intent(intent, snap):
     if not isinstance(sid, str) or not re.fullmatch(r"[\w-]{1,80}", sid, re.ASCII):
         raise ValueError
     clean = dict(operation=op, sid=sid, version=snap["version"], row=row)
-    if op == "update":
+    if intent.get("automatic") is True:
+        if (op not in ("update","create") or not snap.get("complete") or not row["city"]
+                or row["state"] in ("archivee","brouillon") or not working_hours()):
+            raise ValueError
+        clean["automatic"] = True
+    if op in ("update","create"):
         start, end = (date.fromisoformat(intent[k]) for k in ("start", "end"))
         if (start.isoformat(), end.isoformat()) == (row["start"], row["end"]) or start <= datetime.now(PARIS).date() or end <= start:
             raise ValueError
@@ -135,6 +142,20 @@ def check_intent(intent, snap):
                and r["ref"] != row["ref"] for r in snap["rows"]):
             raise ValueError
         clean.update(start=start.isoformat(), end=end.isoformat())
+        if op == "create":
+            ref = intent.get("reference")
+            if (not snap.get("complete") or not row["city"] or not row["course"]
+                    or row["state"] in ("archivee","brouillon")
+                    or not isinstance(ref,str) or not re.fullmatch(r"[A-Za-z0-9]{1,32}",ref)):
+                raise ValueError
+            for other in snap["rows"]:
+                if (other["offer"],other["action"]) == (row["offer"],row["action"]):
+                    if other["ref"].casefold()==ref.casefold() or other["start"]==clean["start"]:
+                        raise ValueError
+                if (other["course"]==row["course"] and other["city"] in ("",row["city"])
+                        and (other["start"]==clean["start"] or other["end"]==clean["end"])):
+                    raise ValueError
+            clean["reference"] = ref
     return clean
 
 
@@ -151,8 +172,8 @@ def enqueue(store, active, intent, daily=None, *, validation=None):
         if last and last["code"] in ("queued", "running"):
             return False
         if daily:
-            # Only a read that expired *before* dispatch may be scheduled
-            # again. Keep its audit record. Never replay a running job.
+            # A second use of the same attempt id is limited to a request
+            # which expired before dispatch. No automatic replay of writes.
             if intent != {"operation": "check"}:
                 raise ValueError
             previous = db.execute("SELECT * FROM catalogue_requests WHERE daily=?", (daily,)).fetchone()
@@ -211,6 +232,37 @@ def request_validation(store, active, ticket, token):
     return True
 
 
+def scheduled_read(db, now, last):
+    """One Paris day, including weekends. Only failed reads are retried.
+
+    Never repeat a write or restart a login. Leave manual operations alone.
+    """
+    if not working_hours(now):
+        return
+    today = now.astimezone(PARIS).date().isoformat()
+    attempts = db.execute("""SELECT * FROM catalogue_requests
+        WHERE operation='check' AND (daily=? OR daily LIKE ?) ORDER BY created""",
+        (today,today+":%")).fetchall()
+    if not attempts:
+        if last and datetime.fromtimestamp(last["created"],PARIS).date().isoformat()==today:
+            if last["code"] not in ("catalogue_ready","catalogue_partial","catalogue_confirmed",
+                                   "catalogue_unavailable","catalogue_expired","catalogue_offline"):
+                return
+            if now.timestamp()-last["updated"] < 15*60:
+                return
+        return today
+    previous=attempts[-1]
+    if not last or previous["id"]!=last["id"]:
+        return
+    if previous["code"]=="catalogue_expired" and not previous["job_id"]:
+        return previous["daily"]
+    if (previous["code"] not in ("catalogue_partial","catalogue_unavailable","catalogue_offline")
+            or len(attempts)>len(READ_RETRY_DELAYS)):
+        return
+    if now.timestamp()-previous["updated"] >= READ_RETRY_DELAYS[len(attempts)-1]:
+        return f"{today}:{len(attempts)+1}"
+
+
 def next_job(store, worker, active, now):
     # This job cannot open a new EFP login. Regular EDOF work retains priority.
     if (active["provider"] != "integrale" or active["pending"] or not worker.owner or
@@ -224,15 +276,14 @@ def next_job(store, worker, active, now):
         queued = last and last["code"] == "queued"
         if queued and last["operation"] == "validate":
             return
-        if not queued:
-            if not working_hours(now) or (last and datetime.fromtimestamp(last["created"], PARIS).date() == now.date()
-                                           and not (last["daily"] and last["code"] == "catalogue_expired")):
-                return
+        daily = None if queued else scheduled_read(db,now,last)
+        if not queued and not daily:
+            return
         db.commit()
         if not available(store, active, owner=worker.owner):
             return
         if not queued:
-            if not enqueue(store, active, {"operation": "check"}, daily=now.date().isoformat()):
+            if not enqueue(store, active, {"operation": "check"}, daily=daily):
                 return
             last = latest(db)
         if last["revision"] != active["revision"]:
@@ -286,7 +337,10 @@ def register(app, store):
         with closing(store.connect()) as db, db:
             install(db)
             history = [audit(r) for r in db.execute("SELECT * FROM catalogue_requests ORDER BY created DESC LIMIT 10")]
+            automatic = db.execute("""SELECT * FROM catalogue_requests WHERE daily IS NOT NULL
+                AND operation='check' ORDER BY created DESC LIMIT 1""").fetchone()
         public = [{**{k: row[k] for k in ("offer", "action", "ref", "course", "city", "start", "end", "state", "registration")},
                    "key": key(row)} for row in snap.get("rows", [])]
         return jsonify(version=snap.get("version", ""), checked=snap.get("checked"), online=online,
+                       create_supported=True, daily_check=audit(automatic) if automatic else None,
                        complete=bool(snap.get("complete")), rows=public, history=history)
