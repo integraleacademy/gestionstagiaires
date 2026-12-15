@@ -144,6 +144,74 @@ VALIDATION_FLAGS={
 }
 
 
+def native_form_address(url,prefix,method,body,intent,verified):
+    """Recognise the French portal's validated session form only.
+
+    The native POST uses a separate provider identifier (no database id).
+    PUT carries both identifiers and the unchanged state of an existing
+    session. Never change the upstream request or invent an endpoint.
+    """
+    operation=intent["operation"]
+    if not isinstance(body,dict) or not verified or not url.startswith(ORIGIN+prefix):
+        return None
+    row=intent["row"]
+    if enrich_status(row,verified,operation)!=verified:
+        return None
+    parts=urlsplit(url)
+    if parts.fragment or not parts.query or "&" in parts.query:
+        return None
+    try:
+        pairs=parse_qsl(parts.query,keep_blank_values=True,strict_parsing=True,max_num_fields=1)
+    except ValueError:
+        return None
+    if len(pairs)!=1:
+        return None
+    name,value=pairs[0]
+    # Exactly one lifecycle parameter on the portal's own Valider or
+    # Enregistrer les modifications request, never a registration action.
+    if (not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,55}",name)
+            or not re.search(r"status|statut|state|lifecycle|validation|target|actionType|^mode$",name,re.I)
+            or re.search(r"inscri|register|registrat|open|close|activat|publish|broadcast|folder|delete|archive|offer|trainingstatus|actionstatus",name,re.I)):
+        return None
+    path=[unquote(x) for x in parts.path[len(prefix):].strip("/").split("/")]
+    if path[:2]==["organisms","current"]:
+        path=path[2:]
+    if len(path) not in (5,6) or path[::2]!=["trainings","actions","sessions"]:
+        return None
+    target=parts._replace(query="").geturl()
+    if not all(session_date(body.get(k))==intent[f] for k,f in (("beginDate","start"),("endDate","end"))):
+        return None
+    if operation=="create":
+        if (method!="POST" or len(path)!=5 or value!="VALIDATED" or "session" in body
+                or verified["state"] not in ("validee","active")):
+            return None
+        ref=intent["reference"]
+        # The reference must occur once as a top-level provider identifier.
+        # Neither the contact/address nor free text can count as an id.
+        keys=[k for k,v in body.items() if isinstance(v,str) and v in (ref,SIRET+"_"+ref)]
+        if (len(keys)!=1 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}",keys[0])
+                or not re.search(r"id|ref|code|identifier|number|numero|key|identifi|custom|provider",keys[0],re.I)
+                or re.search(r"contact|place|address|location|details|info|description|comment|email|phone|action|training|offer|source",keys[0],re.I)):
+            return None
+        # Use the verified identifier field directly. All parent, id, date
+        # and non-opening checks still apply to the unmodified browser POST.
+        if not allows_creation(target,prefix,method,body,intent,provider_key=keys[0]):
+            return None
+    elif operation=="update":
+        if (method!="PUT" or len(path)!=6 or match_path(target,prefix,row)!=""
+                or value!={"active":"ACTIVE","validee":"VALIDATED"}.get(verified["state"])
+                or not all(k in body for k in ("id","trainingId","actionId"))
+                or not allows_body("update","",method,body,intent)):
+            return None
+        if flags(body)["state"] not in ("unknown",verified["state"]):
+            return None
+        if flags(body)["registration"] not in ("unknown",verified["registration"]):
+            return None
+    else:
+        return None
+    return target
+
+
 def form_params(url, reference=None):
     """Allow only an exact session reference and explicit validation flags.
 
@@ -233,7 +301,7 @@ def allows_body(operation, suffix, method, body, intent):
     return True
 
 
-def allows_creation(url, prefix, method, body, intent):
+def allows_creation(url, prefix, method, body, intent, *, provider_key=None):
     """Only the verified duplicate form can add one new, unopened session.
 
     Both parents must be explicit, either in the URL or in the body. Never
@@ -270,7 +338,7 @@ def allows_creation(url, prefix, method, body, intent):
     data=body.get("session",body)
     if not isinstance(data,dict):
         return False
-    ids=FORM_IDS
+    ids=FORM_IDS|{provider_key} if provider_key else FORM_IDS
     parents=(("trainingId","offerId"),("trainingActionId","actionId"))
     if not (any(k in data or k in body for k in ids) or (nested and ref_in_query)) or (not nested and not scoped and not all(
             any(k in data for k in fields) for fields in parents)):
@@ -732,7 +800,12 @@ class Catalogue:
              "isDuplication","action","statusCode","sessionStatusCode","sourceSessionId","draftMode",
              "validationMode","creationMode","isToValidate","trainingSession","isToBeValidated",
              "finalize","validateTrainingSession","toBeValidated","sessionCode","sessionRef","ref",
-             "codeSession","isDraftMode","session","idExterne","referenceId","isValidatedSession"}
+             "codeSession","isDraftMode","session","idExterne","referenceId","isValidatedSession",
+             "targetStatus","newStatus","newStatusCode","targetStatusCode","requestedStatus","nextStatus",
+             "statusToSet","sessionState","statusToApply","desiredStatus","expectedStatus","targetState",
+             "customId","customIdentifier","customSessionId","sessionCustomId","internalReference",
+             "externalReference","technicalId","providerId","idProvider","functionalId","idOf","idOF",
+             "trainingCustomId","actionCustomId","sessionKey","sessionInternalIdentifier","sessionExternalIdentifier"}
         def safe_key(k):
             return k if k in keys else "other"
         def kind(v):
@@ -747,6 +820,8 @@ class Catalogue:
             return [[safe_key(k),kind(v)] for k,v in obj.items() if k in keys or category(v)!="other"][:22] if isinstance(obj,dict) else []
         self.diag["attempt"]={"params":[[safe_key(k),kind(v)] for k,v in parse_qsl(parsed.query,keep_blank_values=True)[:6]],
                 "outer":identity_fields(data),"inner":identity_fields(details) if data is not details else [],
+                "key_patterns":[[len(k),[w for w in ("id","ref","code","status","state","target","session","key","valid","provider","custom","identifier","number","technical","internal","external","stage","action","statut","current","life","transition","mode","of") if w in k.lower()]]
+                                for k in ([k for k,_ in parse_qsl(parsed.query)] + ([k for k,v in data.items() if category(v)=="session"] if isinstance(data,dict) else []))[:5]],
                 "dates":[session_date(details.get(k))==self.intent.get(field)
                          for k,field in (("beginDate","start"),("endDate","end"))] if isinstance(details,dict) else [],
                 "route":[s if s in words else category(s) for s in pieces[:10]],
@@ -763,7 +838,15 @@ class Catalogue:
                 return False
             data=request.post_data_json if request.post_data else None
             self.operation_shape(request,data)
-            if self.operation=="create":
+            native=False
+            if (self.operation in ("create","update") and self.diag.get("step")=="save"
+                    and self.diag.get("date_fields")==2 and self.diag.get("choices")==[1,False]):
+                native=native_form_address(request.url,self.prefix,request.method,data,self.intent,
+                                           getattr(self,"verified",None)) is not None
+                self.diag["attempt"]["native"]=native
+            if native:
+                pass  # Fully scoped and validated above. Forward the original request once.
+            elif self.operation=="create":
                 if not allows_creation(request.url,self.prefix,request.method,data,self.intent):
                     return False
             else:

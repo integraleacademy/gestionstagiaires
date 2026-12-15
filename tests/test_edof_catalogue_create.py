@@ -132,7 +132,7 @@ function save(){
 </script>""".replace("BASEURL",BASE).replace("COLLECTION",TARGET)
 
 
-@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True),(False,"query"),(False,"group")])
+@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True),(False,"query"),(False,"group"),(False,"native")])
 def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hover):
     pw=pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
@@ -160,6 +160,9 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
                 '<div class="dropdown-toggle" style="height:0" onmouseenter="menu()"><span>Opérations</span></div>')
             html=html.replace('fetch(path,{method:"POST"', 'fetch(path+"?sessionId="+fields[0].value+"&validate=true",{method:"POST"')
             html=html.replace("id:fields[0].value,","")
+        if hover=="native":
+            html=html.replace('fetch(path,{method:"POST"', 'fetch(path+"?targetStatus=VALIDATED",{method:"POST"')
+            html=html.replace("id:fields[0].value,","customId:fields[0].value,").replace('trainingId:"OF",actionId:"PARIS",','guaranteed:false,')
         if hover=="group":
             data.insert(0,dict(data[0],id="FIRST",beginDate="2098-01-03",endDate="2098-02-02"))
             data.append(dict(data[1],id="LAST",beginDate="2099-04-04",endDate="2099-05-04"))
@@ -186,6 +189,10 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
             if hover=="query":
                 assert req.url==TARGET+"?sessionId="+NEW["reference"]+"&validate=true"
                 posted["id"]=NEW["reference"]
+            if hover=="native":
+                assert req.url==TARGET+"?targetStatus=VALIDATED"
+                assert gate.diag["attempt"]["native"]
+                posted.update(id=posted["customId"],trainingId="OF",actionId="PARIS")
             data.append(posted)
             return route.fulfill(status=201,json={})
         page.route("**/*",intercept)
@@ -265,3 +272,45 @@ def test_scoped_operations_never_choose_another_session(tmp_path,layout):
             assert page.title()=="PREV"
         assert not gate.sent and not gate.armed
         browser.close()
+
+
+def test_validated_portal_form_with_provider_reference_and_explicit_status():
+    intent=jobs.check_intent(INTENT,snapshot())
+    target=TARGET+"?targetStatus=VALIDATED"
+    data=dict(customId=NEW["reference"],guaranteed=False,beginDate=NEW["start"],endDate=NEW["end"])
+    def permitted(url=target,method="POST",body=data,verified=ROW):
+        return portal.native_form_address(url,PREFIX,method,body,intent,verified)
+    assert permitted()==TARGET
+    assert not permitted(method="PUT")
+    assert not permitted(verified=dict(ROW,state="archivee"))
+    assert not permitted(verified=dict(ROW,city="puget"))
+    for url in (target.replace("PARIS","PUGET"),target.replace("OF/","OTHER/"),target.replace("VALIDATED","ACTIVE"),
+                target+"&open=true",target+"&targetStatus=VALIDATED",target.replace("targetStatus","registrationStatus"),
+                target.replace("targetStatus","publish"),target.replace("targetStatus","delete"),target+"#session"):
+        assert not permitted(url)
+    for change in (dict(id="PREV"),dict(customId="PREV"),dict(customId="WRONG"),dict(beginDate=ROW["start"]),
+                   dict(isOpen=True),dict(actionId="OTHER"),dict(trainingId="WRONG"),dict(statusCode="ACTIVE")):
+        assert not permitted(body=dict(data,**change))
+    for k in ("contactId","comment","address","referenceInfo","wrong"):
+        assert not permitted(body={k if name=="customId" else name:v for name,v in data.items()})
+
+
+def test_native_update_preserves_active_state_and_three_identifiers():
+    row=dict(ROW,offer="COURSE",action="COURSE")
+    intent=dict(operation="update",row=dict(row,state="unknown"),start=NEW["start"],end=NEW["end"])
+    target=portal.ORIGIN+PREFIX+"trainings/COURSE/actions/COURSE/sessions/PREV"
+    url=target+"?newStatus=ACTIVE"
+    body=dict(customId="PREV",id="PREV",actionId="COURSE",trainingId="COURSE",statusCode=12,
+              guaranteed=False,beginDate=NEW["start"],endDate=NEW["end"])
+    def permitted(address=url,method="PUT",data=body,verified=row):
+        return portal.native_form_address(address,PREFIX,method,data,intent,verified)
+    assert permitted()==target
+    assert not permitted(verified=dict(row,state="validee"))
+    assert not permitted(verified=None)
+    assert not permitted(method="POST")
+    for address in (url+"&close=true",url.replace("ACTIVE","VALIDATED"),url.replace("newStatus","registrationStatus"),
+                    url.replace("PREV","OTHER"),url.replace("actions/COURSE","actions/OTHER")):
+        assert not permitted(address)
+    for change in (dict(id="OTHER"),dict(trainingId="OTHER"),dict(actionId="OTHER"),dict(statusCode="VALIDATED"),
+                   dict(endDate=ROW["end"]),dict(isOpen=False)):
+        assert not permitted(data=dict(body,**change))
