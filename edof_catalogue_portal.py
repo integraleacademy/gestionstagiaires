@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from edof_academy_catalogue import course_key
 from edof_catalogue import SNAPSHOT, key
@@ -134,12 +134,47 @@ def scope(url):
     return url.startswith(ORIGIN + "/espace-prive/")
 
 
-def form_url(url):
-    """The native form may distinguish validation from draft by one flag."""
+FORM_IDS=frozenset(("id","sessionId","sessionIdentifier","trainingSessionId","idSession",
+                    "externalId","internalId","idInterne","reference","sessionReference","identifier",
+                    "idFormationSession","sessionExternalId","sessionInternalId","newSessionId"))
+VALIDATION_FLAGS={
+    "validate":"true","valid":"true","validated":"true","validation":"true","validateSession":"true",
+    "isValid":"true","isValidated":"true","toValidate":"true","isValidation":"true",
+    "draft":"false","isDraft":"false","saveAsDraft":"false","asDraft":"false",
+}
+
+
+def form_params(url, reference=None):
+    """Allow only an exact session reference and explicit validation flags.
+
+    The native duplicate form may send its identifier in the query and
+    its two dates in the JSON document. Never forward a changed reference,
+    unknown command, duplicate parameter, or enrolment flag.
+    """
     parsed=urlsplit(url)
-    if parsed.query in ("validate=true","validated=true","validation=true","draft=false","isDraft=false"):
-        return parsed._replace(query="").geturl()
-    return url
+    try:
+        pairs=parse_qsl(parsed.query,keep_blank_values=True,strict_parsing=True,max_num_fields=4)
+    except ValueError:
+        return None
+    if parsed.fragment or len(dict(pairs))!=len(pairs):
+        return None
+    ref_seen=False
+    for name,value in pairs:
+        if name in FORM_IDS and reference and value==reference and not ref_seen:
+            ref_seen=True
+        elif name in VALIDATION_FLAGS and value==VALIDATION_FLAGS[name]:
+            continue
+        elif name in ("status","statusCode","sessionStatus","sessionStatusCode","state") and value in (
+                "VALIDATED","VALID","VALIDEE","validated","valid","validee"):
+            continue
+        else:
+            return None
+    return parsed._replace(query="").geturl(),ref_seen
+
+
+def form_url(url, reference=None):
+    parsed=form_params(url,reference)
+    return parsed[0] if parsed else url
 
 
 def match_path(url, prefix, row, *, witnessed=()):
@@ -206,11 +241,13 @@ def allows_creation(url, prefix, method, body, intent):
     """
     if method!="POST" or not isinstance(body,dict) or not url.startswith(ORIGIN+prefix):
         return False
-    target=urlsplit(form_url(url))
-    if target.query or target.fragment:
-        return False
     row=intent["row"]
     new_ref=intent["reference"]
+    params=form_params(url,new_ref)
+    if params is None:
+        return False
+    clean_url,ref_in_query=params
+    target=urlsplit(clean_url)
     if (new_ref.casefold()==row["ref"].casefold() or not re.fullmatch(r"[a-zA-Z0-9]{1,32}",new_ref)
             or any("/" in row[k] or row[k] in (".","..") for k in ("offer","action","ref"))):
         return False
@@ -233,9 +270,9 @@ def allows_creation(url, prefix, method, body, intent):
     data=body.get("session",body)
     if not isinstance(data,dict):
         return False
-    ids=("id","sessionId","externalId","internalId","idInterne","reference")
+    ids=FORM_IDS
     parents=(("trainingId","offerId"),("trainingActionId","actionId"))
-    if not any(k in data for k in ids) or (not nested and not scoped and not all(
+    if not (any(k in data or k in body for k in ids) or (nested and ref_in_query)) or (not nested and not scoped and not all(
             any(k in data for k in fields) for fields in parents)):
         return False
     for obj in (body,data):
@@ -680,7 +717,7 @@ class Catalogue:
         parsed=urlsplit(request.url)
         path=parsed.path[len(self.prefix):] if request.url.startswith(ORIGIN+self.prefix) else ""
         pieces=[unquote(p) for p in path.strip("/").split("/")]
-        fields=SCHEMA|{"session","siret","isActive","isOpenToRegistration","guaranteed","status","state",
+        fields=SCHEMA|FORM_IDS|{"session","siret","isActive","isOpenToRegistration","guaranteed","status","state",
                        "trainingActionId","identifier","code","registration","externalId","trainingSessionId"}
         row=self.intent["row"]
         details=data.get("session",data) if isinstance(data,dict) else {}
@@ -691,7 +728,28 @@ class Catalogue:
                 ("source",row["ref"]),("parent","_".join((row["offer"],row["action"]))),
                 ("full","_".join((row["offer"],row["action"],desired))))
                 if isinstance(value,str) and value in (s,SIRET+"_"+s)), "other")
-        self.diag["attempt"]={"route":[s if s in words else category(s) for s in pieces[:10]],
+        keys=fields|set(VALIDATION_FLAGS)|{"mode","isCreation","isUpdate","isDuplicate","duplicate",
+             "isDuplication","action","statusCode","sessionStatusCode","sourceSessionId","draftMode",
+             "validationMode","creationMode","isToValidate","trainingSession","isToBeValidated",
+             "finalize","validateTrainingSession","toBeValidated","sessionCode","sessionRef","ref",
+             "codeSession","isDraftMode","session","idExterne","referenceId","isValidatedSession"}
+        def safe_key(k):
+            return k if k in keys else "other"
+        def kind(v):
+            if isinstance(v,str) and v in ("true","false","VALIDATED","VALID","VALIDEE","DRAFT","ACTIVE","CREATE","UPDATE"):
+                return v
+            if isinstance(v,dict):
+                return "object"
+            if isinstance(v,list):
+                return "array"
+            return category(v)
+        def identity_fields(obj):
+            return [[safe_key(k),kind(v)] for k,v in obj.items() if k in keys or category(v)!="other"][:22] if isinstance(obj,dict) else []
+        self.diag["attempt"]={"params":[[safe_key(k),kind(v)] for k,v in parse_qsl(parsed.query,keep_blank_values=True)[:6]],
+                "outer":identity_fields(data),"inner":identity_fields(details) if data is not details else [],
+                "dates":[session_date(details.get(k))==self.intent.get(field)
+                         for k,field in (("beginDate","start"),("endDate","end"))] if isinstance(details,dict) else [],
+                "route":[s if s in words else category(s) for s in pieces[:10]],
                 "method":request.method if request.method in ("POST","PUT","PATCH","DELETE") else "other",
                 "query":bool(parsed.query),"fields":visible,
                 "ids":{k:category(details[k]) for k in visible if k.lower().endswith("id")}}
@@ -709,7 +767,7 @@ class Catalogue:
                 if not allows_creation(request.url,self.prefix,request.method,data,self.intent):
                     return False
             else:
-                address=form_url(request.url) if self.operation=="update" else request.url
+                address=form_url(request.url,self.intent["row"]["ref"]) if self.operation=="update" else request.url
                 suffix = match_path(address, self.prefix, self.intent["row"], witnessed=self.witnessed)
                 if suffix is None or not allows_body(self.operation, suffix, request.method,data,self.intent):
                     return False
@@ -792,10 +850,10 @@ class Catalogue:
         self.diag["catalogue_links"] = self.page.locator('a[href*="catalog" i]').count()
         self.diag["catalogue_labels"] = self.page.get_by_text(re.compile("catalogue",re.I)).filter(visible=True).count()
         target = catalogue_target(self.page, self.diag)
-        if (not target and not link.count() and not self.diag["catalogue_links"] and self.operation=="check"
+        if (not target and not link.count() and not self.diag["catalogue_links"] and not self.armed
                 and not self.sent and scope(self.page.url)):
             # An individual 5xx can replace the catalogue with a private error
-            # screen. Re-enter the standard workspace on a *new* read. The
+            # screen. Re-enter the standard workspace before a fresh read. The
             # day worker must still own the authenticated tab. No login here.
             from edof_server_browser import LIST_URL
             self.diag["stage"]="workspace"
@@ -1471,17 +1529,74 @@ class Catalogue:
         if fixed.count()==1 and fixed.is_enabled() and not fixed.is_checked():
             fixed.check(timeout=3000)
 
+    def session_menu(self, item):
+        """Keep the operations control tied to the same visible session.
+
+        In a long list the card can be redrawn, and the operations wrapper
+        can have a zero-sized box even when its label is visible. Position
+        the verified ID first. Never choose a different card by proximity.
+        """
+        number=item["i"]
+        selector=f'[data-ia-edof="menu-{number}"]'
+        for attempt in range(3):
+            records=self.scan()["records"]
+            matching=[r for r in records if r["kind"]=="session" and r["ref"]==item["ref"] and r["menu"]]
+            if len(matching)!=1 or matching[0]["i"]!=number or matching[0]["line"]!=item["line"]:
+                raise Incomplete
+            info=self.page.evaluate(r"""n=>{
+              const hit=document.querySelector('[data-ia-edof-hit="'+n+'"]');
+              const trigger=document.querySelector('[data-ia-edof="menu-'+n+'"]');
+              if(!hit)return {};
+              const active=e=>e && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden' &&
+                !e.closest('[hidden],[inert],.disabled,:disabled,[disabled],[aria-disabled=true]');
+              const box=e=>active(e)&&[...e.getClientRects()].some(r=>r.height>0 && r.width>0);
+              const label=e=>(e.getAttribute('aria-label')||e.innerText||e.title||'').trim();
+              const isMenu=e=>/^op[eé]rations?(?:\s*(?:arrow_drop_down|expand_more|keyboard_arrow_down|▾|▼))?$/i.test(label(e));
+              const out={hit:true,tag:trigger?.tagName,box:!!box(trigger),active:!!active(trigger)};
+              for(let p=hit;p&&p!==document.body;p=p.parentElement){
+                if(p.querySelectorAll('[data-ia-edof-hit]').length>1)break;
+                if(!trigger||!p.contains(trigger))continue;
+                out.bound=true;
+                if(!active(trigger))break;
+                if(!box(trigger)){
+                  const items=[...trigger.querySelectorAll('*')].filter(e=>box(e)&&isMenu(e));
+                  const labels=items.filter(e=>!items.some(other=>other!==e && e.contains(other)));
+                  out.labels=labels.length;
+                  if(labels.length===1){
+                    trigger.removeAttribute('data-ia-edof');
+                    labels[0].setAttribute('data-ia-edof','menu-'+n);
+                    out.box=true;
+                  }
+                }
+                break;
+              }
+              return out;
+            }""",number)
+            self.diag.setdefault("menu_checks",[]).append(info)
+            menu=self.page.locator(selector)
+            if info.get("bound") and info.get("box") and menu.count()==1 and menu.is_visible():
+                return menu
+            if attempt==2:
+                break
+            self.diag["step"]="position"
+            hit=self.page.locator(f'[data-ia-edof-hit="{number}"]')
+            if hit.count()==1:
+                hit.evaluate("e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})",timeout=1800)
+                if attempt:
+                    try:
+                        hit.hover(timeout=1400)
+                    except Exception:
+                        self.guard()
+            self.page.wait_for_timeout(450)
+        raise Incomplete
+
     def change(self, item):
         self.diag["stage"] = "operation"
         self.diag["step"]="menu"
         if self.operation in ("create","update"):
-            # The list can finish animating after the private read. A new
-            # visible card must have the same ref, index, dates and menu.
-            records=self.scan()["records"]
-            matching=[r for r in records if r["kind"]=="session" and r["ref"]==item["ref"] and r["menu"]]
-            if len(matching)!=1 or matching[0]["i"]!=item["i"] or matching[0]["line"]!=item["line"]:
-                raise Incomplete
-        menu = self.control("menu", item["i"])
+            menu=self.session_menu(item)
+        else:
+            menu=self.control("menu", item["i"])
         self.diag["trigger_tag"]=menu.evaluate("e=>e.tagName")
         text = MENU[self.operation]
         if menu.evaluate("e => e.tagName") == "SELECT":

@@ -44,6 +44,17 @@ def test_creation_only_scoped_post_to_collection():
         return portal.allows_creation(url,PREFIX,method,data,intent)
     assert permitted() and permitted(url=BASE+"sessions")
     assert permitted(url=TARGET+"?validate=true")
+    dates=dict(beginDate=NEW["start"],endDate=NEW["end"],guaranteed=False)
+    qualified=TARGET+"?sessionId="+NEW["reference"]
+    assert permitted(url=qualified,data=dates)
+    assert permitted(url=qualified+"&draft=false",data=dict(session=dates))
+    assert permitted(url=TARGET+"?validate=true",data=dict(session=dates,sessionId=NEW["reference"]))
+    for address in (TARGET,qualified+"&sessionId=PREV",TARGET+"?sessionId=PREV",qualified+"&open=true",
+                    qualified+"&draft=true",qualified+"&statusCode=ACTIVE",qualified+"&newSessionId=OTHER",
+                    qualified+"&xyz=123",qualified.replace("PARIS/","OTHER/")):
+        assert not permitted(url=address,data=dates)
+    for conflict in (dict(sessionId="PREV"),dict(id="OTHER"),dict(beginDate=ROW["start"]),dict(isOpen=True)):
+        assert not permitted(url=qualified,data=dict(dates,**conflict))
     assert not permitted(url=TARGET+"?validate=true&open=true")
     assert not permitted(url=TARGET+"?draft=true")
     assert permitted(url=BASE+"actions/"+portal.SIRET+"_OF_PARIS/sessions")
@@ -121,7 +132,7 @@ function save(){
 </script>""".replace("BASEURL",BASE).replace("COLLECTION",TARGET)
 
 
-@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True)])
+@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True),(False,"query")])
 def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hover):
     pw=pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
@@ -144,6 +155,11 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
             html=html.replace('onclick="menu()"','onmouseenter="menu()"').replace(
                 'onclick="duplicate()">Dupliquer</button>', 'onclick="duplicate()"><i>content_copy</i> Dupliquer la session</button>').replace(
                 '<button onclick="save()">Valider</button>', '<a onclick="save()"><i>check_circle_outline</i> Valider la session</a>')
+        if hover=="query":
+            html=html.replace('<button onmouseenter="menu()">Opérations</button>',
+                '<div class="dropdown-toggle" style="height:0" onmouseenter="menu()"><span>Opérations</span></div>')
+            html=html.replace('fetch(path,{method:"POST"', 'fetch(path+"?sessionId="+fields[0].value+"&validate=true",{method:"POST"')
+            html=html.replace("id:fields[0].value,","")
         writes=[]
         def intercept(route):
             req=route.request
@@ -160,7 +176,11 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
             if not gate.allows(req):
                 return route.abort()
             writes.append(req.method)
-            data.append(req.post_data_json)
+            posted=req.post_data_json
+            if hover=="query":
+                assert req.url==TARGET+"?sessionId="+NEW["reference"]+"&validate=true"
+                posted["id"]=NEW["reference"]
+            data.append(posted)
             return route.fulfill(status=201,json={})
         page.route("**/*",intercept)
         page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")

@@ -24,7 +24,9 @@
   const records = [];
   document.querySelectorAll('[data-ia-edof-last]').forEach(e => e.removeAttribute('data-ia-edof-last'));
   document.querySelectorAll('[data-ia-edof]').forEach(e => e.removeAttribute('data-ia-edof'));
+  document.querySelectorAll('[data-ia-edof-hit]').forEach(e => e.removeAttribute('data-ia-edof-hit'));
   for (const [i,hit] of hits.entries()) {
+    hit.setAttribute('data-ia-edof-hit',i);
     let line, opener, menu, title, fallback;
     const ref = id.exec(clean(hit.innerText))[1];
     for (let p = hit; p && p !== document.body; p = p.parentElement) {
