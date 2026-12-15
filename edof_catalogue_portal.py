@@ -238,6 +238,12 @@ def location_of(obj):
 
 def course_of(title, reference):
     name = course_key(title)
+    # The catalogue title can describe the same occupation for a MAC and
+    # for the initial qualification. Do not mix their sessions or controls.
+    ref = normalized(reference).replace(" ","")
+    if name in ("APS","A3P") and (re.fullmatch(r"mac(?:aps|apr|a3p)(?:sst)?(?:20\d\d)?",ref)
+            or re.search(r"\bmac\b|\bmaintien (?:et )?actualisation\b|\brecyclage\b",normalized(title))):
+        return "MAC "+name
     if name and name not in ("SSIAP","SST"):
         return name
     # Some catalogue titles only spell out the qualification. Keep combined
@@ -295,8 +301,8 @@ def from_payload(body):
         if not isinstance(offer,dict):
             continue
         title = pick(offer,"title","trainingTitle","name","label","intitule","intituleFormation")
-        course = course_key(title)
         offer_id = object_reference(offer, "trainingId")
+        course = course_of(title,offer_id)
         if course not in COURSES or not offer_id:
             continue
         for action in children_of(offer,"actions","trainingActions","trainingActionList","actionList","listeActions"):
@@ -534,6 +540,17 @@ class Catalogue:
                 if pair in self.by_action or self.action_counts.get(pair)==0 or pair in self.failed_lists:
                     continue
                 sessions = self.pages.more("sessions",pair)
+                if sessions==[] and pair not in self.action_counts:
+                    # An action without a counter may genuinely be empty.
+                    # Require an explicit unfiltered GET for both exact IDs.
+                    example = self.pages.examples.get("sessions")
+                    if example:
+                        from edof_catalogue_pages import parent_url
+                        url = parent_url(example[0].url,example[1],pair)
+                        if url and not urlsplit(url).query:
+                            segments = [unquote(v).removeprefix(SIRET+"_") for v in urlsplit(url).path.split("/")]
+                            if ref!=action and ref in segments and action in segments:
+                                self.unpaged[pair] = 0
                 if sessions:
                     item = dict(ref=action,line=self.parent_lines.get(pair,""))
                     self.capture_descriptions(sessions,stage="sessions",source=source,item=item)
@@ -938,7 +955,7 @@ class Catalogue:
                 seen.add(offer["ref"])
                 self.offer_counts[offer["ref"]] = offer["count"]
                 self.diag["offers"] += 1
-                offer["course"] = course_key(re.split(r"\bID\s*:", offer["line"], flags=re.I)[0] or offer["title"])
+                offer["course"] = course_of(re.split(r"\bID\s*:", offer["line"], flags=re.I)[0] or offer["title"],offer["ref"])
                 if self.descriptions.get(offer["ref"]):
                     offer["course"] = course_of(self.descriptions[offer["ref"]],offer["ref"]) or offer["course"]
                 if not offer["course"]:

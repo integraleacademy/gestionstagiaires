@@ -808,3 +808,43 @@ def test_sibling_without_a_counter_is_not_a_session(tmp_path):
         assert [r["ref"] for r in vault.get(jobs.SNAPSHOT)["rows"]]==["S27"]
         assert history==["GET"]*4 and not check.sent
         browser.close()
+
+
+@pytest.mark.parametrize("title,reference,expected",[
+    ("Agent de protection rapprochée", "macaprsst", "MAC A3P"),
+    ("Agent de protection physique des personnes", "MAC-APR-SST", "MAC A3P"),
+    ("MAC APR avec SST", "ref2027", "MAC A3P"),
+    ("Maintien et actualisation des compétences en protection rapprochée", "ref2027", "MAC A3P"),
+    ("Agent de protection rapprochée", "apr2024", "A3P"),
+    ("TFP APS", "tfpaps", "APS"),
+    ("SSIAP 1 + SST","SSIAP12022","SSIAP 1 + SST"),
+])
+def test_separate_mac_from_initial_titles_and_references(title,reference,expected):
+    assert portal.course_of(title,reference)==expected
+    offer = dict(id=reference,title=title,actions=[dict(id="PUGET",city="Puget-sur-Argens",
+        sessions=[dict(id="A",beginDate=ROW["start"],endDate=ROW["end"])])])
+    rows = list(portal.from_payload({"items":[offer]}))
+    if expected.startswith("MAC "):
+        assert not rows
+    else:
+        assert len(rows)==1 and rows[0]["course"]==expected
+
+
+def test_unfiltered_empty_list_requires_both_known_parents():
+    def get(url,**kwargs):
+        return SimpleNamespace(status=200,url=url,body=lambda:b"[]",dispose=lambda:None)
+    gate=portal.Catalogue(SimpleNamespace(url=portal.ORIGIN+"/espace-prive/html/#/catalogue"),
+        dict(intent=dict(operation="check")),None,PREFIX,lambda _:None,client=SimpleNamespace(get=get))
+    gate.descriptions={"SSIAP1":"SSIAP 1 + SST","ref":"Agent de protection rapprochée"}
+    gate.action_ids={"SSIAP1":{"PUGET"},"ref":{"A2"}}
+    gate.total=2
+    gate.offer_counts={"SSIAP1":1,"ref":1}
+    gate.by_action[("SSIAP1","PUGET")]={"S27":ROW}
+    gate.action_counts[("SSIAP1","PUGET")]=1
+    sample=SimpleNamespace(method="GET",url=BASE+"trainings/SSIAP1/actions/PUGET/sessions",all_headers=lambda:{})
+    gate.pages.remember("sessions",sample,("SSIAP1","PUGET"),1)
+    assert not gate.verified_tree([ROW])
+    gate.additional_lists()
+    assert gate.verified_tree([ROW])
+    gate.action_counts[("ref","A2")]=1
+    assert not gate.verified_tree([ROW])
