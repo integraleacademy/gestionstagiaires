@@ -28,8 +28,15 @@ ERRORS = {
     'credentials': 'Connexion refusée. Vérifiez le mot de passe Chorus Pro pour reprendre la synchronisation.',
     'login': 'Connexion non confirmée. Vérifiez votre accès au portail avant de relancer.',
     'otp': 'Le code de connexion n’a pas pu être validé. Vérifiez la réception du courriel Chorus Pro.',
+    'otp_submit': 'Le formulaire Chorus Pro n’a pas permis de valider le code reçu.',
+    'otp_redirect': 'Chorus Pro n’a pas confirmé le retour au portail après la saisie du code.',
+    'portal_return': 'La redirection vers le portail Chorus Pro n’a pas abouti.',
+    'signed_out': 'Le service Factures émises demande à nouveau une connexion.',
+    'invoices_page': 'Le service Factures émises n’a pas affiché le formulaire de recherche.',
     'mail': 'Vérifiez la connexion Gmail dans Intégrale EDOF.',
     'search': 'La recherche des factures émises n’a pas abouti sur Chorus Pro.',
+    'results': 'Chorus Pro n’a pas affiché le tableau des factures émises.',
+    'download': 'Le téléchargement du relevé Chorus Pro n’a pas abouti.',
     'scope': 'La recherche pour Intégrale Sécurité Formations n’a pas pu être vérifiée.',
     'export': 'L’export Chorus Pro est incomplet ou incompatible. Les données précédentes restent disponibles.',
     'timeout': 'Le portail n’a pas répondu dans le délai prévu.',
@@ -82,6 +89,7 @@ def view(host, db, rows):
     data = dict(enabled=bool(state['sealed']), busy=bool(state['job'] or state['requested']),
                 success=state['success'], source=state['source'], hour=HOUR,
                 error=ERRORS.get(state['error'], ''), paused=state['error'] in PAUSE,
+                retry=bool(state['sealed'] and state['error'] != 'credentials'),
                 manage=admin, worker=worker_ready(host))
     if admin:
         data.update(items=items, changes=state['changes'], skipped=state['skipped'],

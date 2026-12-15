@@ -80,6 +80,8 @@ def auth_form(page, *, second=False):
 
 
 def login(page, config):
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+
     page.goto(PORTAL + '/aife_csm', wait_until='domcontentloaded')
     page.locator('#login_button').click()
     page.locator('input[type=password]:visible').wait_for()
@@ -102,10 +104,31 @@ def login(page, config):
             raise Stop('otp')
         code = inbox.wait_for_code(started, timeout=70)
         form = auth_form(page, second=True)
-        field.fill(code)
-        form.locator('#submit').click()
-    page.wait_for_url(PORTAL + '/**', wait_until='domcontentloaded')
-    page.locator('#profile-dropdown').wait_for()
+        try:
+            # The IdP can enable submission from its keyboard validation
+            # handler. Send the six digits once, in the verified form.
+            field.press_sequentially(code, delay=45, timeout=8000)
+            if origin(page.url) == IDP and form.locator('#submit').count():
+                if form.locator('#submit').is_disabled():
+                    field.press('Tab', timeout=3000)
+                form = auth_form(page, second=True)
+                form.locator('#submit').click(timeout=15000)
+        except BrowserTimeout:
+            if origin(page.url) == IDP:
+                raise Stop('otp_submit') from None
+    try:
+        page.wait_for_url(PORTAL + '/**', wait_until='domcontentloaded', timeout=35000)
+    except BrowserTimeout:
+        raise Stop('otp_redirect' if origin(page.url) == IDP else 'portal_return') from None
+    # The account menu is responsive and may be hidden or absent. The
+    # authenticated invoice search below is the authoritative access check.
+    # Allow the portal to finish its SSO redirects before following its link.
+    try:
+        page.locator('#profile-dropdown, a[href="' + ISSUED + '"]').first.wait_for(
+            state='attached', timeout=12000)
+    except BrowserTimeout:
+        if origin(page.url) != PORTAL:
+            raise Stop('portal_return') from None
 
 
 def check_search(page):
@@ -120,9 +143,14 @@ def check_search(page):
 
 
 def read_invoices(page):
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+
     # The portal's official deep link uses the SSO session we just opened.
     page.goto(ISSUED, wait_until='domcontentloaded')
-    page.locator(CRITERIA + 'BoutonRechercher').wait_for()
+    try:
+        page.locator(CRITERIA + 'BoutonRechercher').wait_for()
+    except BrowserTimeout:
+        raise Stop('signed_out' if origin(page.url) in (IDP, PORTAL) else 'invoices_page') from None
     if origin(page.url) != CPRO:
         raise Stop('scope')
     english = page.get_by_role('button', name=re.compile('English language', re.I))
@@ -130,7 +158,11 @@ def read_invoices(page):
         english.first.click()
         page.get_by_role('button', name=re.compile('Langue française', re.I)).click()
         page.get_by_role('button', name='Rechercher', exact=True).first.wait_for()
-    page.locator(CRITERIA + 'Destinataire_Tous').check()
+    # Selecting the radio posts the form and replaces its DOM. A .check()
+    # can fail when Playwright re-checks a detached pre-navigation element.
+    all_recipients = page.locator(CRITERIA + 'Destinataire_Tous')
+    if not all_recipients.is_checked():
+        all_recipients.click()
     # Both filter controls can refresh the search form. Settle the updated DOM
     # before selecting the issuer, then verify every criterion again on results.
     page.wait_for_load_state('load')
@@ -140,20 +172,27 @@ def read_invoices(page):
                if label.strip().startswith(SIRET + ' -')]
     if len(options) != 1:
         raise Stop('scope')
-    supplier.select_option(label=options[0].strip())
+    if not supplier.locator('option:checked').inner_text().strip().startswith(SIRET + ' -'):
+        supplier.select_option(label=options[0].strip())
     page.wait_for_load_state('load')
     page.wait_for_function("() => !window.jQuery || !window.jQuery.active", timeout=12000)
     check_search(page)
     page.locator(CRITERIA + 'BoutonRechercher').click()
     results = page.locator(RESULTS)
-    results.locator('#SyntheseDemandePaiement_Resultat_tableau').wait_for()
+    try:
+        results.locator('#SyntheseDemandePaiement_Resultat_tableau').wait_for()
+    except BrowserTimeout:
+        raise Stop('results') from None
     check_search(page)
     counts = re.findall(r'lignes?\s+par\s+page\s*\(\s*([\d\s]+)\s+ligne', results.inner_text(), re.I)
     if not counts or len(set(counts)) != 1:
         raise Incomplete
     expected = int(''.join(counts[0].split()))
-    with page.expect_download(timeout=40000) as event:
-        results.get_by_role('link', name=re.compile(r'Exporter les résultats', re.I)).click()
+    try:
+        with page.expect_download(timeout=40000) as event:
+            results.get_by_role('link', name=re.compile(r'Exporter les résultats', re.I)).click()
+    except BrowserTimeout:
+        raise Stop('download') from None
     export = event.value
     path = export.path()
     if origin(export.url) != CPRO or not path or path.stat().st_size > MAX_BYTES:
@@ -167,7 +206,7 @@ def run(config):
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
-            ctx = browser.new_context(locale='fr-FR', timezone_id='Europe/Paris',
+            ctx = browser.new_context(locale='fr-FR', timezone_id='Europe/Paris', viewport={'width': 1440, 'height': 950},
                                       service_workers='block', accept_downloads=True)
             def guard(route):
                 req = route.request
@@ -185,7 +224,10 @@ def run(config):
             stage = 'login'
             login(page, config)
             stage = 'search'
-            items, skipped = read_invoices(page)
+            # The portal opens Factures émises in a separate tab.
+            invoices_page = ctx.new_page()
+            invoices_page.set_default_timeout(30000)
+            items, skipped = read_invoices(invoices_page)
             ctx.close()
             browser.close()
             return dict(invoices=items, skipped=skipped)

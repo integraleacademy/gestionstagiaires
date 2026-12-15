@@ -218,7 +218,28 @@ def test_error_leaves_records_and_no_automatic_credentials_retry(client, monkeyp
         assert sync.control(db)['source'] == 'initial'
         assert len(portal.annotate(db, [])) == 1
     assert fetch.call_count == 1
-    assert client.get(BASE).json['portal']['paused']
+    state = client.get(BASE).json['portal']
+    assert state['paused'] and not state['retry']
+
+
+def test_manual_resume_without_resubmitting_credentials(client, monkeypatch):
+    assert command(client).status_code == 200
+    with billing.database(host) as db:
+        db.execute("UPDATE portal_control SET requested=0, attempt=?, error='login'", (STAMP,))
+        original = sync.control(db)['sealed']
+    state = client.get(BASE).json['portal']
+    assert state['paused'] and state['retry']
+    assert client.post(BASE+'/portal/command', headers=HEADERS, json={'action':'sync'}).status_code == 200
+    with billing.database(host) as db:
+        assert sync.control(db)['sealed'] == original
+    items, skipped = portal.parse_export(export(invoice()))
+    fetch = Mock(return_value=dict(invoices=items, skipped=skipped))
+    monkeypatch.setattr(sync, 'fetch', fetch)
+    sync.tick(host)
+    sync.tick(host)
+    state = client.get(BASE).json['portal']
+    assert state['source'] == 'portal' and not state['paused'] and not state['error']
+    assert fetch.call_count == 1
 
 
 def test_one_complete_consultation(client, monkeypatch):
@@ -251,7 +272,8 @@ def test_only_fresh_mail_for_this_portal_and_account(case):
     assert mail.extract_code(message, ACCOUNT, start, issuer=browser.ChorusMail) == ('123456' if case == 'ok' else None)
 
 
-def test_chromium_issued_invoice_search_and_csv(monkeypatch):
+@pytest.mark.parametrize('responsive', (False, True))
+def test_chromium_issued_invoice_search_and_csv(monkeypatch, responsive):
     pw = pytest.importorskip('playwright.sync_api')
     with pw.sync_playwright() as runtime:
         exe = os.getenv('EDOF_TEST_CHROMIUM')
@@ -282,6 +304,12 @@ def test_chromium_issued_invoice_search_and_csv(monkeypatch):
             browser.PORTAL+'/navpage.do': '<button id="profile-dropdown">Profil</button>',
             browser.ISSUED: search,
         }
+        if responsive:
+            routes[action] = f'''<form method="post" action="{action}?confirm">
+                <input type="text" onkeyup="document.querySelector('#submit').disabled=this.value.length!==6">
+                <button disabled id="submit">Valider</button></form>'''
+            routes[browser.PORTAL+'/navpage.do'] = f'''<button hidden id="profile-dropdown">Profil</button>
+                <a target="_blank" href="{browser.ISSUED}">Factures émises</a>'''
         seen=[]
         def intercept(route):
             url = route.request.url
@@ -294,7 +322,7 @@ def test_chromium_issued_invoice_search_and_csv(monkeypatch):
         ctx.route('**/*', intercept)
         monkeypatch.setattr(browser,'Inbox',lambda *a:SimpleNamespace(wait_for_code=lambda *a,**kw:'123456'))
         browser.login(page, dict(account=ACCOUNT, password='test',access='example'))
-        items, _ = browser.read_invoices(page)
+        items, _ = browser.read_invoices(ctx.new_page() if responsive else page)
         assert items[0]['number'] == 'FV-1' and set(seen) <= set(routes) | {browser.ISSUED+'?export'}
         launch.close()
 
