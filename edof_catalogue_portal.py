@@ -377,6 +377,7 @@ class Catalogue:
         self.offer_counts = {}
         self.action_counts = {}
         self.unpaged = {}
+        self.sibling_cards = {}
         self.conflicts = set()
         self.failed_lists = set()
 
@@ -601,12 +602,19 @@ class Catalogue:
         # Keep the header only if its ID and position match the control
         # clicked in this exact page. Never reconstruct a session or its menu.
         records = view["records"]
+        enclosing = None
         for pos, entry in enumerate(records):
             original = self.headers.get((entry["i"],entry["ref"]))
+            if self.operation=="check" and not original:
+                # Expanding the preceding action shifts later siblings down.
+                # Require the same parent, exact text and private action ID.
+                original=self.sibling_cards.get((enclosing,entry["ref"],entry["line"]))
             if original and original["kind"] in ("offer","action"):
                 if entry["kind"] != original["kind"]:
                     self.diag["restored"] = self.diag.get("restored",0)+1
                 records[pos] = dict(original,opener=entry["opener"],menu=entry["menu"])
+            if records[pos]["kind"]=="offer":
+                enclosing=records[pos]["ref"]
         self.diag["unclassified"] = sum(r["kind"]=="unclassified" for r in records)
         self.diag.update({k: view[k] for k in ("ops", "ids", "pager", "next")})
         self.diag["records"] = len(view["records"])
@@ -636,6 +644,7 @@ class Catalogue:
         self.places.clear()
         self.action_ids.clear()
         self.unpaged.clear()
+        self.sibling_cards.clear()
         self.offer_counts.clear()
         self.action_counts.clear()
         self.parent_lines.clear()
@@ -745,7 +754,13 @@ class Catalogue:
                 v = {"records": records[index+1:stop]}
             return self.children(v, kind, ref)
         view = self.scan()
-        if row["count"] and not children(view):
+        opened = children(view)
+        if parent and self.operation=="check" and (parent,ref) not in self.by_action:
+            # A second action without a numeric counter can look like a
+            # session. It must not suppress the read of the first action.
+            siblings = self.action_ids.get(parent, set()) - {ref}
+            opened = [r for r in opened if r["ref"] not in siblings or dates(r["line"])[0]]
+        if row["count"] and not opened:
             candidates = ([r for r in view["records"] if r["kind"] == kind] if not parent else self.children(view,"offer",parent))
             same = [r for r in candidates if r["ref"] == ref]
             if len(same) != 1 or not same[0]["opener"]:
@@ -760,6 +775,25 @@ class Catalogue:
                 return bool(found) or (kind=="action" and bool(self.by_action.get((parent,ref))))
             view = self.wait(ready, 8)
         result = children(view)
+        if self.operation=="check" and kind=="offer":
+            # Only trust sibling IDs supplied for this exact offer. An
+            # unnumbered action is a boundary, not evidence of zero dates.
+            known = self.action_ids.get(ref,set())
+            shown = {r["ref"] for r in result}
+            if known and shown < known and len(known)==row["count"]:
+                records=view["records"]
+                start=next(i for i,r in enumerate(records) if r["kind"]=="offer" and r["ref"]==ref)
+                end=next((i for i in range(start+1,len(records)) if records[i]["kind"]=="offer"),len(records))
+                for missing in known-shown:
+                    candidates=[r for r in records[start+1:end] if r["ref"]==missing]
+                    if len(candidates)!=1 or dates(candidates[0]["line"])[0]:
+                        continue
+                    card = candidates[0]
+                    no_dates = re.search(r"\b(?:aucune|pas de) session[s]?[.!]?$",card["line"].strip(),re.I)
+                    card.update(kind="action",count=0 if no_dates else None,opener=False)
+                    self.sibling_cards[(ref,missing,card["line"])]=dict(card)
+                    self.diag["sibling_headers"]=self.diag.get("sibling_headers",0)+1
+                result=children(view)
         if kind=="action" and self.operation!="check":
             # A change always needs the real visible menu. Reveal a later
             # session only inside its own action after a fresh private match.
@@ -937,6 +971,9 @@ class Catalogue:
                     if target and target["action"] != action["ref"]:
                         continue
                     self.parent_lines[offer["ref"],action["ref"]] = action["line"]
+                    if self.operation=="check" and action["count"] is None:
+                        complete=False
+                        continue
                     self.action_counts[offer["ref"],action["ref"]] = action["count"]
                     self.diag["actions"] += 1
                     self.diag["stage"] = "sessions"
@@ -994,6 +1031,7 @@ class Catalogue:
             if current["next"] != 1:
                 raise Incomplete
             self.headers.clear()
+            self.sibling_cards.clear()
             self.page_number += 1
             one(self.page.locator('[data-ia-edof="next"]')).click(timeout=5000)
             view = self.wait(lambda v: any(r["kind"] == "offer" and r["ref"] not in seen for r in v["records"]),18)

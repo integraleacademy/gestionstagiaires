@@ -751,3 +751,60 @@ def test_next_read_reenters_private_workspace_after_error(tmp_path):
         assert gate.diag["workspace_restored"] and vault.get(jobs.SNAPSHOT)["rows"]==[ROW]
         assert set(history)=={"GET"} and not gate.sent
         browser.close()
+
+
+def test_sibling_without_a_counter_is_not_a_session(tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        history = []
+        doc = """<!doctype html><meta charset="utf-8">
+        <button onclick="catalog()">Voir le catalogue</button><main></main>
+        <script>
+        const list = 'BASEURL', root = document.querySelector("main")
+        async function catalog(){
+          await fetch(list+'trainings')
+          root.innerHTML='<header>Formation SSIAP 1 + SST <span>ID : SSIAP1</span><button onclick="actions()">2 actions</button></header><main id="actions"></main>'
+        }
+        async function actions() {
+          await fetch(list+'trainings/SSIAP1/actions')
+          document.querySelector('#actions').innerHTML =
+            '<article>Puget-sur-Argens <span>ID : PUGET</span><button onclick="sessions()">1 session</button></article>' +
+            '<section id="rows"></section><article>Paris <span>ID : PARIS</span> Mise à jour le 02/01/2099 · Aucune session</article>'
+        }
+        async function sessions() {
+          await fetch(list+'trainings/SSIAP1/actions/PUGET/sessions')
+          document.querySelector('#rows').innerHTML='<article>Du 03/01/2099 au 15/01/2099 <span>ID : S27</span> Active Ouverte</article>'
+        }
+        </script>""".replace("BASEURL", BASE)
+        def fake(route):
+            history.append(route.request.method)
+            url = route.request.url
+            if url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+            if url==BASE+"trainings":
+                return route.fulfill(json={"trainings":[dict(id="SSIAP1",title="SSIAP 1 + SST")],"totalCount":1})
+            if url.endswith("/actions"):
+                return route.fulfill(json=[dict(id=name,trainingId="SSIAP1") for name in ("PUGET","PARIS")])
+            if url.endswith("/sessions"):
+                return route.fulfill(json=[dict(id="S27",trainingId="SSIAP1",actionId="PUGET",
+                    beginDate=ROW["start"],endDate=ROW["end"])])
+            return route.abort()
+        page.route("**/*",fake)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        check = portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,
+                                 PREFIX,lambda _:None)
+        page.on("response",check.capture)
+        result = check.run()
+        assert result=="catalogue_ready", check.metrics()
+        assert check.diag["sibling_headers"]==1
+        assert [r["ref"] for r in vault.get(jobs.SNAPSHOT)["rows"]]==["S27"]
+        assert history==["GET"]*4 and not check.sent
+        browser.close()
