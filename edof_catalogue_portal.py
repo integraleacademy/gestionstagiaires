@@ -238,6 +238,14 @@ def location_of(obj):
 
 def course_of(title, reference):
     name = course_key(title)
+    # These are recognised, distinct pathways. course_key deliberately
+    # returns no initial qualification for them. Do not treat them as
+    # unknown initial offers, even if the reference names a SSIAP level.
+    title_text = normalized(title)
+    if re.search(r"\bmodules? complementaires?\b",title_text):
+        return "Module complémentaire"
+    if re.search(r"\bpar equivalences?\b",title_text):
+        return "Par équivalence"
     # The catalogue title can describe the same occupation for a MAC and
     # for the initial qualification. Do not mix their sessions or controls.
     ref = normalized(reference).replace(" ","")
@@ -411,6 +419,9 @@ class Catalogue:
         # The total of the offer list helps detect collapsed or paginated results.
         reading_total = self.diag["stage"] == "offers" and self.total is None
         stage = self.diag["stage"]
+        # response.body() may finish after the next card has opened.
+        # Associate this GET with the stage and parents at response time.
+        source, item = self.current_offer, self.current_action
         report = self.diag.setdefault("schema", {})
         try:
             raw = response.body()
@@ -422,7 +433,8 @@ class Catalogue:
             if reading_total and isinstance(body, dict) and isinstance(body.get("items"), list) and type(body.get("numberOfItems")) is int:
                 self.total = body["numberOfItems"]
                 self.diag["total"] = self.total
-            self.capture_descriptions(body, response.request)
+            if stage not in ("actions","sessions") or (source and (stage=="actions" or item)):
+                self.capture_descriptions(body,response.request,stage=stage,source=source,item=item)
             if self.operation != "check":
                 self.witness(body)
             elif stage in ("offers","pagination","actions","sessions"):

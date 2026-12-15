@@ -890,3 +890,51 @@ def test_unfiltered_combined_key_can_identify_equal_offer_and_action_ids():
     assert not gate.verified_tree([ROW])
     assert gate.diag["coverage_gap"][:4]==["sessions","APS",1,0]
     assert "SAME" not in repr(gate.metrics())
+
+
+@pytest.mark.parametrize("title",[
+    "SSIAP 1 par équivalence",
+    "Module complémentaire SSIAP 1",
+    "Module complémentaire pour agent de protection rapprochée",
+])
+def test_complementary_pathways_are_identified_separately_from_initial_sessions(title):
+    gate=portal.Catalogue(None,dict(intent={"operation":"check"}),None,PREFIX,None)
+    gate.total=2
+    gate.descriptions={"SSIAP1":"SSIAP 1 + SST","SSIAP2":title}
+    gate.offer_counts={"SSIAP1":1,"SSIAP2":1}
+    gate.action_ids={"SSIAP1":{"PUGET"}}
+    gate.by_action[("SSIAP1","PUGET")]={"S27":ROW}
+    gate.action_counts[("SSIAP1","PUGET")]=1
+    assert portal.course_of(title,"SSIAP2") not in portal.COURSES
+    assert gate.verified_tree([ROW])
+    other=dict(id="SSIAP2",title=title,actions=[dict(id="PUGET",city="Puget-sur-Argens",
+        sessions=[dict(id="S27",beginDate=ROW["start"],endDate=ROW["end"])])])
+    assert not list(portal.from_payload({"items":[other]}))
+    gate.descriptions["SSIAP2"]="SSIAP 2"
+    assert not gate.verified_tree([ROW])
+    del gate.descriptions["SSIAP2"]
+    gate.descriptions["MISC"]="Protection rapproch."
+    gate.offer_counts["MISC"]=gate.offer_counts.pop("SSIAP2")
+    assert not gate.verified_tree([ROW])
+    assert gate.diag["coverage_gap"]==["course",False]
+
+
+def test_catalogue_get_keeps_its_original_scope_while_body_arrives():
+    gate=portal.Catalogue(None,dict(intent={"operation":"check"}),None,PREFIX,None)
+    gate.diag["stage"]="offers"
+    request=SimpleNamespace(method="GET",url=BASE+"trainings")
+    def first_page():
+        gate.diag["stage"]="actions"
+        gate.current_offer=dict(ref="F1",course="A3P",line="A3P")
+        return b'{"trainings":[{"id":"F1","title":"A3P"}],"totalCount":1}'
+    gate.capture(SimpleNamespace(request=request,url=request.url,status=200,body=first_page))
+    assert gate.descriptions=={"F1":"A3P"} and gate.total==1 and not gate.action_ids
+    gate.diag["stage"]="sessions"
+    gate.current_action=dict(ref="ONE",line="Puget")
+    def listing():
+        gate.current_offer=dict(ref="F2",course="A3P",line="A3P")
+        gate.current_action=dict(ref="TWO",line="Paris")
+        return b'[{"trainingId":"F1","actionId":"ONE","id":"S","beginDate":"2099-01-03","endDate":"2099-01-15"}]'
+    gate.capture(SimpleNamespace(request=request,url=BASE+"trainings/F1/actions/ONE/sessions",status=200,body=listing))
+    assert list(gate.by_action)==[("F1","ONE")]
+    assert gate.by_action[("F1","ONE")]["S"]["city"]=="puget"
