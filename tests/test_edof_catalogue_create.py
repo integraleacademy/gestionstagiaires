@@ -166,3 +166,28 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision):
         if not collision:
             assert vault.get(jobs.SNAPSHOT)["rows"][1]["ref"]==NEW["reference"]
         browser.close()
+
+
+def test_placeholder_cannot_replace_previous_catalogue(tmp_path,monkeypatch):
+    vault=Vault(tmp_path,connector_key("t"*40))
+    original=snapshot()
+    vault.put(jobs.SNAPSHOT,original)
+    gate=portal.Catalogue(SimpleNamespace(url=portal.ORIGIN+"/espace-prive/html/"),
+                       dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+    monkeypatch.setattr(gate,"traversal",lambda:([], True))
+    assert gate.run()=="catalogue_unavailable"
+    assert vault.get(jobs.SNAPSHOT)==original
+    assert not gate.sent
+
+
+def test_hidden_badge_never_overrides_an_observed_status_or_date():
+    hidden=dict(ROW,state="unknown",registration="unknown")
+    for op in ("create","update"):
+        assert portal.enrich_status(hidden,ROW,op)==ROW
+        for changes in (dict(state="brouillon"),dict(state="archivee"),dict(start="2099-01-05"),
+                        dict(ref="OTHER"),dict(city="puget"),dict(action="OTHER")):
+            assert portal.enrich_status(hidden,dict(ROW,**changes),op) is None
+        assert portal.enrich_status(ROW,dict(ROW,state="validee"),op) is None
+        assert portal.enrich_status(ROW,dict(ROW,registration="closed"),op) is None
+    for op in ("open","close","delete"):
+        assert portal.enrich_status(hidden,ROW,op) is None

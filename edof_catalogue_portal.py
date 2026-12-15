@@ -114,6 +114,22 @@ def label(text):
     return re.compile(r"^\s*" + re.escape(text).replace("’", "['’]") + r"\s*$", re.I)
 
 
+def enrich_status(expected, visible, operation):
+    """A collapsed list may omit the badge shown on the actual session.
+
+    Never permit a changed date, centre, identifier or previously known state.
+    For date edits and duplication only, allow the unique visible card to
+    supply a missing positive state. Do not copy drafts or archived sessions.
+    """
+    updated=dict(expected)
+    if operation in ("update","create") and visible.get("state") in ("validee","active"):
+        if expected["state"]=="unknown":
+            updated["state"]=visible["state"]
+        if expected["registration"]=="unknown" and visible["registration"] in ("open","closed"):
+            updated["registration"]=visible["registration"]
+    return updated if visible==updated else None
+
+
 def scope(url):
     return url.startswith(ORIGIN + "/espace-prive/")
 
@@ -808,7 +824,31 @@ class Catalogue:
             existing = self.scan()
             if existing["records"] or existing["empty"]:
                 self.page.reload(wait_until="domcontentloaded", timeout=25000)
-        view = self.wait(lambda view: self.reads > before and (any(r["kind"]=="offer" for r in view["records"]) or view["empty"]), 22)
+        # Angular briefly renders “0 formation” with an empty state while the
+        # GET is in flight. Never infer that a catalogue has been wiped from
+        # a placeholder, even when a different request has already succeeded.
+        def loaded(view):
+            return self.reads > before and any(r["kind"]=="offer" for r in view["records"])
+        try:
+            view = self.wait(loaded, 22)
+        except Incomplete:
+            # One same-session navigation when reloading the already open
+            # catalogue landed on an empty shell. No form interaction here.
+            if not target or self.armed or self.reads!=before or not scope(self.page.url):
+                raise
+            self.guard()
+            from edof_server_browser import LIST_URL
+            self.diag["stage"]="workspace"
+            self.page.goto(LIST_URL,wait_until="domcontentloaded",timeout=20000)
+            self.page.locator('a[href*="catalog" i]').first.wait_for(state="attached",timeout=12000)
+            self.guard()
+            if catalogue_target(self.page,self.diag)!=target:
+                raise Incomplete
+            self.diag["workspace_restored"]=True
+            self.diag["stage"]="offers"
+            before=self.reads
+            self.page.goto(target,wait_until="commit",timeout=18000)
+            view=self.wait(loaded,22)
         self.diag["first_page"] = [view["pager"],view["next"],bool(view.get("size")),view["total"]]
         self.total = self.total if self.total is not None else view["total"]
         # Prefer the portal's own rows-per-page setting, including for a
@@ -1009,7 +1049,7 @@ class Catalogue:
             self.diag["stage"] = "tree"
         seen, rows, valid, complete = set(), [], set(), True
         if view["empty"] and not view["ids"] and total == 0:
-            return [], True
+            raise Incomplete
         previous = []
         # Record all collapsed headers before expanding any individual offer.
         for record in view["records"]:
@@ -1132,6 +1172,8 @@ class Catalogue:
                             self.diag["difference"]=[k for k in ("offer","action","ref","course","start","end","state","registration","city")
                                                       if matches[0][0][k]!=target[k]]
                             self.diag["menu_found"]=bool(matches[0][1].get("menu"))
+                            self.diag["badges"]=[target["state"],matches[0][0]["state"],
+                                                 target["registration"],matches[0][0]["registration"]]
                         if self.operation=="create":
                             # Recheck the whole parent list, including collapsed dates,
                             # just before opening the portal's duplicate form.
@@ -1141,8 +1183,12 @@ class Catalogue:
                                            for r in details.values())):
                                 raise Incomplete
                         if (not complete or key(target) in self.conflicts or len(matches) != 1
-                                or matches[0][0] != target or not matches[0][1]["menu"]):
+                                or not matches[0][1]["menu"]):
                             raise Incomplete
+                        verified=enrich_status(target,matches[0][0],self.operation)
+                        if verified is None:
+                            raise Incomplete
+                        self.verified=verified
                         return matches[0][1], True
             if total is not None and len(seen)==total and (not view["next"] or self.diag.get("batches",[None])[-1]==total):
                 break
@@ -1248,7 +1294,9 @@ class Catalogue:
             except Incomplete:
                 pass
         result = self.partial_rows(rows)
-        if not complete and not result:
+        # A verified non-empty training tree may contain zero sessions
+        # immediately after a confirmed deletion of its last session.
+        if not result and not (self.sent and self.intent["operation"]=="delete" and complete and self.total):
             raise Incomplete
         if self.conflicts or self.failed_lists or len(result)!=len(rows) or any(not row["start"] for row in result):
             complete = False
@@ -1331,7 +1379,8 @@ class Catalogue:
                     raise Incomplete
             self.diag["step"]="validate"
             save = self.page.get_by_role("button", name=re.compile(r"^\s*enregistrer les modifications\s*$", re.I))
-            validate = self.page.get_by_role("button",name=label("Valider")).filter(visible=True)
+            validate = self.page.get_by_role("button",name=re.compile(
+                r"^\s*valider(?: (?:la session|les modifications|ma session))?\s*$",re.I)).filter(visible=True)
             if creating:
                 optional=self.page.locator('textarea:visible')
                 if optional.count()>1:
@@ -1339,7 +1388,7 @@ class Catalogue:
                 if optional.count()==1 and optional.input_value():
                     optional.fill("")
                 save=validate
-            elif self.intent["row"]["state"] in ("validee","active") and validate.count():
+            elif getattr(self,"verified",self.intent["row"])["state"] in ("validee","active") and validate.count():
                 # When both buttons exist the other button saves a draft.
                 save = validate
             save = one(save)
@@ -1385,17 +1434,23 @@ class Catalogue:
                 self.operation = operation
             self.save(rows, complete)
             matches = [r for r in rows if key(r) == key(target)]
+            # Missing information on a collapsed card is allowed only if
+            # it was also absent on the original list. Reject any observed
+            # change to a previously known state or registration status.
+            def same_status(row):
+                return all(row[k] in (target[k],self.verified[k]) for k in ("state","registration"))
             if self.operation=="create":
                 added=[r for r in rows if r["ref"]==self.intent["reference"] and
                        all(r[k]==target[k] for k in ("offer","action","course","city"))]
-                confirmed=(len(added)==1 and matches==[target] and
+                confirmed=(len(added)==1 and len(matches)==1 and same_status(matches[0]) and
+                           all(matches[0][k]==target[k] for k in ("start","end","city","course")) and
                            all(added[0][k]==self.intent[k] for k in ("start","end"))
                            and added[0]["state"] not in ("brouillon","archivee"))
             elif self.operation == "delete":
                 confirmed = complete and not matches
             elif len(matches) == 1 and self.operation == "update":
                 confirmed = (all(matches[0][k] == self.intent[k] for k in ("start", "end"))
-                             and all(matches[0][k] == target[k] for k in ("state","registration")))
+                             and all(matches[0][k]==target[k] for k in ("city","course")) and same_status(matches[0]))
             else:
                 confirmed = len(matches) == 1 and matches[0]["registration"] == ("open" if self.operation == "open" else "closed")
             return "catalogue_confirmed" if confirmed else "catalogue_uncertain"
@@ -1427,6 +1482,8 @@ class Catalogue:
                     if rows:
                         self.save(rows,False)
                         return "catalogue_partial"
+                return "catalogue_unavailable"
+            if self.diag["stage"] in ("workspace","menu","offers","open_menu","pagination"):
                 return "catalogue_unavailable"
             return "catalogue_blocked" if self.diag["stage"] == "operation" else "catalogue_stale"
         finally:
