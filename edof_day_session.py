@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 
 PARIS = ZoneInfo("Europe/Paris")
 POLL_SECONDS = 120
+PENDING_RETRY_SECONDS = 60
+TEMPORARY_LIST_ERRORS = frozenset({500, 502, 503, 504})
 OPEN_HOUR = 7
 CLOSE_HOUR = 19
 MAX_DAILY_LOGINS = 4

@@ -26,6 +26,7 @@ import edof_billing
 import edof_invoicing as invoicing
 import edof_session_clock as session_clock
 from edof_directory_batches import Cursor, BatchPending, PAGES_PER_BATCH
+from edof_day_session import LOGIN_RETRY_SECONDS, TEMPORARY_LIST_ERRORS
 from edof_traffic import Traffic, PacedContext
 
 from cpf_provider import on_production_service
@@ -611,6 +612,17 @@ def read_pending_with_private_session(context, witness, checkpoint=lambda: None,
                                      report if report is not None else {})
     except (ValueError, TypeError, AttributeError, OSError, BrowserError):
         return None
+
+
+def pending_failure_action(live, now):
+    """One early recheck, then renew the tab at most once per login cooldown."""
+    if not live.get("pending_failed"):
+        live["pending_failed"] = True
+        return "retry"
+    if now < live.get("pending_reopen_after", 0):
+        return "wait"
+    live["pending_reopen_after"] = now + LOGIN_RETRY_SECONDS
+    return "reopen"
 
 
 def exported_directory(page, source, checkpoint, progress, timeout_error, target_url=LIST_URL):
@@ -1527,8 +1539,10 @@ def _run_browser(spec, *, live=None, traffic=None):
                           {fid: contacts[fid] for fid in snapshot["rows"] if fid in contacts}, ttl=directory.TTL)
                 vault.put(directory.pending_key(spec["owner"]), snapshot, ttl=directory.TTL)
                 vault.put("browser", session_cookies(context.storage_state()), ttl=86400)
-                if live is not None and witness is not None:
-                    live["pending_witness"] = witness
+                if live is not None:
+                    live.pop("pending_failed", None)
+                    if witness is not None:
+                        live["pending_witness"] = witness
                 clock_event("verified", fresh=not reused)
                 progress("pending_verified")
                 # Serve an open enrolment before the optional catalogue and billing reads.
@@ -1760,12 +1774,22 @@ def _run_browser(spec, *, live=None, traffic=None):
                     pending = poll_pending(witness, report)
                     if pending is not None:
                         return save_pending(pending, witness, True)
-                    if report.get("http") in {500, 502, 503, 504}:
-                        # A temporary list failure is not an authentication failure.
-                        # Keep the tab for the next poll without certifying a read.
-                        live["pending_witness"] = witness
-                        return {"code":"pending_unavailable", "stage":stage, "fresh_session":False,
-                                "gmail_code_used":False, "diagnostics":{"directory":{**report, "failure":"http"}}}
+                    if report.get("http") in TEMPORARY_LIST_ERRORS:
+                        action = pending_failure_action(live, time.monotonic())
+                        if action != "reopen":
+                            # An isolated server error doesn't invalidate a private session.
+                            live["pending_witness"] = witness
+                            report.update(failure="http", retry_soon=action == "retry")
+                            return {"code":"pending_unavailable", "stage":stage, "fresh_session":False,
+                                    "gmail_code_used":False, "diagnostics":{"directory":report}}
+                        # Reopen through the regular same-tab flow. Only a new
+                        # private read may replace the failed request or advance the clock.
+                        checkpoint()
+                        live.pop("proposal_witness", None)
+                        private_witness = None
+                        signals.pop("workspace_status", None)
+                    else:
+                        live.pop("pending_failed", None)
 
             stage = "login_page"
             progress("opening_workspace")
@@ -1968,7 +1992,8 @@ def _run_browser(spec, *, live=None, traffic=None):
                         # response from the configured establishment.
                         vault.put("browser", session_cookies(context.storage_state()), ttl=86400)
                     progress("reading_pending_tab")
-                    pending = poll_pending(private_witness)
+                    report = {}
+                    pending = poll_pending(private_witness, report)
                     if pending is None:
                         try:
                             pending = read_official_pending(page, checkpoint, BrowserTimeout, context)
@@ -1979,6 +2004,14 @@ def _run_browser(spec, *, live=None, traffic=None):
                     if not spec.get("full_sync"):
                         if pending_result is not None:
                             return pending_result
+                        if report.get("http") in TEMPORARY_LIST_ERRORS:
+                            signals["directory"] = {**report, "failure":"http"}
+                            if (live is not None and private_witness is not None and private_page(page.url)
+                                    and not signals.get("workspace_denied") and not signals.get("throttled")):
+                                # The workspace reopened, but its list is still down.
+                                # Keep the new request for inexpensive polls during the cooldown.
+                                live["pending_witness"] = private_witness
+                                live["pending_failed"] = True
                         raise StopRun("pending_unavailable")
                 if private_witness is None:
                     open_folder_view(page, LIST_URL, lambda: private_witness is not None, BrowserTimeout)

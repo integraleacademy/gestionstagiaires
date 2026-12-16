@@ -177,8 +177,9 @@ def test_warm_proposal_checks_fresh_data_without_reloading_the_portal(conn,monke
 def test_modal_shows_actual_pause_and_keeps_dates(screen):
     throttle.PortalThrottled('30').remember(screen.site.vault)
     page=screen.page
-    page.locator('[name="confirm"]').check()
-    page.get_by_role('button',name='Valider et envoyer la proposition à EDOF').click()
+    confirm = page.get_by_role('button',name='Valider et envoyer la proposition à EDOF')
+    assert confirm.get_attribute("name") == "confirm" and confirm.get_attribute("value") == "yes"
+    confirm.click()
     page.locator('#edof-action-dialog[data-state="error"]').wait_for()
     assert 'Délai demandé par EDOF/EFP' in page.locator('#edof-action-message').inner_text()
     assert 'heure' not in page.locator('#edof-action-message').inner_text()

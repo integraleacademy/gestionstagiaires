@@ -93,7 +93,7 @@
       {% if not detail %}<details class="edof-tools"><summary>Outils de contrôle</summary><div><a class="btn btn-outline" href="{{ url_for('integrale_edof.index', section='state', matching=1, _anchor='matching') }}">Réanalyser les dossiers</a>
       {% if active %}<form method="post" action="{{ url_for('integrale_edof.associate_reliable') }}">{{ token() }}{{ btn('Enregistrer les associations fiables') }}</form>{% endif %}
       <a class="btn btn-outline" href="{{ url_for('integrale_edof.index', section='state', simulation=1, _anchor='simulation') }}">Tester les automatisations</a></div></details>
-      <form id="edof-activate" {% if live.manual and (live.active or live.pending or live.paused) %}hidden{% endif %} method="post" action="{{ url_for('edof_server_test.activate_manual') }}">{{ token() }}<button class="btn btn-outline" type="submit">{{ 'Réessayer la lecture' if live.manual else 'Activer la connexion pour 1 heure' }}</button></form>
+      <form id="edof-activate" {% if live.hide_activation %}hidden{% endif %} method="post" action="{{ url_for('edof_server_test.activate_manual') }}">{{ token() }}<button class="btn btn-outline" type="submit">{{ 'Réessayer la lecture' if live.manual else 'Activer la connexion pour 1 heure' }}</button></form>
 <form id="edof-resume" {% if not live.paused %}hidden{% endif %} method="post" action="{{ url_for('edof_server_test.resume_day') }}">{{ token() }}{{ btn('Autoriser un nouveau code') }}</form>{% else %}<a class="edof-settings-link" href="{{ url_for('integrale_edof.index',section='technical') }}">Paramètres de connexion</a>{% endif %}
 
     </div>
@@ -428,6 +428,6 @@
   <script nonce="{{ nonce }}" src="{{ url_for('static',filename='js/wedof-manual-links.js',v='20261124-maintien') }}" defer></script>
   {% include '_edof_feedback.html' %}
   <script nonce="{{ nonce }}" src="{{ url_for('static', filename='js/edof-feedback.js',v='20261117-suivi') }}" defer></script>
-  <script nonce="{{ nonce }}" src="{{ url_for('static', filename='js/edof-connection.js',v='20261117-notes') }}" defer></script>
+  <script nonce="{{ nonce }}" src="{{ url_for('static', filename='js/edof-connection.js',v='20261216-veille') }}" defer></script>
   <script nonce="{{ nonce }}" src="{{ url_for('static', filename='js/edof-proposal-feedback.js',v='20261124-inscription') }}" defer></script>
 {% endblock %}

@@ -244,7 +244,7 @@
           location.reload();
           return;
         }
-        if (activate) activate.hidden = state.manual && (state.active || state.pending || state.paused);
+        if (activate) activate.hidden = state.hide_activation;
         if (activate) activate.querySelector("button").textContent = state.manual ? "Réessayer la lecture" : "Activer la connexion pour 1 heure";
         const resume = document.getElementById("edof-resume");
         if (resume) resume.hidden = !state.paused;

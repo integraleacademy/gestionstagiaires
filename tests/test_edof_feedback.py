@@ -165,3 +165,19 @@ def test_background_polling_never_opens_a_modal_and_mobile_fits(screen):
     assert dialog.evaluate('(el)=>el.scrollWidth<=el.clientWidth')
     page.keyboard.press('Escape')
     assert not dialog.is_visible() and page.locator('#edof-action-resume').is_visible()
+
+
+def test_automatic_watch_does_not_prompt_for_an_hour_of_manual_access(screen):
+    page, state = screen.page, screen.state
+    page.reload()  # Start the first status timer under Playwright's installed clock.
+    activation = page.locator("#edof-activate")
+    for active, label in ((False, "Nouvel essai EDOF programmé"), (True, "Connexion EDOF active")):
+        state.update(active=active, hide_activation=True, connection_label=label,
+                     connection_state="active" if active else "waiting")
+        page.clock.fast_forward(16000)
+        page.locator("#edof-lamp").filter(has_text=label).wait_for(timeout=3000)
+        assert not activation.is_visible()
+    state.update(active=False, hide_activation=False, connection_state="inactive")
+    page.clock.fast_forward(16000)
+    activation.wait_for(timeout=3000)
+    assert not screen.posts

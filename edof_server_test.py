@@ -28,6 +28,7 @@ from flask import flash, Blueprint, abort, jsonify, redirect, request, send_file
 from cpf_provider import ProviderStore, acquire_provider, provider_operation, production_edof_ready, on_production_service
 from edof_readonly_test import TEST_SERVICE_ID, ID_RE, STATE_LABELS
 from edof_day_session import DayWorker, OPEN_HOUR, POLL_SECONDS, PARIS, working_hours, awaiting_edof_return, login_policy, priority_operation
+from edof_day_session import PENDING_RETRY_SECONDS, TEMPORARY_LIST_ERRORS
 import edof_recovery as recovery
 import edof_dispatch as dispatch
 import edof_catalogue as catalogue
@@ -588,19 +589,33 @@ class ServerTestStore:
             error = throttle.message(Vault(self.directory,self.connector_key))
         schedule = ("Veille programmée de 7 h à 19 h (Paris)" if watch_open else "Hors plage de veille (7 h à 19 h, Paris)") if watch_enabled else "Veille automatique suspendue"
         clock = session_clock.clock_view(timing, now.timestamp(), open_now=open_now, verified=verified)
+        retrying_list = bool(open_now and last and stamp >= earliest and last["code"] == "pending_unavailable"
+                             and last["list_http"] in TEMPORARY_LIST_ERRORS and not throttled
+                             and 0 <= now.timestamp() - stamp < POLL_SECONDS * 3)
+        recovery_state = recovery.status(self, owner)
+        if retrying_list and recovery_state and recovery_state["pending"]:
+            recovery_state["message"] = ("EDOF n’a pas renvoyé les nouvelles demandes. La veille continue automatiquement. "
+                                         "Les dossiers affichés proviennent de la dernière synchronisation réussie.")
         connection_state = "inactive"
         connection_label = "Connexion EDOF inactive"
         if verified:
             connection_state, connection_label = "active", "Connexion EDOF active"
         elif throttled:
             connection_state, connection_label = "waiting", "Accès EDOF temporairement limité"
-        elif open_now and (pending or not last or stamp < earliest or last["code"] in {
+        elif retrying_list:
+            connection_state = "waiting"
+            connection_label = "Nouvel essai EDOF en cours" if pending else "Nouvel essai EDOF programmé"
+            error = f"Le serveur EDOF a renvoyé une erreur {last['list_http']}."
+        elif open_now and pending:
+            connection_state, connection_label = "waiting", "Vérification automatique d’EDOF en cours"
+        elif open_now and (not last or stamp < earliest or last["code"] in {
                 "directory_ready","directory_progress","requests_ready","pending_unavailable","directory_incomplete","directory_unavailable"}
                 and last["list_http"] not in {401, 403}):
-            connection_state, connection_label = "waiting", "Connexion EDOF à vérifier"
+            connection_state, connection_label = "waiting", "Accès EDOF en attente de confirmation"
         return {"clock":clock, "active": verified, "connection_state":connection_state, "connection_label":connection_label,
                 "pending": pending, "checked": checked, "sync": sync, "schedule": schedule, "manual_sync": self.manual_sync_status(owner, "all"),
-                "recovery": recovery.status(self, owner),
+                "recovery": recovery_state,
+                "hide_activation": bool(open_now and (verified or pending or blocked or retrying_list or throttled)),
                 "login_budget": {k:budget[k] for k in ("used","limit","remaining","retry_at","restarts","priority_count")} if budget else None,
                 "last_read": dict(row) if row else None,
                 "new_sync": self.manual_sync_status(owner, "new"),
@@ -673,6 +688,11 @@ class ServerTestStore:
                         due.append(row["owner"])
                         continue
                     list_report = (result.get("diagnostics") or {}).get("directory") or {}
+                    if (row["code"] == "pending_unavailable" and list_report.get("http") in TEMPORARY_LIST_ERRORS
+                            and list_report.get("retry_soon") is True):
+                        if row["finished"] + PENDING_RETRY_SECONDS <= now.timestamp():
+                            due.append(row["owner"])
+                        continue
                     list_error = row["code"] == "directory_incomplete" and list_report.get("http") in {None, 200, 500, 502, 503, 504}
                     delay = POLL_SECONDS if list_error or row["code"] in {"directory_ready","directory_progress","requests_ready","pending_unavailable"} or awaiting_edof_return(result) else 900
                     if (delay == 900 and self.connector_key and now.hour == 18
