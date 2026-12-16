@@ -69,10 +69,26 @@
           {% if s.session_dossier_complete %}<span class="pill pill-complete">Dossier complet</span>{% endif %}
         </div>
       </div>
-      <div class="session-kpi session-kpi--trainees" aria-label="Nombre de stagiaires">
-        <span class="session-kpi__value">{{ s.total }}</span>
-        <span class="session-kpi__label">stagiaires</span>
-      </div>
+      {% set source = s.catalogue_source or {} %}
+      {% set use_default = source.capacity is not defined and not is_partner_space and not is_vae and (is_aps or is_desp or is_ssiap or training_upper in ('A3P', 'APR')) %}
+      {% set capacity = 12 if use_default else source.get('capacity')|int %}
+      {% if capacity > 0 %}
+        {% set rate = 100 * s.total / capacity %}
+        {% set free = [capacity - s.total, 0]|max %}
+        <div class="session-occupancy">
+          <span class="session-occupancy__label">Inscrits / places</span>
+          <strong>{{ s.total }} / {{ capacity }}{% if use_default or source.default_capacity %}<span title="Capacité par défaut du catalogue">*</span>{% endif %}</strong>
+          <span class="session-occupancy__track" aria-hidden="true">
+            <span data-fill="{{ 'full' if rate >= 100 else 'low' if rate < 70 else 'partial' }}" style="width:{{ [100, rate|round(3)]|min }}%"></span>
+          </span>
+          <span class="session-occupancy__detail">{{ free }} {{ 'libre' if free == 1 else 'libres' }} · {{ (rate + 0.5)|int }} %</span>
+        </div>
+      {% else %}
+        <div class="session-kpi session-kpi--trainees" title="Capacité non renseignée">
+          <span class="session-kpi__value">{{ s.total }}</span>
+          <span class="session-kpi__label">{{ 'inscrit' if s.total == 1 else 'inscrits' }}</span>
+        </div>
+      {% endif %}
     </div>
 
     <div class="session-dates" aria-label="Dates clés de la session">

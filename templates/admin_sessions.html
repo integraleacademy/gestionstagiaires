@@ -707,6 +707,25 @@
   .session-actions .session-action--kickoff:focus-visible{outline:2px solid #4f46e5;outline-offset:2px;}
   .session-action--kickoff svg{width:17px;height:17px;flex-shrink:0;}
 
+  .session-card__title, .session-card__identity { max-width:100%; overflow-wrap:anywhere }
+  .session-occupancy {
+    box-sizing:border-box; position:relative; flex:none; width:158px; max-width:100%;
+    display:grid; gap:5px; padding:9px 10px; text-align:left;
+    background:#fff; border:1px solid #e2e8f0; border-radius:12px;
+    color:#475569; font-size:12px; line-height:1.25; font-variant-numeric:tabular-nums;
+  }
+  .session-occupancy__label { font-weight:700 }
+  .session-occupancy strong { color:#17243d; font-size:18px; font-weight:750; line-height:1.15 }
+  .session-occupancy__track { height:6px; border-radius:5px; background:#e4e9f1; overflow:hidden }
+  .session-occupancy__track span { display:block; height:100%; border-radius:inherit; background:#4b7cec }
+  .session-occupancy__track [data-fill="low"] { background:#e5a545 }
+  .session-occupancy__track [data-fill="full"] { background:#20ac89 }
+  .session-occupancy__detail { font-weight:500 }
+  .session-occupancy-note { margin:8px 0 12px; color:#526177; font-size:12px }
+  @media (max-width:820px) {
+    .session-occupancy { width:100% }
+  }
+
   @media (min-width: 861px){
     body.endpoint-admin-sessions .dashboard-grid{gap:8px;margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));}
     body.endpoint-admin-sessions .dashboard-total-card{margin-top:10px;padding:13px 15px;border-radius:14px;}
@@ -909,6 +928,9 @@
 {% if catalogue_conflicts %}
 <details class="card" style="margin:1rem;padding:1rem"><summary>{{ catalogue_conflicts|length }} rattachement(s) de session à vérifier</summary>
 <ul>{% for item in catalogue_conflicts %}<li><a href="https://plateformegestion.onrender.com/sessions/{{ item.id|urlencode }}/edit">{{ item.slug }} · {{ item.centre }} · {{ item.start }}</a> — {{ item.reason }}</li>{% endfor %}</ul></details>
+{% endif %}
+{% if sessions and not is_partner_space %}
+<p class="session-occupancy-note">* Capacité par défaut du catalogue. Sans capacité renseignée, seul le nombre d’inscrits est affiché.</p>
 {% endif %}
 <div class="grid cards" id="sessionsGrid" data-ended-url="{{ url_for('admin_ended_session_cards', **request.args) }}">
   {% include "partials/admin_session_cards.html" %}

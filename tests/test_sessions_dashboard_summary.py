@@ -55,6 +55,29 @@ def test_normal_get_reuses_summary_and_observes_committed_changes(store, monkeyp
     assert read.call_count == 2
 
 
+@pytest.mark.parametrize("count,capacity,expected,detail,tone", [
+    (0, 12, "0 / 12", "12 libres · 0 %", "low"),
+    (7, 12, "7 / 12", "5 libres · 58 %", "low"),
+    (7, 10, "7 / 10", "3 libres · 70 %", "partial"),
+    (7, 8, "7 / 8", "1 libre · 88 %", "partial"),
+    (12, 12, "12 / 12", "0 libres · 100 %", "full"),
+    (13, None, "13 / 12", "0 libres · 108 %", "full"),
+])
+def test_session_occupancy(store, count, capacity, expected, detail, tone):
+    payload = store("Formation", count)
+    if capacity:
+        payload["sessions"][0]["platform_catalogue"] = {"id":"p", "source":{"capacity":capacity}}
+    with open(host.DATA_FILE, "w") as stream:
+        json.dump(payload, stream)
+    client = host.app.test_client()
+    sign_in(client)
+    html = client.get("/admin/sessions").text.split('class="session-occupancy">', 1)[1].split('</div>', 1)[0]
+    assert expected in html and detail in html and f'data-fill="{tone}"' in html
+    assert ('title="Capacité par défaut du catalogue"' in html) == (capacity is None)
+    if count >= (capacity or 12):
+        assert "width:100%" in html
+
+
 def test_partner_and_crm_requests_do_not_reuse_the_internal_summary(store):
     client = host.app.test_client()
     sign_in(client)

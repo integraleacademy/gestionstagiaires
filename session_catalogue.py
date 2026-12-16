@@ -228,10 +228,16 @@ def reconcile(host, data, rows, present_ids=None, afc_juries=None):
             if training and row["id"] in masks:
                 trainings.remove(masks.pop(row["id"]))
                 changed = True
-            if (training and previous.get("source") == row
-                    and (not row.get("name") or training.get("name") == row["name"])
+            if (training and (not row.get("name") or training.get("name") == row["name"])
                     and (row["visibility"] != "closed" or training.get("archived"))):
-                continue
+                source = previous.get("source", {})
+                if source == row:
+                    continue
+                # Changing only the origin of the capacity must not replay date updates.
+                if source and {**source, "default_capacity": False} == {**row, "default_capacity": False}:
+                    previous["source"] = row
+                    changed = True
+                    continue
             new = training is None
             if new:
                 training = dict(id=uuid.uuid4().hex[:10], name=label(row), training_type=TYPES[row["slug"]],
@@ -292,8 +298,10 @@ def reconcile(host, data, rows, present_ids=None, afc_juries=None):
                 if row.get("name") and training.get("name") != row["name"]:
                     training["name"] = row["name"]
                     changed = True
-                metadata = {k:row[k] for k in ("name", "custom_name", "gestion_only", "visibility", "capacity", "venue") if k in row}
+                metadata = {k:row[k] for k in ("name", "custom_name", "gestion_only", "visibility", "capacity", "venue", "default_capacity") if k in row}
                 safe = {**state["source"], **metadata}
+                if "default_capacity" not in row:
+                    safe.pop("default_capacity", None)
                 if safe != state["source"]:
                     state["source"] = safe
                     changed = True
@@ -325,7 +333,7 @@ def reconcile(host, data, rows, present_ids=None, afc_juries=None):
     return {"conflicts": len(conflicts)}
 
 
-def feed(host, trainings):
+def feed(host, trainings, *, rosters=None):
     today = datetime.now(ZoneInfo("Europe/Paris")).date().isoformat()
     result = []
     for training in trainings:
@@ -333,6 +341,20 @@ def feed(host, trainings):
             continue
         state = training.get(STATE, {})
         row = dict(state.get("source") or local_identity(host, training))
+        # A closed offer can still have a real (even empty) roster. Keep the
+        # private card totals separate from public availability and SSIAP variants.
+        sold = None
+        if rosters is not None and not withdrawn(training):
+            if state.get("id"):
+                sold = len(host._registered_trainees(training))
+                rosters.append({"id": "platform-" + state["id"], "sold": sold})
+            elif (not state and training.get("id") and not training.get("archived")
+                  and row.get("slug") in TYPES):
+                sold = len(host._registered_trainees(training))
+                entry = {"id": "gestion-" + str(training["id"]), "sold": sold}
+                if row.get("start") and row.get("end") and row["end"] < today:
+                    entry.update(signature(row))
+                rosters.append(entry)
         aliases = state.get("aliases", [])
         if row.get("unscheduled"):
             anchor = next((key for key in reversed(aliases) if key.get("start") and key.get("end")), None)
@@ -353,7 +375,8 @@ def feed(host, trainings):
                        "deleted": bool(row.get("deleted")), "managed": bool(state), "edited": bool(row.get("edited")),
                        "name": row.get("name", "") if row.get("custom_name") and row.get("visibility") not in ("closed","internal") else "",
                        "venue": row.get("venue", "") if row.get("visibility") not in ("closed","internal") else "",
-                       "capacity": row.get("capacity") if state else None, "sold": len(host._registered_trainees(training))}
+                       "capacity": row.get("capacity") if state else None,
+                       "sold": sold if sold is not None else len(host._registered_trainees(training))}
         result.append(entry)
         ssiap_periods = [k for k in [row, *aliases] if k.get("slug") == "ssiap-1" and k.get("start") and k.get("end")]
         if ssiap_periods:
@@ -450,8 +473,10 @@ def register(host):
                 st = os.fstat(stream.fileno())
                 rev = (st.st_ino, st.st_mtime_ns, datetime.now(ZoneInfo("Europe/Paris")).date())
                 if rev != cached.get("revision") and time.monotonic() >= cached.get("next_read", 0):
-                    rows = feed(host, ijson.items(stream, "sessions.item"))
-                    cached.update(revision=rev, rows=rows, next_read=time.monotonic()+10)
-            response = jsonify(version=1, sessions=cached["rows"])
+                    rosters = []
+                    rows = feed(host, ijson.items(stream, "sessions.item"), rosters=rosters)
+                    cached.update(revision=rev, rows=rows, rosters=rosters, next_read=time.monotonic()+10)
+            view = "rosters" if request.args.get("view") == "rosters" else "rows"
+            response = jsonify(version=1, sessions=cached[view])
             response.headers["Cache-Control"] = "private, no-store"
             return response

@@ -76,6 +76,41 @@ def test_private_aggregate_endpoint(row, monkeypatch, tmp_path):
     assert client.get(endpoint).status_code==401
     reply=client.get(endpoint,headers={"Authorization":"Bearer local-test"})
     assert reply.status_code==200 and reply.json["sessions"][0]["sold"]==0
+    assert client.get(endpoint+"?view=rosters").status_code == 401
+    counts = client.get(endpoint+"?view=rosters", headers={"Authorization":"Bearer local-test"})
+    assert counts.json == {"version":1, "sessions":[{"id":"platform-source-1", "sold":0}]}
+    assert client.get(endpoint, headers={"Authorization":"Bearer local-test"}).json == reply.json
+
+
+def test_roster_counts_are_independent_of_publication_and_dates(row):
+    past = {**row, "start":"2020-03-03", "end":"2020-04-04", "exam":"2020-04-07"}
+    local = dict(id="old", training_type="APS", name="APS Puget", date_start=past["start"],
+                 date_end=past["end"], exam_date=past["exam"], trainees=[
+                     {"id":"a", "first_name":"PRIVE"}, {"registration_cancelled":True},
+                     {"afc_withdrawal_last_day":"2020-04-01"}])
+    linked = {**local, cat.STATE:dict(id="past", source=past)}
+    hidden = dict(trainees=[], **{cat.STATE:dict(id="empty", source={**row, "gestion_only":True})})
+    rosters = []
+    with host.app.app_context():
+        offers = cat.feed(host, [local, linked, hidden, {**linked,"catalogue_mask":True},
+                          {**linked,"partner_id":"external"},
+                          {**linked,cat.STATE:dict(id="deleted",source={**past,"deleted":True})}],
+                          rosters=rosters)
+    assert [(r["id"], r["sold"]) for r in rosters] == [("gestion-old",1),("platform-past",1),("platform-empty",0)]
+    assert "PRIVE" not in json.dumps(rosters)
+    assert len(offers) == 1 and offers[0]["visibility"] == "closed"
+
+
+def test_capacity_origin_is_metadata_only(row, monkeypatch):
+    data = {"sessions":[]}
+    with host.app.app_context():
+        cat.reconcile(host, data, [row])
+        before = copy.deepcopy(data)
+        monkeypatch.setattr(host, "_apply_session_update", lambda *a, **k: pytest.fail("dates replayed"))
+        cat.reconcile(host, data, [dict(row, default_capacity=True)])
+        assert data["sessions"][0][cat.STATE]["source"]["default_capacity"] is True
+        cat.reconcile(host, data, [row])
+        assert data == before
 
 
 def test_ssiap_variants_share_active_enrolments_and_preserve_wedof_period(row):
