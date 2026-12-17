@@ -132,7 +132,10 @@ function save(){
 </script>""".replace("BASEURL",BASE).replace("COLLECTION",TARGET)
 
 
-@pytest.mark.parametrize("collision,hover",[(False,False),(True,False),(False,True),(False,"query"),(False,"group"),(False,"native")])
+@pytest.mark.parametrize("collision,hover",[
+    (False,False),(True,False),(False,True),(False,"query"),(False,"group"),(False,"native"),
+    (False,"sibling"),(True,"sibling"),(False,"wrong_parent"),
+])
 def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hover):
     pw=pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
@@ -151,6 +154,12 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
         if collision:
             data.append(dict(data[0],id="OTHER",beginDate=NEW["start"],endDate=NEW["end"]))
         html=HTML
+        sibling = hover in ("sibling","wrong_parent")
+        if sibling:
+            # The next action has a last-modified date but no numeric session count.
+            html = html.replace('1 action</button>', '2 actions</button>').replace(
+                '<div id="sessions"></div>', '<div id="sessions"></div>'
+                '<article>Puget <span>ID : PUGET</span> Mise à jour le 02/01/2099 · Aucune session</article>')
         if hover:
             html=html.replace('onclick="menu()"','onmouseenter="menu()"').replace(
                 'onclick="duplicate()">Dupliquer</button>', 'onclick="duplicate()"><i>content_copy</i> Dupliquer la session</button>').replace(
@@ -178,7 +187,11 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
                 if req.url==BASE+"trainings":
                     return route.fulfill(json={"items":[{"id":"OF","title":"Formation dirigeant d'entreprise de sécurité privée (DESP)"}],"numberOfItems":1})
                 if req.url==BASE+"trainings/OF/actions":
-                    return route.fulfill(json=[dict(id="PARIS",trainingId="OF",numberOfSessions=len(data))])
+                    actions=[dict(id="PARIS",trainingId="OF",numberOfSessions=len(data))]
+                    if sibling:
+                        actions.append(dict(id="PUGET",trainingId="OTHER" if hover=="wrong_parent" else "OF",
+                                            numberOfSessions=0))
+                    return route.fulfill(json=actions)
                 if req.url==TARGET:
                     return route.fulfill(json=data)
                 return route.abort()
@@ -201,11 +214,12 @@ def test_create_offline_real_form_readback_and_collision(tmp_path,collision,hove
         page.on("response",gate.capture)
         page.on("response",gate.observe)
         result=gate.run()
-        assert result==("catalogue_stale" if collision else "catalogue_confirmed"),gate.metrics()
-        assert writes==([] if collision else ["POST"])
+        blocked = collision or hover=="wrong_parent"
+        assert result==("catalogue_stale" if blocked else "catalogue_confirmed"),gate.metrics()
+        assert writes==([] if blocked else ["POST"])
         original=data[1 if hover=="group" else 0]
         assert original["id"]=="PREV" and original["beginDate"]==ROW["start"]
-        if not collision:
+        if not blocked:
             assert sum(r["ref"]==NEW["reference"] for r in vault.get(jobs.SNAPSHOT)["rows"])==1
         browser.close()
 

@@ -884,7 +884,7 @@ class Catalogue:
         enclosing = None
         for pos, entry in enumerate(records):
             original = self.headers.get((entry["i"],entry["ref"]))
-            if self.operation=="check" and not original:
+            if not original:
                 # Expanding the preceding action shifts later siblings down.
                 # Require the same parent, exact text and private action ID.
                 original=self.sibling_cards.get((enclosing,entry["ref"],entry["line"]))
@@ -1128,12 +1128,19 @@ class Catalogue:
                 return bool(found) or (kind=="action" and bool(self.by_action.get((parent,ref))))
             view = self.wait(ready, 8)
         result = children(view)
-        if self.operation=="check" and kind=="offer":
+        if kind=="offer":
             # Only trust sibling IDs supplied for this exact offer. An
             # unnumbered action is a boundary, not evidence of zero dates.
             known = self.action_ids.get(ref,set())
             shown = {r["ref"] for r in result}
             if known and shown < known and len(known)==row["count"]:
+                # The preflight must use the same boundaries as the read.
+                # Never recover the target action itself or infer a menu.
+                if self.operation != "check":
+                    target = self.intent["row"]
+                    if (target["offer"] != ref or target["action"] not in shown
+                            or len(shown) != len(result)):
+                        raise Incomplete
                 records=view["records"]
                 start=next(i for i,r in enumerate(records) if r["kind"]=="offer" and r["ref"]==ref)
                 end=next((i for i in range(start+1,len(records)) if records[i]["kind"]=="offer"),len(records))
