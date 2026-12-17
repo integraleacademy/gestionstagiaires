@@ -43708,6 +43708,11 @@ def _sepa_schedule_total(line: Dict[str, Any], installments: Optional[List[Dict[
     if override.get('enabled') and override.get('source') in {'inline_schedule', 'qonto_attachment'}:
         return len(_effective_sepa_installments(line))
     installments = installments if installments is not None else _sepa_installments(line)
+    if (any(item.get('qonto_schedule_bounded') for item in installments)
+            and all(item.get('qonto_direct_debit_subscription_id') and not item.get('is_rejection_retry')
+                    for item in installments)):
+        # A previous import may have persisted extra projected months.
+        return len(_effective_sepa_installments(line))
     payment_plan = line.get('paymentPlan') if isinstance(line.get('paymentPlan'), dict) else {}
     stored_plan = line.get('sepa_payment_plan') if isinstance(line.get('sepa_payment_plan'), dict) else {}
 
@@ -43952,13 +43957,69 @@ def _sync_sepa_aliases(line: Dict[str, Any]) -> None:
     line['qontoPaymentGlobalStatus'] = _qonto_payment_global_status(line)
 
 
+def _qonto_series_period(subscription):
+    """Use the same interval for the bank calendar and the saved SEPA rows."""
+    frequency = str(subscription.get('schedule_type') or subscription.get('frequency') or '').lower()
+    if frequency == 'custom':
+        unit = subscription.get('schedule_custom_unit')
+        step = _positive_installment_int(subscription.get('schedule_custom_interval'))
+        return ('months', 12 * step) if unit == 'years' else (unit, step)
+    return {
+        'weekly': ('weeks', 1), 'monthly': ('months', 1),
+        'recurring': ('months', 1), 'recurring_monthly': ('months', 1),
+        'quarterly': ('months', 3), 'yearly': ('months', 12),
+    }.get(frequency, (None, 0))
+
+
+def _qonto_recovered_dates(subscription, first_date, line, amount, *, single_series):
+    """Expand from the original day, stopping at the first limit supplied by Qonto."""
+    start = _parse_date_safe(first_date)
+    end = _parse_date_safe(str(
+        subscription.get('schedule_end_date') or subscription.get('final_collection_date')
+        or subscription.get('end_date') or subscription.get('last_collection_date') or ''
+    )[:10])
+    total = _positive_installment_int(
+        subscription.get('schedule_total_collection_count') or subscription.get('number_of_collections')
+        or subscription.get('installments_count') or subscription.get('occurrences')
+        or subscription.get('number_of_installments')
+    )
+    unit, step = _qonto_series_period(subscription)
+    if not start or not step or unit not in {'weeks', 'months'}:
+        return [first_date or str(subscription.get('schedule_next_collection_date') or '')[:10]], False
+    if end and end < start:
+        raise ValueError('La date de fin de la série Qonto précède la première échéance.')
+    bounded = bool(total or end)
+    # Only an isolated legacy monthly series without a bank limit can use
+    # the exact invoice ratio. Never round a mixed payment into another debit.
+    if (not bounded and single_series and (unit, step) == ('months', 1)
+            and 'schedule_total_collection_count' not in subscription
+            and 'schedule_end_date' not in subscription):
+        invoice_cents = _cents_first_non_null(
+            money_value_to_cents(line['paymentPlan']['debitAmount']) if (line.get('paymentPlan') or {}).get('debitAmount') is not None else None,
+            line.get('qonto_total_amount_cents'), line.get('qontoTotalAmountCents'),
+            money_value_to_cents(line.get('amountTTC') or line.get('amount') or 0),
+        )
+        cents = money_value_to_cents(_money(amount))
+        if invoice_cents > cents > 0 and invoice_cents % cents == 0:
+            total = invoice_cents // cents
+    dates = []
+    for offset in range(min(60, total or (60 if end else 1))):
+        day = (start + datetime.timedelta(weeks=offset * step)
+               if unit == 'weeks' else _add_months(start, offset * step))
+        if end and day > end:
+            break
+        dates.append(day.isoformat())
+    return dates, bounded
+
+
 def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: str) -> int:
     """Import subscriptions which already exist in Qonto for a recovered mandate."""
-    existing = {
-        str(item.get('qonto_direct_debit_subscription_id') or ''): item
-        for item in _sepa_installments(line)
-        if item.get('qonto_direct_debit_subscription_id')
-    }
+    existing = {}
+    for item in _sepa_installments(line):
+        sid = str(item.get('qonto_direct_debit_subscription_id') or '')
+        if sid:
+            day = str(item.get('qonto_original_due_date') or item.get('due_date') or item.get('date') or '')[:10]
+            existing.setdefault(sid, {})[day] = item
     subscriptions: List[Dict[str, Any]] = []
     page, per_page = 1, 100
     while True:
@@ -44048,47 +44109,32 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
             or subscription.get('first_collection_date') or subscription.get('collection_date')
             or subscription.get('scheduled_at') or subscription.get('due_date') or subscription.get('date') or ''
         )[:10]
-        end_date = str(
-            subscription.get('final_collection_date') or subscription.get('end_date')
-            or subscription.get('last_collection_date') or ''
-        )[:10]
-        count_raw = (
-            subscription.get('number_of_collections') or subscription.get('installments_count')
-            or subscription.get('occurrences') or subscription.get('number_of_installments')
+        dates, bounded = _qonto_recovered_dates(
+            subscription, first_date, line, amount, single_series=len(subscriptions) == 1,
         )
-        try:
-            count = max(1, min(60, int(count_raw))) if count_raw else 1
-        except (TypeError, ValueError):
-            count = 1
-        start = _parse_date_safe(first_date)
-        end = _parse_date_safe(end_date)
-        schedule_type = str(subscription.get('schedule_type') or subscription.get('frequency') or '').lower()
-        if start and end and end >= start and schedule_type not in {'one_off', 'one-off'}:
-            count = 1
-            while count < 60 and _add_months(start, count) <= end:
-                count += 1
-        # Some Qonto responses omit both the final date and the occurrence
-        # count for a recurring subscription.  The invoice amount still lets
-        # us restore the complete schedule instead of reducing it to the first
-        # (possibly rejected) collection.
-        recurring_types = {'monthly', 'recurring', 'recurring_monthly'}
-        if count == 1 and schedule_type in recurring_types:
-            installment_amount = _money(amount)
-            invoice_cents = _cents_first_non_null(
-                money_value_to_cents(line['paymentPlan']['debitAmount']) if (line.get('paymentPlan') or {}).get('debitAmount') is not None else None,
-                line.get('qonto_total_amount_cents'), line.get('qontoTotalAmountCents'),
-                money_value_to_cents(line.get('amountTTC') or line.get('amount') or 0),
-            )
-            installment_cents = money_value_to_cents(installment_amount)
-            if invoice_cents > installment_cents > 0:
-                count = max(1, min(60, int(round(invoice_cents / installment_cents))))
-        dates = [_add_months(start, offset).isoformat() for offset in range(count)] if start else [first_date]
+        history = existing.get(subscription_id, {})
+        # A shortened/cancelled calendar can omit previously executed collections.
+        # Retain those transactions, never the projections of a previous import.
+        for day, old in history.items():
+            if (day not in dates and old.get('qonto_direct_debit_collection_id')
+                    and old.get('status') in QONTO_PAID_COLLECTION_STATUSES | QONTO_REJECTED_COLLECTION_STATUSES
+                    and old.get('qonto_collection_status_raw') not in {'canceled', 'cancelled'}):
+                recovered.append(dict(old, qonto_subscription_status=raw_subscription_status))
         subscription_status = _map_collection_status(subscription.get('status'))
         for offset, due_date in enumerate(dates):
             # A recurring Qonto subscription represents several collections.
             # Keep one dashboard row per collection instead of collapsing it to
             # a single "subscription" row.
-            current = dict(existing.get(subscription_id, {})) if count == 1 else {}
+            current = dict(history.get(due_date, {}))
+            status = subscription_status
+            if offset and status in {'failed', 'returned', 'refunded'}:
+                status = 'scheduled'
+            if (current.get('qonto_direct_debit_collection_id')
+                    and current.get('status') in QONTO_PAID_COLLECTION_STATUSES | QONTO_REJECTED_COLLECTION_STATUSES):
+                status = current['status']
+            if len(dates) > 1:
+                current.pop('schedule_index', None)
+                current.pop('schedule_total', None)
             current.update({
                 'index': len(recovered) + 1,
                 'amount': _money(amount),
@@ -44096,7 +44142,8 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
                 'date': due_date,
                 # A subscription-level rejection describes the collection
                 # that was attempted, not every future monthly occurrence.
-                'status': subscription_status if offset == 0 or subscription_status not in {'failed', 'returned', 'refunded'} else 'scheduled',
+                'status': status,
+                'qonto_schedule_bounded': bounded,
                 'qonto_direct_debit_subscription_id': subscription_id,
                 # Keep the subscription status separate from the collection
                 # status.  When an installment plan is replaced in Qonto, the
@@ -44108,7 +44155,7 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
                 'updated_at': _now_iso(),
             })
             if schedule_index:
-                current['schedule_index'] = schedule_index
+                current['schedule_index'] = schedule_index + offset
             if schedule_total:
                 current['schedule_total'] = schedule_total
             if is_rejection_retry:
@@ -44573,6 +44620,17 @@ def ensure_qonto_sepa_installments_for_line(line: Dict[str, Any]) -> Dict[str, A
     return {'created': created_count, 'pending_signature': False}
 
 
+def _external_invoice_with_bank_schedule(line):
+    """A fixed Qonto series can cover only part of an external invoice."""
+    if (line.get('qontoInvoiceId') or line.get('qontoDraftId')
+            or _normalize_billing_invoice_status(line.get('invoiceStatus')) != 'external_generated'
+            or (line.get('financial_tracking_override') or {}).get('enabled')):
+        return False
+    rows = _effective_sepa_installments(line)
+    return (any(row.get('qonto_schedule_bounded') for row in rows)
+            and all(row.get('qonto_direct_debit_subscription_id') for row in rows))
+
+
 def _qonto_payment_global_status(line: Dict[str, Any]) -> str:
     if line.get('paymentMode') != 'sepa_direct_debit':
         return 'Comptant'
@@ -44589,7 +44647,8 @@ def _qonto_payment_global_status(line: Dict[str, Any]) -> str:
     review = _reviewed_debit_rejections(line)
     if review['pending']: return 'Rejeté'
     if statuses and all(s in QONTO_PAID_COLLECTION_STATUSES for s in statuses):
-        if (line.get('paymentPlan') or {}).get('debitAmount') is not None:
+        if ((line.get('paymentPlan') or {}).get('debitAmount') is not None
+                or _external_invoice_with_bank_schedule(line)):
             total = money_value_to_cents(line.get('amountTTC') or line.get('amount') or 0)
             if _payment_due_cents(total - _bank_line_paid_cents(line)) > 0:
                 return 'Paiement partiel'
@@ -48180,15 +48239,7 @@ def _qonto_unissued_count(subscription, collection_dates, today):
     if next_day == end:
         return int(next_day not in issued_ahead)
 
-    unit, step = {
-        'weekly': ('weeks', 1), 'monthly': ('months', 1),
-        'quarterly': ('months', 3), 'yearly': ('months', 12),
-    }.get(frequency, (None, 0))
-    if frequency == 'custom':
-        unit = subscription.get('schedule_custom_unit')
-        step = _positive_installment_int(subscription.get('schedule_custom_interval'))
-        if unit == 'years':
-            unit, step = 'months', 12 * step
+    unit, step = _qonto_series_period(subscription)
     if not start or not step or unit not in {'weeks', 'months'} or (not total and not end):
         return None
 
@@ -50917,20 +50968,14 @@ def _sync_qonto_direct_debit_line(
                 mandate.get('accepted_at') or mandate.get('signed_at') or mandate.get('approved_at')
                 or line.get('qonto_mandate_signed_at') or _now_iso()
             )
-            current_schedule_cents = sum(
-                money_value_to_cents(item.get('amount') or 0)
-                for item in _effective_sepa_installments(line)
-            )
+            current_rows = _effective_sepa_installments(line)
+            current_schedule_cents = sum(money_value_to_cents(item.get('amount') or 0) for item in current_rows)
             expected_line_cents = _mandate_schedule_cents(line)
-            if (
-                expected_line_cents > 0
-                and abs(current_schedule_cents - expected_line_cents) > 1
-            ):
-                recovery_errors.append(
-                    'L’échéancier local ne correspond plus au montant facturé ; '
-                    'aucun nouveau prélèvement n’a été créé automatiquement.'
-                )
-            elif not manual_tracking and create_missing_subscriptions:
+            # Never complete an imported bank series by writing extra debits.
+            # Check its total only after reconciling actual and cancelled rows.
+            if (not manual_tracking and create_missing_subscriptions and not recovery_errors
+                    and any(not item.get('qonto_direct_debit_subscription_id') for item in current_rows)
+                    and (expected_line_cents <= 0 or abs(current_schedule_cents - expected_line_cents) <= 1)):
                 result = ensure_qonto_sepa_installments_for_line(line)
                 if result.get('created'):
                     _billing_log(line, 'Échéances SEPA créées après synchronisation du mandat', 'success', str(result['created']), mandate_id)
@@ -50950,13 +50995,21 @@ def _sync_qonto_direct_debit_line(
                 mandate_id, _sanitize_qonto_error(str(exc)),
             )
     installments = line.get('directDebitInstallments') if isinstance(line.get('directDebitInstallments'), list) else []
+    # One snapshot per series, even when it supplies several monthly rows.
+    by_subscription = {}
     for item in installments:
         sid = item.get('qonto_direct_debit_subscription_id')
         if not sid:
             continue
         try:
-            collections = _qonto_collection_items(list_qonto_direct_debit_collections(sid))
+            if sid not in by_subscription:
+                by_subscription[sid] = sorted(
+                    _qonto_collection_items(list_qonto_direct_debit_collections(sid)),
+                    key=lambda row: (_qonto_collection_date(row), str(row.get('id') or '')),
+                )
+            collections = by_subscription[sid]
         except Exception as exc:
+            by_subscription[sid] = []
             recovery_errors.append(_sanitize_qonto_error(str(exc)))
             app.logger.warning(
                 '[QONTO] lecture collections impossible subscription_id=%s error=%s',
@@ -50965,7 +51018,6 @@ def _sync_qonto_direct_debit_line(
             continue
         if not collections:
             continue
-        collections.sort(key=lambda collection: (_qonto_collection_date(collection), str(collection.get('id') or '')))
         due_date = str(item.get('qonto_original_due_date') or item.get('due_date') or item.get('date') or '')[:10]
         # Recurring subscriptions share an id across all monthly rows. Match
         # the collection to its planned date so one paid/rejected collection
@@ -51065,6 +51117,7 @@ def _sync_qonto_direct_debit_line(
             collection_updates += 1
     removed_cancelled = 0 if manual_tracking else _drop_cancelled_qonto_future_installments(line)
     if removed_cancelled:
+        recovered = max(0, recovered - removed_cancelled)
         _billing_log(
             line, 'Anciennes échéances Qonto annulées retirées', 'success',
             f'{removed_cancelled} prélèvement(s) obsolète(s)', mandate_id,
@@ -51085,8 +51138,16 @@ def _sync_qonto_direct_debit_line(
         for item in _effective_sepa_installments(line)
     )
     expected_total_cents = _mandate_schedule_cents(line)
+    partial_external = (
+        recovered and not recovery_errors and 0 < effective_total_cents < expected_total_cents
+        and (line.get('paymentPlan') or {}).get('debitAmount') is None
+        and _external_invoice_with_bank_schedule(line)
+        and effective_total_cents + bank_transfer_paid_cents(line) <= expected_total_cents
+        and all(row.get('qonto_schedule_bounded') or row.get('status') in QONTO_PAID_COLLECTION_STATUSES
+                for row in _effective_sepa_installments(line))
+    )
     schedule_mismatch = bool(
-        expected_total_cents > 0
+        expected_total_cents > 0 and not partial_external
         and abs(effective_total_cents - expected_total_cents) > 1
     )
     warning = ''

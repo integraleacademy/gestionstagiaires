@@ -13,7 +13,7 @@ function ui(){
     linePaid:line=>line.paid || 0,installmentIsRejected:row=>['refunded','rejected','failed','returned','declined'].includes(row.status),
     operationTable:rows=>rows.map(r=>r.date).join(' '),sameDayNotices:()=>'',scheduleTable:(heads,rows)=>heads.join(' ')+rows.join(' ')});
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../static/js/payment-balance.js'), 'utf8'),ctx);
-  for(const name of ['canonicalInvoiceEntry','lineAmount','canScheduleAdditionalQontoDebit','paymentMethodTotals','nextBankOperations','initialTable','scheduleStats','scheduleBalances','initialScheduleSummary','updatedScheduleSummary','reviewSelection','dossierBalance','scheduleEventDate','scheduleEventsTable','transferEvents','cashScheduleEvents','debitActivity','scheduleAuditEvents','financialScheduleSummary','scheduleReadView']){
+  for(const name of ['canonicalInvoiceEntry','lineAmount','lineHasExternalInvoice','canScheduleAdditionalQontoDebit','paymentMethodTotals','nextBankOperations','initialTable','scheduleStats','scheduleBalances','initialScheduleSummary','updatedScheduleSummary','reviewSelection','dossierBalance','scheduleEventDate','scheduleEventsTable','transferEvents','cashScheduleEvents','debitActivity','scheduleAuditEvents','financialScheduleSummary','scheduleReadView']){
     const start=source.indexOf('  function '+name+'(');assert.notEqual(start,-1);
     const end=source.indexOf('\n  function ',start+1);
     vm.runInContext(source.slice(start,end),ctx);
@@ -102,6 +102,14 @@ test('a later SEPA series covers the current invoice even after the initial plan
   series.remaining_count=1;
   series.remaining_cents=118750;
   assert.match(ctx.scheduleReadView(totals,true),/1187\.50<\/strong> à programmer/);
+  Object.assign(series,{amount_cents:100000,remaining_count:2,remaining_cents:200000});
+  line.directDebitInstallments=[{qonto_schedule_bounded:true},{qonto_schedule_bounded:true}];
+  for(const view of ['next','summary']){
+    ctx.scheduleView=view;
+    const html=ctx.scheduleReadView(totals,true);
+    assert.match(html,/375\.00<\/strong> hors échéancier SEPA/);
+    assert.doesNotMatch(html,/à programmer|data-add-qonto-debit|programmés en trop/);
+  }
 });
 
 test('SEPA coverage respects the current invoice, payer balance and outstanding cash reservation',()=>{
