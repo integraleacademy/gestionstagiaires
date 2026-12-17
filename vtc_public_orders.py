@@ -12,6 +12,7 @@ import exam_retakes
 import exam_retakes_workflow as provider
 import vtc_order_agreements as agreements
 import vtc_order_finance as finance
+import vtc_practice
 from manuals_commerce import ReviewRequired, collect_basket, safe_payment_url
 from vtc_order_documents import AREA, BOOKING, CENTRES, CMA, CONTACT, OFFERS, document
 from vtc_order_store import Store
@@ -55,7 +56,8 @@ def notify(host, store, row, key, subject, message, paths=(), *, delivery_key=No
         html = host.render_academy_email(content, title=subject, eyebrow="EXAMEN PRATIQUE VTC",
                                          subtitle="Votre dossier candidat", preheader=message)
         text = "\n\n".join([f"Bonjour {row['person']['first_name']},", message, action + " : " + link,
-                            summary, centre or AREA, CMA, CONTACT])
+                            summary, centre or AREA, vtc_practice.exam_label(row.get("exam_date")),
+                            vtc_practice.EXAM_NOTICE, CMA, CONTACT])
         return subject + " · Intégrale Academy", html, text
     return provider.send_email(host, store, row, key, link, paths, delivery_key=delivery_key, content_builder=content)
 
@@ -285,6 +287,8 @@ def register(app, host):
             abort(400, "Ce formulaire a expiré. Rechargez la page.")
 
     bp.add_app_template_filter(exam_retakes.date_label,"vtc_date")
+    bp.add_app_template_global(vtc_practice.exam_label, "vtc_exam_label")
+    bp.add_app_template_global(vtc_practice.EXAM_NOTICE, "vtc_exam_notice")
     def earliest():
         return (dt.date.fromisoformat(exam_retakes.today()) + dt.timedelta(days=15)).isoformat()
 
@@ -657,6 +661,11 @@ def available_documents(store, row, *, admin=False):
 def download(store, row, kind, *, admin=False):
     if kind not in available_documents(store, row, admin=admin):
         abort(404)
-    return send_file(store.document(row["id"], kind), mimetype="application/pdf",
+    source = store.document(row["id"], kind)
+    # Older, unsigned vehicle attestations may still show the provisional day.
+    # Keep the issued file intact and render the current wording for upcoming exams.
+    if kind == "vehicle" and (not row.get("exam_date") or row["exam_date"] >= exam_retakes.today()):
+        source = document(row)
+    return send_file(source, mimetype="application/pdf",
                      as_attachment=not (admin and request.args.get("apercu") == "1"),
                      download_name=f"VTC-{kind}-{row['id'][:10]}.pdf")

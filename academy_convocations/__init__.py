@@ -38,7 +38,8 @@ def publish(
 
     source = Source(document)
     source.overview = overview
-    source.agenda = Agenda(calendar_rows) if calendar_rows is not None else None
+    estimate = next((e["estimate"] for e in exams or () if "estimate" in e), None)
+    source.agenda = Agenda(calendar_rows, practice_estimate=estimate) if calendar_rows is not None else None
     source.course_label = dict(
         desp="FORMATION DESP",
         vae="PARCOURS VAE",

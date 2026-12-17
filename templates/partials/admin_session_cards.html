@@ -126,11 +126,11 @@
       </div>
       {% endif %}
       {% if is_vtc %}
-        {% set theory_date = s.exam_theory_date or s.exam_date %}
-        {% set practice_date = s.exam_practice_date or s.exam_date %}
+        {% set theory_date = vtc_theory_day(s) %}
+        {% set practice_label = vtc_exam_label(s.exam_practice_date) %}
         {% set practice_training_date = s.practice_training_date %}
       <div class="session-date-row"><span class="session-date-row__icon" aria-hidden="true">📝</span><span class="session-date-row__label">Examen théorique</span><strong>{{ theory_date|frdate }}</strong></div>
-      <div class="session-date-row"><span class="session-date-row__icon" aria-hidden="true">🚘</span><span class="session-date-row__label">Examen pratique</span><strong>{{ practice_date|frdate }}</strong></div>
+      <div class="session-date-row"><span class="session-date-row__icon" aria-hidden="true">🚘</span><span class="session-date-row__label">Examen pratique</span><strong title="La CMA communiquera la date exacte par convocation.">{{ practice_label }}</strong></div>
       {% for slot in s.vtc_practice_slots %}
       <div class="session-date-row"><span class="session-date-row__icon" aria-hidden="true">🧭</span><span class="session-date-row__label">Pratique · Groupe {{ loop.index }}</span><strong>{{ (slot.date or practice_training_date)|frdate }} · {{ slot.start|replace(':', 'h') }} – {{ slot.end|replace(':', 'h') }}</strong></div>
       {% else %}

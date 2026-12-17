@@ -15,6 +15,7 @@ import uuid
 
 from exam_retakes import money
 import vtc_offer_contracts
+import vtc_practice
 import academy_convocations
 from training_convocations import PORTAL_URL
 
@@ -83,22 +84,11 @@ def update(trainee, requested, default_price):
     return True
 
 
-def _date(value):
-    value = str(value or "").strip()
-    if not value:
-        return ""
-    try:
-        return dt.date.fromisoformat(value[:10]).strftime("%d/%m/%Y")
-    except ValueError:
-        return value
-
-
 def _exam_details(training, trainee):
-    exam = (trainee.get("vtc_practice_exam_date") or training.get("exam_practice_date")
-            or training.get("date_examen_pratique") or training.get("exam_date") or training.get("date_examen"))
+    exam = vtc_practice.exam_reference(training, trainee)
     centre = CENTRES.get(str(trainee.get("vtc_exam_center") or "").strip().lower(),
                          "Lieu communiqué par la Chambre de métiers et de l'artisanat")
-    return _date(exam), centre
+    return vtc_practice.exam_label(exam), centre
 
 
 def _add(doc, text, *, bold=False):
@@ -117,7 +107,7 @@ def _contract_document(training, trainee, *, practice_slot=None, reference=None,
     kind = offer(trainee)
     return vtc_offer_contracts.build(
         practice=kind == PRACTICE, person=trainee, price=money(int(PRICES[kind]) * 100) + " TTC",
-        exam_day=trainee.get("vtc_practice_exam_date") or training.get("exam_practice_date"),
+        exam_day=vtc_practice.exam_reference(training, trainee),
         centre=CENTRES.get(str(trainee.get("vtc_exam_center") or "").lower()), slot=practice_slot,
         reference=reference or (training.get("id"), trainee.get("id"), kind),
         funding=funding, cpf=cpf,
@@ -160,22 +150,17 @@ def _examiner_document(training, trainee):
     )
     if not full_name:
         raise ValueError("Renseignez le prénom et le nom du candidat avant la génération du document.")
-    exam_date, centre = _exam_details(training, trainee)
+    exam_label, centre = _exam_details(training, trainee)
     _heading(doc, "Candidat")
     _add(doc, "Nom et prénom : " + full_name)
-    if exam_date:
-        _add(doc, "Date de l’examen pratique communiquée : " + exam_date)
-    else:
-        _add(doc, "Date de l’examen pratique : selon convocation officielle de la CMA")
+    _add(doc, exam_label)
     _add(doc, "Centre d’examen : " + centre)
 
     _heading(doc, "Attestation de mise à disposition")
     _add(doc, "Intégrale Sécurité Formations atteste mettre à la disposition du candidat "
          + full_name + " un véhicule à doubles commandes pour son passage à l’épreuve "
          "pratique de l’examen de chauffeur VTC, dans le cadre de la prestation convenue.")
-    _add(doc, "Cette attestation doit être présentée aux examinateurs avec la convocation "
-         "officielle délivrée par la Chambre de métiers et de l’artisanat. "
-         "Elle ne remplace pas la convocation de la CMA.")
+    _add(doc, vtc_practice.EXAM_NOTICE + " Présentez-la aux examinateurs avec cette attestation.")
     _add(doc, "Pour organiser la présentation du véhicule et confirmer les informations "
          "utiles à l’examen, contactez directement l’établissement.")
     _add(doc, "Fait à Puget-sur-Argens, le " + dt.date.today().strftime("%d/%m/%Y") + ".")
@@ -259,11 +244,8 @@ def examiner_document(host, training, trainee, output_dir, base):
     with tempfile.TemporaryDirectory(prefix=".vtc-convocation-", dir=folder) as stage:
         editable = Path(stage) / (base + ".docx")
         printed = editable.with_suffix(".pdf")
-        from academy_convocations.agenda import iso
-        day = iso(_exam_details(training, trainee)[0])
-        rows = [dict(kind="exam", label="Examen pratique VTC", days=[day])] if day else []
         academy_convocations.publish(_examiner_document(training, trainee), "vtc-vehicule",
-                                     "vtc", editable, printed, calendar_rows=rows)
+                                     "vtc", editable, printed)
         editable.replace(folder / editable.name)
         printed.replace(folder / printed.name)
     return str(folder / (base + ".docx")), str(folder / (base + ".pdf"))

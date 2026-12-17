@@ -199,6 +199,18 @@ class DailyRecapTests(unittest.TestCase):
         self.assertIn("À préparer aujourd’hui", body)
         self.assertIn("À anticiper", body)
 
+    def test_vtc_practical_exam_reminder_does_not_confirm_a_day(self):
+        self.data["sessions"] = [
+            {"name": "Chauffeur VTC", "training_type": "VTC", "date_start": "2026-07-01", "date_end": "2026-07-21",
+             "exam_theory_date": "2026-07-22", "exam_practice_date": "2026-08-04", "exam_date": "2026-08-04",
+             "trainees": []},
+        ]
+        report = app.build_daily_recap_data(self.data, datetime.date(2026, 7, 27))
+        reminder, = report["key_dates"]
+        self.assertIn("Date estimée · août 2026", reminder["name"])
+        self.assertIn("CMA", reminder["detail"])
+        self.assertNotIn("04/08/2026", reminder["detail"])
+
     def test_vae_follow_up_counts_yesterdays_transitions(self):
         self.data["sessions"] = [{
             "training_type": "DIRIGEANT VAE", "date_start": "2026-01-01",

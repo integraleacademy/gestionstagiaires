@@ -64,7 +64,7 @@
         {% if reply.code != 'present' %}<button type="submit" name="choix" value="present">Je confirme ma présence</button>{% endif %}
         {% if reply.code != 'absent' %}<button type="submit" name="choix" value="absent">Je ne pourrai pas venir</button>{% endif %}
       </form>
-      <small>Votre réponse concerne uniquement la formation. Elle ne modifie pas votre inscription à l’examen pratique.</small>
+      <small>Votre réponse concerne uniquement la formation. Elle ne modifie pas votre inscription à l’examen pratique. {{ vtc_exam_notice }}</small>
       {% endif %}
     </section>
     <footer>Une question&nbsp;? <a href="tel:+33422470768">04 22 47 07 68</a></footer>

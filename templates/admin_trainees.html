@@ -29,8 +29,8 @@
 {% set is_aps_header = ("APS" in (session.training_type or "")|upper) or ("APS" in (session.name or "")|upper) %}
 {% set exam_dossier_slug = "aps" if is_aps_header else "a3p" %}
 {% set exam_dossier_label = "APS" if is_aps_header else "A3P" %}
-{% set vtc_theory_exam_date = session.exam_theory_date or session.exam_date %}
-{% set vtc_practice_exam_date = session.exam_practice_date or session.exam_date %}
+{% set vtc_theory_exam_date = vtc_theory_day(session) %}
+{% set vtc_practice_label = vtc_exam_label(session.exam_practice_date) %}
 {% set vtc_practice_training_date = session.practice_training_date %}
 {% set is_dirigeant_session = is_dirigeant or ("DIRIGEANT" in (session.training_type or "")|upper) or ("DIRIGEANT" in (session.name or "")|upper) %}
 {% set is_all_vtc = all_vtc|default(false) %}
@@ -54,7 +54,7 @@
         {% for slot in session.vtc_practice_slots %}
         <span>Pratique · Groupe {{ loop.index }} : <strong>{{ (slot.date or vtc_practice_training_date)|frdate }} · {{ slot.start|replace(':', 'h') }} – {{ slot.end|replace(':', 'h') }}</strong></span>
         {% else %}<span>Formation pratique : <strong>{{ vtc_practice_training_date|frdate }}</strong></span>{% endfor %}
-        <span>Examen pratique : <strong>{{ vtc_practice_exam_date|frdate }}</strong></span>
+        <span>Examen pratique · <strong title="La CMA communiquera la date exacte par convocation.">{{ vtc_practice_label }}</strong></span>
         {% endif %}
       {% else %}
         <span>{{ "Examen APS" if session.afc_enabled else "Examen" }} : <strong>{{ session.exam_date|frdate }}</strong></span>
@@ -117,7 +117,7 @@
         <div>
           <div class="stat-title">Dates VTC</div>
           <div class="stat-sub">Théorie {{ vtc_theory_exam_date|frdate }}</div>
-          <div class="stat-sub">Pratique {{ vtc_practice_exam_date|frdate }}</div>
+          <div class="stat-sub">Pratique · {{ vtc_practice_label }}</div>
         </div>
       </div>
       {% endif %}
@@ -880,7 +880,8 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
           </select>
         </td>
         <td>{% if t.registration_cancelled %}—{% else %}{{ (slot.date if slot else session.practice_training_date)|frdate }}{% if slot and slot.group %}<br><strong>Groupe {{ slot.group }}</strong> · {{ slot.start }} – {{ slot.end }}{% endif %}{{ badge(practice_reply) }}{% endif %}</td>
-        <td class="vtc-status-cell" title="Date d'examen pratique : {{ vtc_practice_exam_date|frdate }}">
+        {% set candidate_practice_label = t.vtc_practice_label if is_all_vtc else vtc_exam_label(t.vtc_practice_exam_date or session.exam_practice_date) %}
+        <td class="vtc-status-cell" title="Examen pratique · {{ candidate_practice_label }}">
           {% set vtc_theory_ok = (t.vtc_theory_status_manual == "success") or ((not t.vtc_theory_status_manual) and t.vtc_theory_exam_sent_at and t.vtc_theory_result not in ["failed", "non_admissible"]) %}
           {% set vtc_practice_manual = t.vtc_practice_status_manual or '' %}
           {% if vtc_practice_manual == "failed" or (not vtc_practice_manual and t.vtc_practice_result in ["failed", "non_admissible"]) %}
@@ -894,7 +895,7 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
           {% else %}
             {% set vtc_practice_text = "En attente résultats pratique" %}{% set vtc_practice_color = "yellow" %}
           {% endif %}
-          <button type="button" class="vtc-status-label vtc-status-{{ vtc_practice_color }}" data-vtc-practice-label data-vtc-exam-status-trigger="practice" title="Date d'examen pratique : {{ vtc_practice_exam_date|frdate }} — cliquer pour modifier" {{ read_only_attr }}>{{ vtc_practice_text }}</button>
+          <button type="button" class="vtc-status-label vtc-status-{{ vtc_practice_color }}" data-vtc-practice-label data-vtc-exam-status-trigger="practice" title="Examen pratique · {{ candidate_practice_label }} — cliquer pour modifier" {{ read_only_attr }}>{{ vtc_practice_text }}</button>
           <div class="vtc-status-menu" data-vtc-exam-status-menu="practice" hidden>
             <button type="button" class="vtc-status-choice vtc-status-red" data-vtc-exam-status-choice="waiting_registration" data-field="vtc_practice_status_manual">En attente inscription</button>
             <button type="button" class="vtc-status-choice vtc-status-yellow" data-vtc-exam-status-choice="waiting_theory" data-field="vtc_practice_status_manual">En attente théorie</button>
@@ -978,7 +979,7 @@ data-has-sst="{{ '1' if (t.get('deliverables', {}).get('carte_sst')) else '0' }}
   <div>
     <span class="exam-retake-label">Rattrapage examen</span>
     <a class="exam-retake-name" href="{{ url_for('admin_trainee_page',session_id=r.source_session,trainee_id=r.trainee_id) }}#rattrapage">{{ r.trainee_name }}</a>
-    <div class="exam-retake-date">{{ r.kind }} · {{ r.exam_date_label }}{% if r.exam_time %} à {{ r.exam_time }}{% endif %}
+    <div class="exam-retake-date">{{ r.kind }} · {{ r.exam_date_label }}{% if r.exam_time and r.kind != 'VTC pratique' %} à {{ r.exam_time }}{% endif %}
       {% if r.days %} · {{ r.days|length }} journée{{ 's' if r.days|length > 1 }} de préparation{% endif %}
     </div>
   </div>

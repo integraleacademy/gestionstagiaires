@@ -4,6 +4,7 @@
   {% for r in exam_retakes %}
   <article style="padding:20px 0;border-top:1px solid #e2e8f0;margin-top:16px">
     <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><strong>{{ r.kind }} · {{ r.exam_date_label }}{% if r.exam_time %} à {{ r.exam_time }}{% endif %}</strong><span class="pill {{ 'green' if r.status=='confirmed' else 'yellow' }}">{{ r.label }}</span></div>
+    {% if r.exam_notice %}<p>{{ r.exam_notice }}</p>{% endif %}
     <p>{{ r.target_name }}<br>{{ r.location }}</p>
     {% if r.failed_exam_date %}<p>Examen non réussi le {{ r.failed_exam_date_label }}.{% if r.failed_exam_details %}<br>{{ r.failed_exam_details }}{% endif %}</p>{% endif %}
     {% if r.days %}<h3>Mes journées de préparation</h3><ul>{% for d in r.days %}<li>{{ d.date|frdate }} · {{ d.start }}–{{ d.end }} — {{ d.topic }}</li>{% endfor %}</ul>

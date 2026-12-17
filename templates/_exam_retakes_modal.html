@@ -11,7 +11,7 @@
         <label>Date de l’examen non réussi<input name="failed_exam_date" type="date" required></label>
         <label class="retake-wide">Épreuves ou compétences à retravailler (facultatif)<textarea name="failed_exam_details" rows="2" maxlength="1000" placeholder="Épreuves non validées, points à revoir…"></textarea></label>
         <label class="retake-wide">Session d’accueil<select name="target_session" required></select></label>
-        <label>Date de l’examen<input name="exam_date" type="date" required></label>
+        <label><span data-retake-exam-label>Date de l’examen</span><input name="exam_date" type="date" required></label>
         <label>Horaire (facultatif)<input name="exam_time" type="time"></label>
         <label class="retake-wide">Lieu de l’examen et de la préparation<input name="location" maxlength="500" required placeholder="Adresse du centre et précisions utiles"></label>
       </div><p class="retake-help">La prochaine date disponible est proposée. Vous pouvez modifier la date et la session d’accueil.</p>
@@ -35,4 +35,4 @@
     </form>
   </div>
 </dialog>
-<script src="{{ url_for('static',filename='js/exam-retakes.js',v='convocation-2') }}" defer></script>
+<script src="{{ url_for('static',filename='js/exam-retakes.js',v='convocation-3') }}" defer></script>

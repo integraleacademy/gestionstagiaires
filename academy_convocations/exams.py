@@ -3,6 +3,7 @@
 import re
 
 import ssiap_qualifications
+import vtc_practice
 from .source import Block, Cell, puget_model
 
 
@@ -52,7 +53,11 @@ def invitations(training, trainee, context, config, fr_date):
     elif family == "vtc":
         if trainee.get("vtc_offer") != "practice":
             add("Examen théorique VTC", training.get("exam_theory_date") or training.get("date_examen_theorique"), kind="cma")
-        add("Examen pratique VTC", trainee.get("vtc_practice_exam_date") or training.get("exam_practice_date") or training.get("date_examen_pratique") or exam, kind="cma")
+        # A CMA estimate must never become a dated event, including for practice-only offers.
+        rows.append(dict(label="Examen pratique VTC", kind="cma", day="", time="", place="", duration="",
+                         estimate=vtc_practice.exam_estimate(vtc_practice.exam_reference(training, trainee)),
+                         instructions="Présentez votre convocation de la CMA et l’attestation de prêt du véhicule "
+                                      "aux examinateurs le jour de l’épreuve."))
     elif family == "ssiap":
         number = ssiap_qualifications.level(training)
         course = ssiap_qualifications.COURSES.get(number, {})
@@ -121,7 +126,10 @@ def add_pages(source, exams, person):
                     if line.split("\n")[0] == person), person)
     for exam in exams:
         label, date, kind = exam["label"], exam["day"], exam["kind"]
-        if kind == "cma":
+        if "estimate" in exam:
+            title = "Informations sur l’examen VTC"
+            invite = vtc_practice.EXAM_NOTICE
+        elif kind == "cma":
             title = "Informations sur l’examen VTC"
             invite = "La Chambre de métiers et de l’artisanat vous adresse votre convocation officielle. Présentez-la le jour de l’épreuve. Elle précise votre horaire de passage et votre centre d’examen."
         elif not date:
@@ -141,8 +149,12 @@ def add_pages(source, exams, person):
             when += " à " + exam["time"]
         elif date:
             when += " · horaire " + ("communiqué par la CMA" if kind == "cma" else "à confirmer")
-        section.append(fields((reference[6], label), (reference[8], when)))
-        section.append(fields((reference[10], exam.get("duration") or fallback), (reference[12], exam["place"] or fallback)))
+        if "estimate" in exam:
+            section.append(fields((reference[6], label), ("Date estimée", exam["estimate"] or "À confirmer par la CMA")))
+            section.append(fields(("Horaire de passage", fallback), (reference[12], fallback)))
+        else:
+            section.append(fields((reference[6], label), (reference[8], when)))
+            section.append(fields((reference[10], exam.get("duration") or fallback), (reference[12], exam["place"] or fallback)))
         instructions = exam["instructions"]
         if kind != "cma" and date:
             instructions = (instructions + " " if instructions else "") + "Présentez-vous avec cette convocation et une pièce d’identité en cours de validité."

@@ -29,6 +29,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from flask import abort, jsonify, request, send_file, session, url_for
+import vtc_practice
 
 
 class RetakeError(ValueError):
@@ -79,6 +80,15 @@ def date_label(value):
         return dt.date.fromisoformat(value).strftime("%d/%m/%Y")
     except (ValueError, TypeError):
         return str(value or "À préciser")
+
+
+def exam_label(kind, day):
+    return vtc_practice.exam_label(day) if kind == "VTC pratique" else date_label(day)
+
+
+def convocation_filename(row):
+    suffix = "VTC-pratique" if row["kind"] == "VTC pratique" else row["exam_date"]
+    return f"Convocation-rattrapage-{suffix}.pdf"
 
 
 def family(training):
@@ -163,7 +173,7 @@ def candidates(host, data, source, kind):
         if not value and str(host._session_get(target, "date_end", "") or "") < today():
             continue
         result.append({"id": target["id"], "name": host._session_get(target, "name", "") or kind,
-                       "exam_date": value, "date_label": date_label(value),
+                       "exam_date": value, "date_label": exam_label(kind, value),
                        "preparation_days": preparation_days(host, target, kind),
                        "location": desp_paris_venue.FULL_ADDRESS if desp_paris_venue.applies(target) else ""})
     return sorted(result, key=lambda row: (row["exam_date"] or "9999", row["name"]))
@@ -274,7 +284,7 @@ class Store:
 def line_items(row):
     result = []
     exam_title = "Véhicule double commande · rattrapage VTC" if row["kind"] == "VTC pratique" else "Rattrapage examen · " + row["kind"]
-    result.append({"label": exam_title + " · " + date_label(row["exam_date"]), "quantity": 1,
+    result.append({"label": exam_title + " · " + exam_label(row["kind"], row["exam_date"]), "quantity": 1,
                    "unit_cents": row["exam_cents"], "offered": row["exam_offered"]})
     if row["days"]:
         result.append({"label": "Journées de préparation · " + row["kind"], "quantity": len(row["days"]),
@@ -417,12 +427,14 @@ def view(row, *, public=False, token="", target_active=True):
               "signed_at", "confirmed_at", "invoice_number", "payment_status", "created_at", "failed_exam_date", "failed_exam_details")}
     result.update(label=LABELS.get(row["status"], row["status"]), total=money(row["total_cents"]),
                   total_cents=row["total_cents"], exam_price=f"{row['exam_cents']/100:.2f}", day_price=f"{row['day_cents']/100:.2f}",
-                  exam_date_label=date_label(row["exam_date"]), failed_exam_date_label=date_label(row.get("failed_exam_date")),
+                  exam_date_label=exam_label(row["kind"], row["exam_date"]), failed_exam_date_label=date_label(row.get("failed_exam_date")),
                   items=[{**x, "price": money(x["total_cents"]), "discount_label": discount_label(x),
                           "reference_price": money(x["reference_unit_cents"]) if x["reference_unit_cents"] is not None else ""} for x in line_items(row)],
                   financials={key: money(value) for key, value in totals.items()},
                   has_discount=totals["discount_cents"] > 0,
                   has_offered=totals["offered_cents"] > 0)
+    if public and row["kind"] == "VTC pratique":
+        result.update(exam_date="", exam_time="", exam_notice=vtc_practice.EXAM_NOTICE)
     result["signature_url"] = row.get("signature_url", "") if row["status"] == "signing" else ""
     if row["status"] == "confirmed" and row.get("payment_status") == "paid":
         result["label"] = "Rattrapage confirmé · Paiement reçu"
@@ -492,7 +504,7 @@ def signed_conventions(host, data):
                    email=person.get("email", ""), phone=person.get("phone", ""), training_type=kind,
                    formation_key=kind.upper(), formation="Rattrapage · " + kind, session_name=source.get("name", ""),
                    signed_at=record["signed_at"], created_at=record.get("created_at", ""),
-                   signature_request_id=record.get("request_id", ""), date_start_label=date_label(record.get("exam_date")),
+                   signature_request_id=record.get("request_id", ""), date_start_label=exam_label(kind, record.get("exam_date")),
                    printed=bool(printed), needs_printing=not printed, status_key="signed",
                    status_label="Signée", status_tone="complete", reminder_count=0,
                    admin_url=f"/admin/sessions/{source['id']}/stagiaires/{person['id']}#rattrapage")
@@ -781,9 +793,9 @@ def document_response(store, row, kind, *, public=False):
         if row["status"] in {"cancelled", "stopped"} or (public and not public_convocation_available(row)):
             abort(404)
         from exam_retakes_documents import build_convocation
-        refresh_access = desp_paris_venue.retake_at_paris_centre(row) and exam_upcoming(row)
+        refresh_access = (desp_paris_venue.retake_at_paris_centre(row) or row["kind"] == "VTC pratique") and exam_upcoming(row)
         source = path if path.is_file() and not refresh_access else BytesIO(build_convocation(row))
-        filename = "Convocation-rattrapage-" + row["exam_date"] + ".pdf"
+        filename = convocation_filename(row)
     else:
         if not path.is_file():
             abort(404)

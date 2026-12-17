@@ -9,7 +9,7 @@ from io import BytesIO
 from pypdf import PdfReader
 
 from exam_retakes import (CONVOCATION_VERSION, RetakeError, cents, components, convocation_confirmed, convocation_delivery_key, convocation_requested,
-                          discount_label, exam_upcoming, line_items, money, now, today)
+                          convocation_filename, discount_label, exam_upcoming, line_items, money, now, today)
 from training_convocations import PORTAL_URL
 from exam_retakes_documents import build_convocation, email_content
 from desp_paris_venue import retake_at_paris_centre
@@ -320,9 +320,9 @@ def send_confirmed_documents(host, store, row, target, portal, documents):
         receipt = emails.get(key, {})
         if not receipt.get('sent_at'):
             path = store.document(row['id'], 'convocation')
-            if not path.is_file() or retake_at_paris_centre(row):
+            if not path.is_file() or retake_at_paris_centre(row) or row['kind'] == 'VTC pratique':
                 store_pdf(path, build_convocation(row))
-            files = [('Convocation-rattrapage-' + row['exam_date'] + '.pdf', path)]
+            files = [(convocation_filename(row), path)]
             if not emails.get('documents', {}).get('sent_at'):
                 files.extend(documents)
             receipt = send_email(host, store, row, 'convocation', PORTAL_URL, files, delivery_key=key)

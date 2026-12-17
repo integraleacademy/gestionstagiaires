@@ -8,6 +8,7 @@ from docx.text.paragraph import Paragraph
 from docx.shared import Cm
 
 import convention_design
+import vtc_practice
 from exam_retakes import date_label
 
 
@@ -210,7 +211,7 @@ def build(*, practice, person, price, exam_day, centre, reference, slot=None, pa
     _card(doc, (PRACTICE_TITLE if practice else VEHICLE_TITLE) + "\n" + price)
     if practice:
         doc.add_paragraph(_schedule(slot))
-    doc.add_paragraph("Examen pratique – " + (date_label(exam_day) if exam_day else "date et horaire selon convocation officielle de la CMA") + ".")
+    doc.add_paragraph("Examen pratique – " + vtc_practice.exam_label(exam_day) + ". " + vtc_practice.EXAM_NOTICE)
     doc.add_paragraph("Centre d’examen – " + (centre or "lieu à confirmer sur la convocation de la CMA") + ".")
     if practice:
         _practice_terms(doc, slot)

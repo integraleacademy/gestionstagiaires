@@ -1,8 +1,68 @@
-"""Vehicle-only attestation, signed on the same page as the undertaking."""
+"""VTC vehicle loan certificates, standalone and within the training booklet."""
 
+from functools import partial
 from .aps import fitted
-from .drawing import BW, L, R, Book
+from .drawing import BW, L, R, WHITE, Book
 from .agenda import grid
+
+
+def loan_page(section):
+    """Keep the personalised declaration, vehicle data and seals from the Word model."""
+    if (len(section) != 14 or not section[0].text
+            or not section[0].text[-1].startswith("Prêt de véhicule à doubles commandes")
+            or len(section[-1].pictures) != 2 or len(section[-1].text) != 2
+            or not all(len(block.text) == 1 for block in section[1:-1])):
+        return None  # Custom templates still use the general flow layout.
+    fields = [block.text[0].partition(":") for block in section[5:10]]
+    labels = ["Véhicule", "Immatriculation", "Propriétaire carte grise", "Doubles commandes", "Assurance"]
+    if [key.strip() for key, _, _ in fields] != labels or not all(value.strip() for _, _, value in fields):
+        return None
+    name, _, city = section[1].text[0].partition("\n")
+    values = [value.strip() for _, _, value in fields]
+    issued = section[12].text[0].rstrip(",").replace("PUGET SUR ARGENS", "Puget-sur-Argens")
+    items = ["EXAMEN PRATIQUE VTC", "Attestation de prêt de véhicule", name, city,
+             *values, section[4].text[0], section[10].text[0], issued, *section[-1].text]
+    return partial(draw_loan, items=items, pictures=section[-1].pictures,
+                   art=next(iter(section[0].pictures), None))
+
+
+def draw_loan(p, items, pictures, art):
+    p.begin(items=items, outline="Attestation de prêt de véhicule")
+    p.side("paper")
+    p.txt(L, 30, "BÉNÉFICIAIRE DU PRÊT", "BarB", 10, p.accent)
+    fitted(p, 2, L, 34, BW - 135, 35, "Cond", 28, p.ink)
+    fitted(p, 3, L, 72, BW - 135, 16, "Bar", 11.5, grid.MUTED)
+    if art:
+        width = min(117, 65 * art.width / art.height)
+        p.bitmap(art, R - width, 20, width)
+
+    p.rect(L, 101, BW, 36, p.ink)
+    p.icon("paper", L + 12, 109, 19, p.bright)
+    p.txt(L + 42, 123, "Présentez cette attestation aux examinateurs avec votre convocation officielle de la CMA.",
+          "BarB", 12, WHITE)
+
+    p.rect(L, 155, BW, 66, p.light)
+    split = L + 351
+    p.line(split, 166, split, 210, p.bright)
+    for i, (x, width, label) in enumerate(((L + 15, 320, "Véhicule à doubles commandes"),
+                                           (split + 16, R - split - 28, "Immatriculation"))):
+        p.txt(x, 176, label, "BarB", 11.5, p.accent)
+        fitted(p, 4 + i, x, 180, width, 33, "Cond", 23.5, p.ink)
+    for i, label in enumerate(("Titulaire de la carte grise", "Doubles commandes", "Assurance")):
+        y = 230 + i * 30
+        p.txt(L + 15, y + 15, label, "Bar", 11.5, grid.MUTED)
+        fitted(p, 6 + i, L + 185, y + 2, BW - 197, 22, "BarB", 12, p.ink)
+        p.line(L, y + 25, R, y + 25, grid.LINE)
+
+    fitted(p, 9, L, 331, BW, 71, "Bar", 11.5, p.ink)
+    fitted(p, 10, L, 407, BW, 19, "Bar", 11.5, p.ink)
+    p.line(L, 438, R, 438, grid.LINE)
+    fitted(p, 11, L, 451, 320, 17, "Bar", 10.8, grid.MUTED)
+    fitted(p, 12, L, 476, 320, 19, "BarB", 13, p.ink)
+    fitted(p, 13, L, 496, 320, 18, "Bar", 11, grid.MUTED)
+    for pic, x, width in zip(pictures, (R - 246, R - 144), (83, 144)):
+        p.bitmap(pic, x, 482 - width * pic.height / pic.width / 2, width)
+    p.finish()
 
 
 def make(ref, out):

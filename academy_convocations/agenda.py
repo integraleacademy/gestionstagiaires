@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from training_days import is_aps_working_day
+from vtc_practice import EXAM_NOTICE, estimated_label
 
 from . import aps_calendar as grid
 from .dates import display_hours, selected_days_label
@@ -89,15 +90,6 @@ def entries(training, trainee, context, slug):
                 [context.get("date_formation_pratique")],
                 times,
             )
-        days(
-            "exam",
-            "Examen pratique VTC",
-            [
-                trainee.get("vtc_practice_exam_date")
-                or training.get("exam_practice_date")
-                or training.get("date_examen_pratique")
-            ],
-        )
     elif slug.startswith("desp_"):
         remote, centre = desp_periods(training, first, last)
         period("remote", "Formation à distance", *remote)
@@ -153,6 +145,8 @@ def entries(training, trainee, context, slug):
     if letters is not None:
         rows = [r for r in rows if r["kind"] != "exam"]
         for letter in letters:
+            if "estimate" in letter:
+                continue
             label = letter["label"]
             if letter["kind"] == "jury":
                 label = "Jury VAE"
@@ -205,12 +199,14 @@ class Event:
 
 
 class Agenda:
-    def __init__(self, rows):
+    def __init__(self, rows, *, practice_estimate=None):
         self.events = [Event.load(e) for e in rows]
+        self.practice_estimate = practice_estimate
         self.opening = next(
             (e.dates[0] for e in self.events if e.kind == "opening"), None
         )
-        self.groups = grid.month_groups([d for e in self.events for d in e.dates])
+        dates = [d for e in self.events for d in e.dates]
+        self.groups = [] if not dates and practice_estimate is not None else grid.month_groups(dates)
 
     def color(self, day):
         # An examination or a specifically booked appointment takes precedence over a period.
@@ -225,7 +221,7 @@ class Agenda:
         from .flow import fitted
 
         phases = sorted((e for e in self.events if e.kind != "opening"), key=lambda e: e.dates[0])
-        if not phases:
+        if not phases and self.practice_estimate is None:
             return False
         # A single group of selected days is already printed in full below.
         if period and not (len(phases) == 1 and phases[0].daily_hours and not phases[0].interval):
@@ -234,7 +230,8 @@ class Agenda:
         fitted(p, 455, 55, 318, 40, "Vos dates de formation", "Cond", 31, p.ink)
         p.icon("calendar", 781, 60, 25, p.accent)
         p.line(455, 98, 808, 98)
-        step = min(81, 242 / len(phases))
+        available = 163 if self.practice_estimate is not None else 242
+        step = min(81, available / max(1, len(phases)))
         for i, event in enumerate(phases):
             y = 110 + i * step
             p.icon(STYLES[event.kind][1], 456, y + 9, 25, p.accent)
@@ -242,7 +239,15 @@ class Agenda:
             fitted(p, 499, y + 20, 309, step - 27, event.value(), "Cond", 24, p.ink)
             if i + 1 < len(phases):
                 p.line(455, y + step - 9, 808, y + step - 9)
-        p.link(455, 52, 353, 50 + len(phases) * step, f"#p{page_number}")
+        if self.practice_estimate is not None:
+            y = 110 + len(phases) * step
+            p.rect(455, y, 353, 72, p.light)
+            p.icon("badge", 464, y + 9, 22, p.accent)
+            p.txt(495, y + 17, "Examen pratique VTC", "BarB", 12, p.accent)
+            fitted(p, 495, y + 19, 305, 24, estimated_label(self.practice_estimate), "Cond", 18, p.ink)
+            fitted(p, 495, y + 42, 300, 27, "La Chambre de métiers et de l’artisanat (CMA) vous enverra une convocation avec la date exacte.", "Bar", 10.6, p.ink)
+        if page_number:
+            p.link(455, 52, 353, 50 + len(phases) * step, f"#p{page_number}")
         return True
 
     def organisation(self, p, overview, calendar_number):
@@ -265,7 +270,8 @@ class Agenda:
         p.txt(L + 292, y + 51, "Dates et horaires", "BarB", 11, p.accent)
         y += 66
         events = sorted(self.events, key=lambda event: event.dates[0])
-        step = min(58, (458 - y) / max(1, len(events)))
+        bottom = 390 if self.practice_estimate is not None else 458
+        step = min(58, (bottom - y) / max(1, len(events)))
         for event in events:
             p.icon(STYLES[event.kind][1], L + 5, y + 5, 18, p.accent)
             fitted(p, L + 37, y + 3, 244, step - 8, event.label, "BarB", 12, p.ink)
@@ -275,6 +281,11 @@ class Agenda:
             fitted(p, L + 292, y + 3, BW - 299, step - 8, when, "Bar", 12, p.ink)
             p.line(L, y + step - 3, R, y + step - 3)
             y += step
+        if self.practice_estimate is not None:
+            p.icon("badge", L + 5, y + 9, 18, p.accent)
+            p.txt(L + 37, y + 23, "Examen pratique VTC", "BarB", 12, p.ink)
+            p.txt(L + 292, y + 23, estimated_label(self.practice_estimate), "BarB", 12, p.accent)
+            fitted(p, L + 37, y + 31, BW - 46, 36, EXAM_NOTICE, "Bar", 11.6, p.ink)
         p.rect(L, 477, BW, 39, p.ink)
         p.icon("calendar", L + 12, 485, 20, p.bright)
         p.txt(L + 44, 502, f"Consulter le calendrier mensuel en page {calendar_number}", "BarB", 12, "#FFFFFF")
@@ -308,6 +319,10 @@ class Agenda:
             p.paragraph(x + 43, 88, w - 51, event.value(), "Bar", 11.2, ink, 12)
         grid.month_grids(p, months, self)
         p.line(L, 434, R, 434, grid.LINE)
+        if self.practice_estimate is not None:
+            x = L + (half + 12 if len(self.events) > 2 else 0)
+            p.txt(x, 452, "Examen pratique VTC · " + estimated_label(self.practice_estimate), "BarB", 10.8, p.accent)
+            p.paragraph(x, 457, R - x, "La CMA vous enverra une convocation avec la date exacte.", "Bar", 10.4, grid.MUTED)
         for i, event in enumerate(self.events[2:]):
             x = L + i % 2 * (half + 12)
             y = 443 + 30 * (i // 2)

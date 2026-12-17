@@ -32,7 +32,7 @@ class VtcConvocationAutomationTests(unittest.TestCase):
         self.assertEqual(context["date_formation_pratique"], "12/10/2026")
         self.assertEqual(context["date_formation_pratique_vtc"], "12/10/2026")
         self.assertEqual(context["date_examen_theorique"], "02/10/2026")
-        self.assertEqual(context["date_examen_pratique"], "20/10/2026")
+        self.assertEqual(context["date_examen_pratique"], "Date estimée · octobre 2026")
 
     def test_theory_success_generates_and_attaches_vtc_convocation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -46,6 +46,8 @@ class VtcConvocationAutomationTests(unittest.TestCase):
                 result = gestion_app._send_vtc_theory_exam_notification(self.session, self.trainee)
 
         self.assertTrue(result["email_ok"])
+        self.assertIn("Chambre de métiers et de l’artisanat", send_email.call_args.args[2])
+        self.assertNotIn("20/10/2026", send_email.call_args.args[2])
         self.assertEqual(send_email.call_args.kwargs["attachments"][0]["content"], "cGRm")
         self.assertEqual(self.trainee["convocation_aps_status"], "sent")
         self.assertEqual(self.trainee["convocation_aps_pdf_path"], pdf_path)

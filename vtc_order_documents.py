@@ -1,6 +1,7 @@
 """Nominative documents for the practical VTC offers, separate from the 105 h course."""
 import os
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 from reportlab.lib import colors
@@ -12,6 +13,7 @@ from exam_retakes import date_label, money
 from vtc_order_finance import METHODS, method
 from vtc_individual_offers import write_pdf
 import vtc_offer_contracts
+import vtc_practice
 from exam_retakes_documents import retake_font, retake_page_frame
 
 CMA = ("Au moment de votre inscription à l’examen pratique auprès de la Chambre de métiers "
@@ -52,7 +54,7 @@ def order_contract(host, row, path):
     return field
 
 
-def document(row, path, *, completed=False):
+def document(row, path=None, *, completed=False):
     font = retake_font()
     normal = ParagraphStyle("body", fontName=font, fontSize=9.5, leading=12.5, textColor=colors.HexColor("#21354D"), spaceAfter=5)
     heading = ParagraphStyle("heading", parent=normal, fontName=font+"-Bold", fontSize=12, leading=16, spaceBefore=6)
@@ -80,16 +82,19 @@ def document(row, path, *, completed=False):
         line("Examen pratique VTC", heading)
         line(f"Intégrale Sécurité Formations certifie mettre à la disposition de {name} un véhicule à double commande pour "
              "son passage à l’épreuve pratique VTC organisé avec le centre.")
-        if row.get("exam_date"):
-            line("Date de passage communiquée : " + date_label(row["exam_date"]) + ".")
+        line(vtc_practice.exam_label(row.get("exam_date")) + ". " + vtc_practice.EXAM_NOTICE)
         line("Cette attestation accompagne votre convocation officielle de la CMA. L’équipe du centre coordonne la mise à disposition du véhicule.")
     if not completed:
         centre = CENTRES.get(row.get("exam_centre"))
         line("Centre d’examen : " + centre if centre else AREA)
         line(CMA)
     line(CONTACT)
-    tmp = Path(path).with_suffix(".writing")
-    pdf = SimpleDocTemplate(str(tmp), pagesize=A4, leftMargin=48, rightMargin=48, topMargin=119, bottomMargin=61)
+    target = str(Path(path).with_suffix(".writing")) if path else BytesIO()
+    pdf = SimpleDocTemplate(target, pagesize=A4, leftMargin=48, rightMargin=48, topMargin=119, bottomMargin=61)
     frame = retake_page_frame(font, "ATTESTATION", row["id"][:10].upper(), "EXAMEN PRATIQUE VTC")
     pdf.build(story, onFirstPage=frame, onLaterPages=frame)
-    os.replace(tmp, path)
+    if path:
+        os.replace(target, path)
+    else:
+        target.seek(0)
+        return target

@@ -29,10 +29,10 @@
       <div><span class="pill">{{ "CHAUFFEUR VTC" if (s.training_type or "")|upper == "VTC" else s.training_type }}</span></div>
       <div>Formation : <strong>{{ s.date_start|frdate }}</strong> → <strong>{{ s.date_end|frdate }}</strong></div>
       {% if "VTC" in (s.training_type or "")|upper %}
-        {% set theory_date = s.exam_theory_date or s.exam_date %}
-        {% set practice_date = s.exam_practice_date or s.exam_date %}
+        {% set theory_date = vtc_theory_day(s) %}
+        {% set practice_label = vtc_exam_label(s.exam_practice_date) %}
         <div>Examen théorique : <strong>{{ theory_date|frdate }}</strong></div>
-        <div>Examen pratique : <strong>{{ practice_date|frdate }}</strong></div>
+        <div>Examen pratique : <strong title="La CMA communiquera la date exacte par convocation.">{{ practice_label }}</strong></div>
       {% else %}
         <div>Examen : <strong>{{ s.exam_date|frdate }}</strong></div>
       {% endif %}

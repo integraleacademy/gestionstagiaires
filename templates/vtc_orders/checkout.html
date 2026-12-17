@@ -21,7 +21,7 @@
 </div><div class="section-heading"><span>02</span><div><h2>Votre examen</h2><p>Le véhicule est proposé exclusivement dans les deux centres ci-dessous.</p></div></div><div class="fields">
 <label>Centre de votre examen pratique
 <select required name="exam_centre"><option value="">Choisissez votre centre</option>{% for code, name in centres.items() %}<option value="{{code}}" {{'selected' if request.form.get('exam_centre')==code}}>{{name}}</option>{% endfor %}</select></label>
-<label>Date de l’examen, si déjà fixée<input type="date" name="exam_date" min="{{today}}" value="{{request.form.get('exam_date','')}}"></label>
+<label>Date indiquée sur votre convocation de la CMA, si vous l’avez reçue<input type="date" name="exam_date" min="{{today}}" value="{{request.form.get('exam_date','')}}"></label>
 </div>
 <div class="cma-note"><strong>À indiquer lors de votre inscription à la CMA</strong><p>Précisez que vous passerez l’examen avec le véhicule d’<b>Intégrale Academy – Intégrale Sécurité Formations</b>. Votre passage pourra ainsi être organisé avec nos autres candidats.</p></div>
 {% if offer=='formation' and slots %}<label>Votre séance de formation

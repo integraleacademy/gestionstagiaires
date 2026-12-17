@@ -285,6 +285,7 @@ _install_shutdown_diagnostics()
 
 
 app = Flask(__name__)
+app.jinja_env.globals["vtc_theory_day"] = vtc_practice.theory_day
 cnaps_read_jobs.initialize(app)
 app.jinja_env.globals["trainee_document_check_token"] = trainee_checks.form_token
 app.jinja_env.globals["document_format_label"] = trainee_checks.format_label
@@ -8088,7 +8089,8 @@ def build_vtc_practice_convocation_email(first_name: str, practice_training_date
         <h2>Au programme</h2>
         <p>Nous vous présenterons le déroulement de l’épreuve. Vous prendrez en main le véhicule à doubles commandes, puis vous vous entraînerez lors d’une mise en situation professionnelle et d’un examen blanc. Le formateur vous donnera ses conseils pour le passage devant le jury.</p>
         <h2>Documents à conserver</h2>
-        <p>Vous trouverez en pièce jointe votre convocation et le document officiel de prêt du véhicule à doubles commandes. <strong>Présentez ce document au jury le jour de l’examen.</strong> Sans lui, le jury peut prononcer un ajournement.</p>
+        <p>{vtc_practice.EXAM_NOTICE}</p>
+        <p>Vous trouverez en pièce jointe votre convocation à la formation pratique et l’attestation de prêt du véhicule à doubles commandes. <strong>Présentez cette attestation au jury le jour de l’examen.</strong> Sans elle, le jury peut prononcer un ajournement.</p>
         {cma_note}
         <p><a href="{training_convocations.PORTAL_URL}">Ouvrir mon espace stagiaire</a></p>
     """, title="Votre formation pratique VTC", eyebrow="CONVOCATION · PRÉSENCE À CONFIRMER",
@@ -8124,27 +8126,24 @@ def build_vtc_practice_convocation_sms(first_name: str, practice_training_date: 
     )
 
 
-def build_vtc_practice_exam_success_email(first_name: str, practice_exam_date: str) -> Tuple[str, str]:
+def build_vtc_practice_exam_success_email(first_name: str, practice_exam_date: str = "") -> Tuple[str, str]:
     first_name = (first_name or "").strip()
     greeting = f"Bonjour <strong>{first_name}</strong>," if first_name else "Bonjour,"
-    practice_exam_date_fr = fr_date(practice_exam_date)
     subject = "Félicitations 🎉 Réussite à l'examen pratique VTC"
 
     html = mail_layout(f"""
       <p style="margin:0 0 10px 0;">{greeting}</p>
       <p style="margin:0 0 10px 0;">Félicitations pour votre réussite à l'examen pratique VTC 👏</p>
-      <p style="margin:0 0 10px 0;">Votre examen pratique du <strong>{practice_exam_date_fr}</strong> est validé.</p>
       <p style="margin:0;">Nous restons à votre disposition pour la suite de vos démarches.</p>
     """, title='Félicitations pour votre réussite VTC')
     return subject, html
 
 
-def build_vtc_practice_exam_success_sms(first_name: str, practice_exam_date: str) -> str:
+def build_vtc_practice_exam_success_sms(first_name: str, practice_exam_date: str = "") -> str:
     first_name = (first_name or "").strip()
     greeting = f"Bonjour {first_name}, " if first_name else "Bonjour, "
-    practice_exam_date_fr = fr_date(practice_exam_date)
     return (
-        f"{greeting}félicitations pour votre réussite à l'examen pratique VTC du {practice_exam_date_fr}. "
+        f"{greeting}félicitations pour votre réussite à l'examen pratique VTC. "
         "Intégrale Academy reste disponible pour la suite de votre dossier."
     )
 
@@ -8844,17 +8843,12 @@ def _send_vtc_theory_exam_notification(session_obj: Dict[str, Any], trainee: Dic
 def _send_vtc_practice_exam_success_notification(session_obj: Dict[str, Any], trainee: Dict[str, Any]) -> Dict[str, Any]:
     if _trainee_registration_is_cancelled(trainee):
         raise RuntimeError(AUTOMATION_DISABLED_REGISTRATION_CANCELLED_MESSAGE)
-    practice_exam_date = (
-        _session_get(session_obj, "exam_practice_date", "")
-        or _session_get(session_obj, "exam_date", "")
-    )
-
     first_name = (trainee.get("first_name") or "").strip()
     email = (trainee.get("email") or "").strip()
     phone = (trainee.get("phone") or "").strip()
 
-    subject, html = build_vtc_practice_exam_success_email(first_name, practice_exam_date)
-    sms = build_vtc_practice_exam_success_sms(first_name, practice_exam_date)
+    subject, html = build_vtc_practice_exam_success_email(first_name)
+    sms = build_vtc_practice_exam_success_sms(first_name)
 
     email_ok = brevo_send_email(email, subject, html, trainee=trainee) if email else False
     sms_ok = brevo_send_sms(phone, sms) if phone else False
@@ -18913,7 +18907,7 @@ def admin_mails():
             model("Identifiants ExamenT3P manquants", "Relance pour transmettre les identifiants Chambre des métiers.", build_vtc_credentials_reminder_email("Camille", sample_link), "Envoyé par la relance des identifiants VTC."),
             model("Identifiants ExamenT3P invalides", "Alerte lorsqu’Intégrale Academy ne peut pas se connecter.", build_vtc_credentials_invalid_email("Camille", sample_link), "Envoyé après l’échec de connexion ExamenT3P."),
             model("Formation pratique VTC", "Convocation et demande de confirmation de présence.", build_vtc_practice_convocation_email("Camille", "2027-02-15"), "Envoi manuel ou après réussite à la théorie. Le lien est personnel lors de l’envoi."),
-            model("Réussite à l’examen pratique VTC", "Confirmation de la réussite à l’épreuve pratique.", build_vtc_practice_exam_success_email("Camille", "2026-10-19"), "Envoyé lorsque le résultat pratique passe à Réussi."),
+            model("Réussite à l’examen pratique VTC", "Confirmation de la réussite à l’épreuve pratique.", build_vtc_practice_exam_success_email("Camille"), "Envoyé lorsque le résultat pratique passe à Réussi."),
         ]},
         {"name": "Formation & convocations", "icon": "🎓", "description": "Organisation pratique avant, pendant et après la formation.", "models": [
             model("Carte SST disponible", "Disponibilité de la carte et consignes de conservation.", build_sst_available_email("Camille", "A3P", "21/09/2026", "20/11/2026", sample_link, "Votre carte SST est disponible sur votre espace en ligne. Nous vous remettrons également un exemplaire papier en main propre (attention : aucun duplicata ne sera délivré). Conservez-la précieusement, elle peut être demandée par un employeur."), "Envoyé lors de la mise à disposition d’une carte SST."),
@@ -26587,6 +26581,7 @@ def admin_vtc_trainees_all():
             trainee_view["source_session_date_start"] = _session_get(s, "date_start", "")
             trainee_view["source_session_date_end"] = _session_get(s, "date_end", "")
             trainee_view["vtc_appointment"] = _vtc_practice_appointment(s, t)
+            trainee_view["vtc_practice_label"] = vtc_practice.exam_label(vtc_practice.exam_reference(s, t))
             if not t["registration_cancelled"]:
                 trainee_view["vtc_presence_view"] = vtc_presence.status(s, t, trainee_view["vtc_appointment"])
             all_trainees.append(trainee_view)
@@ -35590,9 +35585,9 @@ def public_trainee_space(token):
     show_vtc = ("VTC" in (training_type or "").upper())
     vtc_appointment = _vtc_practice_appointment(s, t) if show_vtc else {}
     vtc_dates = {
-        "theory_exam": _session_get(s, "exam_theory_date", "") or _session_get(s, "exam_date", ""),
+        "theory_exam": vtc_practice.theory_day(s),
         "practice_training": vtc_appointment["date"],
-        "practice_exam": _session_get(s, "exam_practice_date", ""),
+        "practice_exam": vtc_practice.exam_label(vtc_practice.exam_reference(s, t)),
     } if show_vtc else {}
     is_aps_training = (training_type or "").strip().upper().startswith("APS")
     display_session = aps_enrolments.learner_session(vtc_elearning_activation.learner_session(s, t))
@@ -40932,7 +40927,6 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
     date_end = str(_session_get(session_obj, "date_end", "")).strip()
     exam_date = str(
         _session_get(session_obj, "exam_date", "")
-        or (_session_get(session_obj, "exam_practice_date", "") if str(config.get("slug") or "") == "vtc" else "")
         or (in_person_end if is_dirigeant else "")
     ).strip()
     default_opening_time = "09h00" if config.get("slug") == "desp_paris" else "08h30"
@@ -41010,7 +41004,13 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         context["acces_entree"] = desp_paris_venue.invitation_entrance()
     if config.get("slug") == "vtc":
         slot = _vtc_practice_appointment(session_obj, trainee)
-        context.update(date_formation_pratique=fr_date(slot["date"]), date_formation_pratique_vtc=fr_date(slot["date"]),
+        theory_exam_date = vtc_practice.theory_day(session_obj)
+        practice_exam_date = vtc_practice.exam_reference(session_obj, trainee)
+        context.update(date_examen=fr_date(theory_exam_date), date_examen_theorique=fr_date(theory_exam_date), heure_examen="",
+                       date_examen_pratique=vtc_practice.exam_label(practice_exam_date),
+                       date_15_jours_avant_examen=_fr_date_offset(theory_exam_date, days=-15))
+        lesson_day = fr_date(slot["date"]) or "Date à confirmer"
+        context.update(date_formation_pratique=lesson_day, date_formation_pratique_vtc=lesson_day,
                        heure_formation_pratique=slot["start"], heure_fin_formation_pratique=slot["end"],
                        duree_formation_pratique=slot["duration"],
                        mention_groupe_pratique=f" · Groupe {slot['group']}" if slot["group"] else "")
@@ -41637,6 +41637,7 @@ def _build_aps_convocation_email(first_name: str, date_start: str = "", date_end
             "<p>Vous trouverez en pièce jointe le document à présenter aux examinateurs "
             "le jour de votre examen pratique VTC, relatif à la mise à disposition "
             "du véhicule à doubles commandes.</p>"
+            f"<p>{vtc_practice.EXAM_NOTICE}</p>"
             "<p>Ce document accompagne votre convocation officielle de la CMA. "
             "Aucune formation pratique ou théorique n'est incluse dans votre formule.</p>"
             f'<p><a href="{training_convocations.PORTAL_URL}">Ouvrir mon espace stagiaire</a></p>'
@@ -55403,12 +55404,20 @@ def build_daily_recap_data(data: Dict[str, Any], report_date: datetime.date) -> 
             ("exam_date", "Examen"), ("exam_theory_date", "Examen théorique"),
             ("exam_practice_date", "Examen pratique"), ("ssiap_exam_date", "Examen SSIAP"),
         ):
+            if exam_key == "exam_date" and vtc_practice.supported(session_obj):
+                if _session_get(session_obj, "exam_theory_date", "") or not vtc_practice.theory_day(session_obj):
+                    continue
+                exam_label = "Examen théorique"
             exam_date = _daily_recap_date(_session_get(session_obj, exam_key, ""))
             if exam_date and (exam_date, exam_label) not in exam_dates:
                 exam_dates.append((exam_date, exam_label))
         for exam_date, exam_label in exam_dates:
             days_until_exam = (exam_date - today).days
             if days_until_exam not in {1, 7}:
+                continue
+            if exam_label == "Examen pratique" and vtc_practice.supported(session_obj):
+                key_dates.append({"name": "Examen pratique VTC · " + vtc_practice.exam_label(exam_date.isoformat()),
+                                  "detail": f"{formation_name} · La CMA communiquera la date exacte par convocation."})
                 continue
             title = f"{exam_label} demain" if days_until_exam == 1 else f"{exam_label} dans 7 jours"
             reminder = " · Pensez à générer les dossiers d’examen" if days_until_exam == 7 and training_type.upper().startswith(("APS", "A3P")) else ""

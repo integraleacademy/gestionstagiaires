@@ -101,7 +101,14 @@ def test_vehicle_payment_and_documents(host,tmp_path):
     capture(host, invoice)
     row=cycle(host,store,oid)
     assert row["stage"]=="paid"
-    assert client.get(path+"/vehicle.pdf").mimetype=="application/pdf"
+    original = store.document(oid, "vehicle")
+    original.write_bytes(b"old attestation")
+    response = client.get(path+"/vehicle.pdf")
+    assert response.mimetype=="application/pdf"
+    import pymupdf
+    with pymupdf.open(stream=response.data, filetype="pdf") as book:
+        assert "Date à confirmer par la CMA" in " ".join(book[0].get_text().split())
+    assert original.read_bytes() == b"old attestation"
     assert client.get(path+"/invoice.pdf").mimetype=="application/pdf"
     assert client.get(path+"x/vehicle.pdf").status_code==404
     assert client.get(path+"/convention.pdf").status_code==404
@@ -216,7 +223,11 @@ def test_payment_states_and_safe_redirect(host):
 def test_fixed_exam_date_explains_availability_before_payment(host):
     client, store, oid, path, _ = begin(host, "vehicule", exam_date="2026-12-10", exam_centre="83")
     assert store.get(oid)["stage"] == "availability"
-    assert 'vérifie la disponibilité' in client.get(path).get_data(as_text=True)
+    body = client.get(path).get_data(as_text=True)
+    assert 'vérifie la disponibilité' in body
+    assert 'Date estimée · décembre 2026' in body and 'Chambre de métiers et de l’artisanat' in body
+    assert '10/12/2026' not in body
+    assert store.get(oid)['exam_date'] == '2026-12-10'
     assert client.get(path + "/payer").location == path
 
 

@@ -9,7 +9,7 @@ from reportlab.platypus import Image, Paragraph, Spacer, Table, TableStyle
 from .drawing import Book, BW, L, HAIR, INK, WHITE
 from .dates import display_hours
 from .source import Block, Cell
-from . import accommodation, aps, letters
+from . import accommodation, aps, letters, vehicle
 
 
 def icon_for(title):
@@ -283,6 +283,8 @@ def paginate(story, available):
 
 def interior(section, book):
     items = [text for block in section for text in block.text]
+    if book.ref.course_label == "CHAUFFEUR VTC" and (loan := vehicle.loan_page(section)):
+        return [loan]
     designs = {
         "règles de vie en formation": aps.rules,
         "documents administratifs": aps.documents,
@@ -382,7 +384,7 @@ def cover(p, blocks, calendar_number=None):
     practical = groups[-2:] if len(groups) > 2 else groups[-1:]
     top = groups[: -len(practical)] if practical else groups
     period = next((g for g in top if "période" in g[0].lower()), None)
-    if calendar_number and p.ref.agenda.cover(p, calendar_number, period):
+    if p.ref.agenda and (calendar_number or p.ref.agenda.practice_estimate is not None) and p.ref.agenda.cover(p, calendar_number, period):
         notes = [g for g in top if g is not period]
     else:
         notes = []

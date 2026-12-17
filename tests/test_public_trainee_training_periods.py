@@ -110,12 +110,15 @@ class PublicTraineeTrainingPeriodsTests(unittest.TestCase):
         for key, label, date in (
             ("theory_exam", "Examen théorique", "27/10/2026"),
             ("practice_training", "Formation pratique", "09/11/2026"),
-            ("practice_exam", "Examen pratique", "23/11/2026"),
         ):
             card = page.xpath(f'//*[@data-vtc-date="{key}"]')[0]
             self.assertIn(label, card.text_content())
             self.assertIn(date, card.text_content())
             self.assertIn("Sous réserve de modifications", card.text_content())
+        exam = page.xpath('//*[@data-vtc-date="practice_exam"]')[0].text_content()
+        for value in ("Examen pratique", "Date estimée · novembre 2026", "Chambre de métiers et de l’artisanat", "convocation"):
+            self.assertIn(value, exam)
+        self.assertNotIn("23/11/2026", page.text_content())
         self.assertNotIn("Fiche expérience professionnelle", page.text_content())
         chamber = page.xpath('//section[@aria-labelledby="vtcChamberTitle"]')[0]
         assistance = page.xpath('//section[@aria-labelledby="vtcAssistanceTitle"]')[0]
@@ -127,15 +130,15 @@ class PublicTraineeTrainingPeriodsTests(unittest.TestCase):
         response = self._render_session({"training_type": "VTC"})
         page = html.fromstring(response.data)
         self.assertIn("13/10/2026", page.xpath('//*[@data-vtc-date="theory_exam"]')[0].text_content())
-        for key in ("practice_training", "practice_exam"):
-            self.assertIn("Date à venir", page.xpath(f'//*[@data-vtc-date="{key}"]')[0].text_content())
+        self.assertIn("Date à venir", page.xpath('//*[@data-vtc-date="practice_training"]')[0].text_content())
+        self.assertIn("Date à confirmer par la CMA", page.xpath('//*[@data-vtc-date="practice_exam"]')[0].text_content())
 
     def test_vtc_supports_legacy_exam_dates(self):
         response = self._render_session({"training_type": "VTC", "exam_date": "",
             "date_examen_theorique": "2026-10-27", "date_examen_pratique": "2026-11-23"})
         page = html.fromstring(response.data)
         self.assertIn("27/10/2026", page.xpath('//*[@data-vtc-date="theory_exam"]')[0].text_content())
-        self.assertIn("23/11/2026", page.xpath('//*[@data-vtc-date="practice_exam"]')[0].text_content())
+        self.assertIn("Date estimée · novembre 2026", page.xpath('//*[@data-vtc-date="practice_exam"]')[0].text_content())
 
 
 if __name__ == "__main__":

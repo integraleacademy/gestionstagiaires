@@ -126,7 +126,7 @@ def test_two_individual_documents_messages_and_views(case, tmp_path, monkeypatch
         assert start in public.xpath('//*[@data-vtc-date="practice_training"]')[0].text_content()
         row = roster.xpath(f'//tr[@data-trainee-id="{trainee["id"]}"]')[0]
         assert f"Groupe {group}" in row.text_content() and start in row.text_content()
-        assert context["date_examen_pratique"] == "12/11/2026"
+        assert context["date_examen_pratique"] == "Date estimée · novembre 2026"
 
 
 def test_changing_one_slot_refreshes_only_affected_documents(case):

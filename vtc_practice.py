@@ -6,6 +6,39 @@ from copy import deepcopy
 
 KEY = "vtc_practice_groups"
 MIN_SPLIT_SIZE = 9
+EXAM_NOTICE = ("La Chambre de métiers et de l’artisanat (CMA) vous enverra une convocation "
+               "précisant la date, l’heure et le lieu de votre examen pratique.")
+
+
+def exam_reference(session, trainee):
+    """Only explicit practice fields can supply an estimate. exam_date may be the theory exam."""
+    return (trainee.get("vtc_practice_exam_date") or session.get("exam_practice_date")
+            or session.get("date_examen_pratique") or "")
+
+
+def exam_estimate(value):
+    """A scheduling hint for candidates, never a bookable day on the calendar."""
+    from academy_convocations.aps_calendar import MONTHS
+    raw = str(value or "").strip()
+    try:
+        day = dt.datetime.strptime(raw, "%d/%m/%Y").date() if "/" in raw else dt.date.fromisoformat(raw)
+    except ValueError:
+        return ""
+    return f"{MONTHS[day.month]} {day.year}"
+
+
+def estimated_label(estimate):
+    return "Date estimée · " + estimate if estimate else "Date à confirmer par la CMA"
+
+
+def exam_label(value):
+    return estimated_label(exam_estimate(value))
+
+
+def theory_day(session):
+    theory = session.get("exam_theory_date") or session.get("date_examen_theorique")
+    legacy = session.get("exam_date") or session.get("date_examen")
+    return theory or (legacy if legacy != exam_reference(session, {}) else "") or ""
 
 
 def supported(session):

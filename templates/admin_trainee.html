@@ -55,13 +55,11 @@
       <span>Session : <strong>{{ session.name }}</strong></span>
       <span>Formation : <strong>{{ training_dates.date_start|frdate }}</strong> → <strong>{{ training_dates.date_end|frdate }}</strong></span>
       {% if "VTC" in (session.training_type or "")|upper %}
-  {% set vtc_theory_date = session.exam_theory_date or session.exam_date %}
-  {% set vtc_practice_training_date = (session.vtc_appointment or {}).get("date") or session.practice_training_date or session.exam_practice_date or session.exam_date %}
-        {% set theory_date = session.exam_theory_date or session.exam_date %}
-        {% set practice_date = session.exam_practice_date or session.exam_date %}
+        {% set theory_date = vtc_theory_day(session) %}
+        {% set practice_label = vtc_exam_label(trainee.vtc_practice_exam_date or session.exam_practice_date) %}
         {% set practice_training_date = (session.vtc_appointment or {}).get("date") or session.practice_training_date %}
         <span>Examen théorique : <strong>{{ theory_date|frdate }}</strong></span>
-        <span>Examen pratique : <strong>{{ practice_date|frdate }}</strong></span>
+        <span>Examen pratique : <strong title="La CMA communiquera la date exacte par convocation.">{{ practice_label }}</strong></span>
         <span>Formation pratique : <strong>{{ practice_training_date|frdate }}{% if session.vtc_appointment and session.vtc_appointment.group %} · Groupe {{ session.vtc_appointment.group }} · {{ session.vtc_appointment.start }} – {{ session.vtc_appointment.end }}{% endif %}</strong></span>
       {% elif session.afc_enabled %}
         <span>Examen APS : <strong>{{ session.exam_date|frdate or 'À renseigner' }}</strong></span>
@@ -1402,8 +1400,8 @@
 {% endif %}
 
 {% if "VTC" in (session.training_type or "")|upper %}
-  {% set vtc_theory_date = session.exam_theory_date or session.exam_date %}
-  {% set vtc_practice_training_date = (session.vtc_appointment or {}).get("date") or session.practice_training_date or session.exam_practice_date or session.exam_date %}
+  {% set vtc_theory_date = vtc_theory_day(session) %}
+  {% set vtc_practice_training_date = (session.vtc_appointment or {}).get("date") or session.practice_training_date %}
   <!-- ===================== -->
   <!-- VISIBILITÉ ESPACE STAGIAIRE -->
   <!-- ===================== -->
@@ -1502,7 +1500,7 @@
               type="button"
               id="btnVtcPracticeConvocation"
               {% if trainee.vtc_practice_convocation_sent_at or is_read_only %}disabled{% endif %}>
-        Convocation Formation pratique le {{ vtc_practice_training_date|frdate }}{% if session.vtc_appointment and session.vtc_appointment.group %} à {{ session.vtc_appointment.start }}{% endif %}
+        Convocation à la formation pratique{% if vtc_practice_training_date %} le {{ vtc_practice_training_date|frdate }}{% endif %}{% if session.vtc_appointment and session.vtc_appointment.group %} à {{ session.vtc_appointment.start }}{% endif %}
       </button>
 
       {% if not is_read_only %}
@@ -1515,12 +1513,11 @@
       {% endif %}
 
       {% endif %}
-      {% set vtc_practice_exam_date = session.exam_practice_date or session.exam_date %}
       <button class="btn {% if trainee.vtc_practice_exam_sent_at %}btn-primary{% else %}btn-outline{% endif %} btn-uniform"
               type="button"
               id="btnVtcPracticeExamSuccess"
               {% if trainee.vtc_practice_exam_sent_at or is_read_only %}disabled{% endif %}>
-        Examen pratique le {{ vtc_practice_exam_date|frdate }}
+        Valider la réussite à l’examen pratique
       </button>
 
       {% if not is_read_only %}

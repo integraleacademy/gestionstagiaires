@@ -64,6 +64,8 @@
   function defaults() {
     const current = state.defaults.find(d => d.kind === field('kind').value);
     if (!current) return;
+    form.querySelector('[data-retake-exam-label]').textContent = current.kind === 'VTC pratique'
+      ? 'Date estimée de l’examen pratique' : 'Date de l’examen';
     field('target_session').innerHTML = '<option value="">Choisir une session d’accueil</option>' + current.sessions.map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.date_label)}</option>`).join('');
     if (current.sessions.length) field('target_session').value = current.sessions[0].id;
     field('failed_exam_date').value = current.failed_exam_date || '';

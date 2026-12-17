@@ -25,7 +25,7 @@
       <div><dt>Téléphone</dt><dd><a href="tel:{{ row.person.phone }}">{{ row.person.phone }}</a></dd></div>
       <div><dt>Origine de la demande</dt><dd>{{ row.get('discovery_source') or 'Non renseignée' }}</dd></div>
       <div><dt>Centre d’examen</dt><dd>{{ centres.get(row.exam_centre, 'À préciser') }}</dd></div>
-      <div><dt>Date d’examen</dt><dd>{{ row.exam_date|vtc_date if row.exam_date else 'À confirmer par la CMA' }}</dd></div>
+      <div><dt>Examen pratique</dt><dd>{{ vtc_exam_label(row.exam_date) }}</dd></div>
       {% if row.slot %}<div><dt>Formation à Puget-sur-Argens</dt><dd>{{ row.slot.day|vtc_date }} · {{ row.slot.start }} – {{ row.slot.end }}<small>{{ row.slot.trainer }}</small></dd></div>{% endif %}
       {% if row.cpf_reference %}<div><dt>Dossier CPF</dt><dd>{{ row.cpf_reference }}</dd></div>{% endif %}
     </dl>
@@ -67,7 +67,7 @@
     <form class="vtc-form" method="post" action="{{ manage }}">{{ csrf_field() }}
       <details class="vtc-edit" {% if row.offer != 'vehicule' and not row.slot %}open{% endif %}><summary>Informations à reprendre dans la convention</summary>
         <div class="vtc-fields"><label>Centre d’examen<select name="exam_centre"><option value="">À préciser</option>{% for key,label in centres.items() %}<option value="{{ key }}" {{ 'selected' if row.exam_centre == key }}>{{ label }}</option>{% endfor %}</select></label>
-          <label>Date d’examen, si connue<input type="date" name="exam_date" value="{{ row.exam_date or '' }}"></label></div>
+          <label>Date de passage pour le planning interne<input type="date" name="exam_date" value="{{ row.exam_date or '' }}"></label></div>
         <div class="vtc-fields"><label>Adresse<input name="address" maxlength="160" value="{{ row.person.address or '' }}"></label><label>Code postal<input name="zip_code" maxlength="12" value="{{ row.person.zip_code or '' }}"></label><label>Ville<input name="city" maxlength="90" value="{{ row.person.city or '' }}"></label></div>
         {% if row.offer != 'vehicule' %}{{ slot_fields(row.slot) }}{% endif %}
       </details>

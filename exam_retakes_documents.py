@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 
 import desp_paris_venue
+import vtc_practice
 from training_convocations import PORTAL_URL
 
 from exam_retakes import date_label, discount_label, financial_totals, line_items, money
@@ -94,8 +95,14 @@ def build_convention(row, destination):
         story.append(p('La date de l’examen non réussi doit être complétée avant l’envoi en signature.'))
     if row.get('failed_exam_details'):
         story.append(p('<b>Épreuves ou compétences à retravailler :</b><br/>'+plain(row['failed_exam_details'])))
+    practice = row['kind'] == 'VTC pratique'
+    schedule = plain(exam_appointment(row))
+    if practice:
+        schedule += '<br/>' + plain(vtc_practice.EXAM_NOTICE)
+    elif not row.get('exam_time'):
+        schedule += ' - horaire communiqué par l’équipe'
     story += [p('2. Nouvelle présentation à l’examen',heading),
-              p('<b>Session d’accueil :</b> '+plain(row['target_name'])+'<br/><b>Examen :</b> '+date_label(row['exam_date'])+(' à '+plain(row['exam_time']) if row['exam_time'] else ' - horaire communiqué par l’équipe')+'<br/><b>Lieu :</b> '+plain(row['location'])),
+              p('<b>Session d’accueil :</b> '+plain(row['target_name'])+'<br/><b>Examen :</b> '+schedule+'<br/><b>Lieu :</b> '+plain(row['location'])),
               p('L’objet de cette convention est de préciser les modalités de cette nouvelle présentation et les prestations complémentaires acceptées par le stagiaire.'),
               p('3. Accompagnement et journées de préparation',heading)]
     if row['days']:
@@ -110,7 +117,8 @@ def build_convention(row, destination):
     if row.get('notes'):
         story += [p('Précisions d’organisation',heading),p(plain(row['notes']))]
 
-    story += [PageBreak(),p('Conditions financières',title),p(plain(full_name)+' - '+plain(row['kind'])+' - Examen du '+date_label(row['exam_date']),small),p('4. Tarifs, remises et prestations offertes',heading)]
+    exam_summary = exam_appointment(row) if practice else 'Examen du ' + date_label(row['exam_date'])
+    story += [PageBreak(),p('Conditions financières',title),p(plain(full_name)+' - '+plain(row['kind'])+' - '+plain(exam_summary),small),p('4. Tarifs, remises et prestations offertes',heading)]
     cells=[[p('<b>Prestation</b>',small),p('<b>Nb</b>',small),p('<b>Prix unitaire de référence TTC</b>',small),p('<b>Prix unitaire retenu TTC</b>',small),p('<b>Remise accordée</b>',small),p('<b>Total TTC</b>',small)]]
     for item in items:
         reference=money(item['reference_unit_cents']) if item['reference_unit_cents'] is not None else 'Non précisé'
@@ -156,6 +164,8 @@ def build_convention(row, destination):
 
 
 def exam_appointment(row):
+    if row["kind"] == "VTC pratique":
+        return vtc_practice.exam_label(row.get("exam_date"))
     date = date_label(row["exam_date"])
     return date + " à " + row["exam_time"] if row.get("exam_time") else date
 
@@ -189,8 +199,9 @@ def build_convocation(row):
     full_name = person["first_name"] + " " + person["last_name"].upper()
     paris = desp_paris_venue.retake_at_paris_centre(row)
     entrance = desp_paris_venue.invitation_entrance() if paris else ""
+    practice = row["kind"] == "VTC pratique"
     details = [
-        ("Candidat", full_name), ("Votre rendez-vous", row["kind"] + " · " + exam_appointment(row)),
+        ("Candidat", full_name), ("Votre épreuve" if practice else "Votre rendez-vous", row["kind"] + " · " + exam_appointment(row)),
         ("Lieu de l’examen", row["location"] + ("\n" + entrance if paris else "")), ("Session d’accueil", row["target_name"]),
     ]
     panel = Table([[line(key, label), line(value, strong)] for key, value in details],
@@ -208,7 +219,9 @@ def build_convocation(row):
                      Image(str(artwork), width=92, height=48)]], colWidths=[380, 102], hAlign="LEFT")
     banner.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                                 ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
-    if group == "vtc":
+    if practice:
+        invitation = "Votre inscription au rattrapage VTC est confirmée. " + vtc_practice.EXAM_NOTICE
+    elif group == "vtc":
         invitation = ("Nous avons le plaisir de vous confirmer votre inscription au rattrapage VTC. "
                       "La Chambre de métiers et de l’artisanat vous adresse la convocation officielle à votre épreuve.")
     elif group == "vae":
@@ -217,10 +230,11 @@ def build_convocation(row):
         invitation = exam_opening(exam_qualification(row["kind"]))
     story = [banner, Spacer(1, 15),
              line(full_name + ","),
-             line(invitation),
-             line("Conformément à votre convention de rattrapage, vous êtes attendu(e) à la nouvelle session ci-dessous."),
-             Spacer(1, 8), panel]
-    if not row.get("exam_time"):
+             line(invitation)]
+    if not practice:
+        story.append(line("Conformément à votre convention de rattrapage, vous êtes attendu(e) à la nouvelle session ci-dessous."))
+    story.extend([Spacer(1, 8), panel])
+    if not practice and not row.get("exam_time"):
         story.extend([line("L’horaire reste à préciser. Contactez l’accueil avant le jour de l’examen."), Spacer(1, 8)])
     if row.get("source_name") or row.get("failed_exam_date") or row.get("failed_exam_details"):
         story.append(line("Votre parcours", heading))
@@ -246,7 +260,8 @@ def build_convocation(row):
     else:
         story.append(line("Votre convention prévoit uniquement la présentation à l’examen."))
     story.append(line("Le jour de l’examen", heading))
-    story.append(line("Présentez-vous avec cette convocation et une pièce d’identité."))
+    story.append(line("Présentez-vous avec la convocation officielle de la CMA et une pièce d’identité." if practice
+                      else "Présentez-vous avec cette convocation et une pièce d’identité."))
     if row.get("notes"):
         story.append(line(row["notes"]))
     story.extend([Spacer(1, 7), line("En cas de question ou d’empêchement, contactez l’équipe au "
@@ -272,9 +287,9 @@ def build_convocation(row):
     dates = sorted({iso(item.get("date")) for item in row.get("days", [])} - {""})
     events = [dict(kind="centre", label="Journées de préparation", days=dates)] if dates else []
     exam_day = iso(row.get("exam_date"))
-    if exam_day:
+    if exam_day and not practice:
         events.append(dict(kind="exam", label="Examen de rattrapage", days=[exam_day], time=row.get("exam_time") or ""))
-    agenda = Agenda(events)
+    agenda = Agenda(events, practice_estimate=vtc_practice.exam_estimate(exam_day) if practice else None)
 
     class CalendarSheet(Flowable):
         def __init__(self, months):
@@ -310,6 +325,7 @@ def build_convocation(row):
 
 
 def email_content(host, row, kind, link):
+    practice = row["kind"] == "VTC pratique"
     if kind == 'convocation':
         title = "Convocation à l’examen de rattrapage"
         person = row["person"]["first_name"]
@@ -322,7 +338,9 @@ def email_content(host, row, kind, link):
             lines.append("Cette nouvelle présentation fait suite à l’examen du " + date_label(row["failed_exam_date"]) + ".")
         if row.get("days"):
             lines.append("Vos journées de préparation sont détaillées dans la convocation jointe.")
-        if not row.get("exam_time"):
+        if practice:
+            lines.append(vtc_practice.EXAM_NOTICE)
+        elif not row.get("exam_time"):
             lines.append("Contactez l’accueil pour connaître l’horaire de l’examen.")
         lines.append(contact)
         content = "".join("<p>" + escape(line).replace("\n", "<br/>") + "</p>" for line in lines)
@@ -332,7 +350,8 @@ def email_content(host, row, kind, link):
                 host.render_academy_email(content, title=title, eyebrow="VOTRE EXAMEN", signature="team"),
                 "\n\n".join(lines + ([link] if link else []) + ["L’équipe Intégrale Academy"]))
     name = escape(row['person']['first_name'])
-    schedule = '<p><strong>Examen '+escape(row['kind'])+' :</strong> '+date_label(row['exam_date'])+(' à '+escape(row['exam_time']) if row['exam_time'] else '')+'<br/><strong>Session :</strong> '+escape(row['target_name'])+'<br/><strong>Lieu :</strong> '+escape(row['location'])+'</p>'
+    appointment = exam_appointment(row) + (". " + vtc_practice.EXAM_NOTICE if practice else "")
+    schedule = '<p><strong>Examen '+escape(row['kind'])+' :</strong> '+escape(appointment)+'<br/><strong>Session :</strong> '+escape(row['target_name'])+'<br/><strong>Lieu :</strong> '+escape(row['location'])+'</p>'
     if row.get('failed_exam_date'):
         schedule += '<p><strong>Examen non réussi :</strong> '+date_label(row['failed_exam_date'])+'</p>'
     if row['days']:
@@ -355,13 +374,15 @@ def email_content(host, row, kind, link):
         title, intro, cta = 'Votre convention de rattrapage', 'Votre rattrapage est préparé. Consultez et signez votre convention ; un code vous sera envoyé par SMS pour confirmer votre signature.', 'Signer ma convention'
     elif kind == 'confirmed':
         title, intro, cta = 'Votre rattrapage est confirmé', 'Votre règlement est confirmé. Vous êtes attendu(e) aux dates indiquées ci-dessous.', 'Consulter mon espace stagiaire'
+        if practice:
+            intro = 'Votre règlement et votre inscription au rattrapage sont confirmés.'
     elif row['total_cents']:
         title, intro, cta = 'Votre rattrapage · convention et facture', 'Votre convention est signée. Retrouvez en pièces jointes la convention signée et votre facture Qonto. Le règlement confirme votre participation.', 'Régler par carte bancaire'
     else:
         title, intro, cta = 'Votre rattrapage est confirmé', 'Votre convention est signée et jointe à ce message. Votre rattrapage est intégralement offert : aucun règlement n’est nécessaire.', 'Consulter mon espace stagiaire'
     button = '<p style="text-align:center;margin:28px 0"><a href="'+escape(link,quote=True)+'" style="display:inline-block;padding:15px 24px;background:#285ac8;color:white;border-radius:10px;text-decoration:none">'+cta+'</a></p>' if link else ''
     content = '<p>Bonjour '+name+',</p><p>'+intro+'</p>'+schedule+prices+button
-    text = title+'\nBonjour '+row['person']['first_name']+',\n'+intro+'\nExamen : '+row['kind']+' · '+date_label(row['exam_date'])+' '+row['exam_time']+'\nSession : '+row['target_name']+'\nLieu : '+row['location']+'\n'
+    text = title+'\nBonjour '+row['person']['first_name']+',\n'+intro+'\nExamen : '+row['kind']+' · '+appointment+'\nSession : '+row['target_name']+'\nLieu : '+row['location']+'\n'
     text += '\n'.join(date_label(d['date'])+' · '+d['start']+' - '+d['end']+' · '+d['topic'] for d in row['days']) if row['days'] else 'Aucune journée de cours supplémentaire.'
     text += '\n'+(row.get('notes') or '')+'\n'+'\n'.join(i['label']+' : '+('Offert' if i['offered'] else money(i['total_cents'])) for i in items)
     if row.get('failed_exam_date'):

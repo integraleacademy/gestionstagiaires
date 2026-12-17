@@ -1,3 +1,4 @@
+import json
 from datetime import date
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pymupdf
 import pytest
 from docx import Document
 from academy_convocations.agenda import Agenda, entries
-from academy_convocations.aps_calendar import CENTRE, EXAM, OFF
+from academy_convocations.aps_calendar import CENTRE, OFF
 from academy_convocations.dates import schedule_parts
 from academy_convocations.source import Source
 
@@ -104,7 +105,6 @@ def test_vtc_two_formulas_and_individual_exam():
     assert {day for row in full for day in row["days"]} == {
         "2027-01-26",
         "2027-02-16",
-        "2027-02-22",
     }
     practice = entries(
         training,
@@ -116,7 +116,7 @@ def test_vtc_two_formulas_and_individual_exam():
     assert agenda.color(date(2027, 1, 26)) == OFF
     assert agenda.color(date(2027, 2, 16)) == CENTRE
     assert agenda.color(date(2027, 2, 22)) == OFF
-    assert agenda.color(date(2027, 2, 23)) == EXAM
+    assert agenda.color(date(2027, 2, 23)) == OFF
 
 
 @pytest.mark.parametrize(
@@ -179,17 +179,46 @@ def test_vae_calendar_and_signature_below_name_are_present_in_word_and_pdf(
         assert not book[3].search_for("Jury VAE")
 
 
-def test_complete_vtc_cover_shows_theory_and_practice_exams_in_date_order(tmp_path, monkeypatch):
+def test_complete_vtc_booklet_shows_only_estimated_month_and_one_page_loan(tmp_path, monkeypatch):
     session = dict(training_type="VTC", name="VTC", date_start="2027-01-04", date_end="2027-02-22",
                    remote_start="2027-01-04", remote_end="2027-01-25", practice_training_date="2027-02-19",
                    exam_theory_date="2027-01-26", exam_practice_date="2027-02-22", exam_date="2027-02-22")
     student = dict(id="sample", first_name="Camille", last_name="Exemple", email="test@example.invalid")
     monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
     with app.app.test_request_context("/"):
-        _, path = app._generate_aps_convocation_files(session, student)
+        word, path = app._generate_aps_convocation_files(session, student)
+    editable = " ".join(Document(word).element.body.xpath(".//w:t/text()"))
+    assert "22/02/2027" not in editable and "2027-02-22" not in editable
     with pymupdf.open(path) as book:
         cover = " ".join(book[0].get_text().split())
         for label in ("Vos dates de formation", "Formation à distance", "Examen théorique VTC",
-                      "26/01/2027", "Formation pratique VTC", "Examen pratique VTC", "22/02/2027"):
+                      "26/01/2027", "Formation pratique VTC", "19/02/2027", "Examen pratique VTC", "Date estimée", "février 2027"):
             assert label in cover
             cover = cover.split(label, 1)[1]
+        pages = [" ".join(page.get_text().split()) for page in book]
+        assert all("22/02/2027" not in text and "2027-02-22" not in text for text in pages)
+        for number in (1, 3, 4, 6):
+            assert "CMA" in pages[number - 1] and "février 2027" in pages[number - 1]
+        assert "Chambre de métiers et de l’artisanat" in pages[5]
+        loan = book[6]
+        assert "Attestation de prêt de véhicule" in pages[6]
+        assert "EXEMPLE" in pages[6] and "Assurance" in pages[6]
+        assert abs(loan.search_for("ES-511-GF")[0].y0 - loan.search_for("SKODA")[0].y0) < 3
+        assert len(loan.get_image_info()) >= 4  # logo, illustration, signature and seal
+
+
+@pytest.mark.parametrize("individual, expected", [
+    ("2027-03-15", "Date estimée · mars 2027"), ("", "Date à confirmer par la CMA"),
+])
+def test_practice_only_estimate_is_separate_from_booked_lesson_and_theory(individual, expected):
+    session = dict(training_type="VTC", name="VTC", date_start="2027-01-04", date_end="2027-02-17",
+                   practice_training_date="2027-02-17",
+                   exam_theory_date="2027-01-26", exam_date="2027-01-26")
+    student = dict(id="sample", first_name="Camille", last_name="Exemple", email="test@example.invalid",
+                   vtc_offer="practice", vtc_practice_exam_date=individual)
+    context = app._build_aps_convocation_context(session, student)
+    assert context["date_examen_pratique"] == expected
+    assert {d for event in json.loads(context["calendrier_session"]) for d in event["days"]} == {"2027-02-17"}
+    letter, = context["convocations_examens"]
+    assert letter["day"] == letter["time"] == ""
+    assert letter["estimate"] == ("mars 2027" if individual else "")

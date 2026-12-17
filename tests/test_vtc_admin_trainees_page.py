@@ -317,6 +317,18 @@ class AdminTraineesVtcPageTests(unittest.TestCase):
         self.assertIn('Expire le ${escapeHtml(formatCnapsDateFr(row.date_validite_titre))}', html)
         self.assertNotIn('title="Carte professionnelle - Surveillance humaine ou gardiennage • ACTIF"', html)
 
+    def test_practical_exam_estimate_follows_the_candidate_on_each_screen(self):
+        self.data["sessions"][0]["trainees"][1]["vtc_practice_exam_date"] = "2026-07-14"
+        for path in ("/admin/sessions/S-VTC/stagiaires/T-WAITING-THEORY",
+                     "/admin/sessions/S-VTC/trainees", "/admin/trainees/vtc"):
+            with self.subTest(path=path):
+                page = self.client.get(path).get_data(as_text=True)
+                self.assertIn("Date estimée · juillet 2026", page)
+                self.assertNotIn("14/07/2026", page)
+                self.assertNotIn("20/06/2026", page)
+                if "stagiaires" not in path:
+                    self.assertIn("Date estimée · juin 2026", page)
+
     def test_vtc_admin_trainee_sheet_uses_compact_profile_layout(self):
         trainee = self.data["sessions"][0]["trainees"][1]
         trainee["vtc_real_training_dates"] = "10/06/2026 au 12/06/2026"
