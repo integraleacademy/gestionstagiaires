@@ -1,11 +1,14 @@
   <div id="accueil" data-space-panel>
-    <div class="ia-heading"><p data-today></p><h1 tabindex="-1">Bonjour{% if first %} {{ first }}{% endif %}<span>.</span></h1></div>
+    <div class="ia-heading"><div><p data-today></p><h1 tabindex="-1">Bonjour{% if first %} {{ first }}{% endif %}<span>.</span></h1></div>{{ location_badge() }}</div>
     {{ hero() }}
+    <aside class="ia-complete" role="status" data-completion hidden>
+      {{ icon('success') }}<div><b></b><small></small></div><a href="#dossier">Voir mon dossier</a>
+    </aside>
     <div class="ia-cards">
       <section class="ia-box ia-tasks">
         <div class="ia-card-heading"><h2>Mon dossier</h2><a href="#dossier">Voir le détail</a></div>
         {% if exam_retakes %}{{ line('cal','Mon rattrapage','Préparation et passage de l’examen','Consulter','#rattrapage','amber') }}{% endif %}
-        {% if convention_action_required and not convention_done %}{{ line('file','Convention à signer','Consultez votre convention avant de la signer.','Consulter','#documents','amber') }}{% endif %}
+        {% if convention_action_required and not convention_done %}{{ line('file','Convention à signer','Consultez votre convention avant de la signer.','Consulter','#documents','amber','sign') }}{% endif %}
         {% if show_vtc and not vtc_individual_reduced %}
           {% if not trainee.vtc_cm_submitted_at and not trainee.exam_fees_paid %}
           {{ line('clip','Inscription à l’examen','Créez votre compte sur ExamenT3P puis transmettez vos identifiants.','Commencer','#examen-vtc','amber','cma-start') }}
@@ -22,7 +25,7 @@
           {{ line('upload','Pièces justificatives','Consultez la liste des documents demandés.','Consulter','#justificatifs','amber','upload') }}
         {% endif %}
         {% if show_professional_experience_sheet and not trainee.professional_experience_sheet %}
-          {{ line('file','Expérience professionnelle','Votre fiche reste à transmettre.','Compléter','#fiche-pro','amber') }}
+          {{ line('file','Expérience professionnelle','Votre fiche reste à transmettre.','Compléter','#fiche-pro','amber','pro') }}
         {% endif %}
         {% if is_aps_or_a3p_training and has_tracking %}
           {{ line('shield','Autorisation CNAPS','Suivi de votre demande', 'Validée' if cnaps_done else 'Voir le suivi','' if cnaps_done else '#suivi-inscription','green' if cnaps_done else 'blue') }}
@@ -36,7 +39,7 @@
         <div class="ia-card-heading"><h2>Prochaines dates</h2><a href="#agenda">Voir l’agenda</a></div>
         <div data-next>{% if not show_vtc %}<p class="ia-muted">{{ period }}</p>{% endif %}</div>
         {% if show_vtc %}
-          <a class="ia-line ia-event" href="#agenda" data-vtc-estimate>
+          <a class="ia-line ia-event" href="#agenda" data-kind="exam" data-vtc-estimate>
             <span class="ia-square ia-blue" aria-hidden="true">{{ icon('clock') }}</span>
             <span class="ia-copy">
               <b>Examen pratique VTC</b>

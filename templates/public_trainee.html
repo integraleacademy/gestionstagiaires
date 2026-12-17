@@ -2,7 +2,7 @@
 {% block extra_head %}
   <meta name="referrer" content="same-origin">
   <link rel="preload" href="{{ url_for('static', filename='fonts/espace/700Bold.woff') }}" as="font" type="font/woff" crossorigin>
-  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261217-2') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261217-3') }}"></script>
 {% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/professional-experience.css', v='20261106-visible-checkbox') }}">
@@ -849,7 +849,7 @@
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/public-trainee-components.css', v='20261022-vtc-spacing') }}">
 
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261217-2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261217-3') }}">
 {% set tt = (session.training_type or '')|string|upper %}
 {% set is_vtc_training = 'VTC' in tt %}
 {% set vtc_individual_offer = (trainee.vtc_offer or 'full') if is_vtc_training else 'full' %}
@@ -1009,7 +1009,8 @@
     {% if conv_sig.status in ['signed', 'done'] %}{% set convention_state = 'signed' %}{% endif %}
     {% set convention_action_required = conv_sig.signature_link and conv_sig.status not in ['signed', 'done'] %}
     {% set convention_pdf_token = conv_sig.signed_pdf_token or conv_sig.unsigned_pdf_token %}
-    {% set financement_done = trainee.financement_status == 'validated' %}
+    {% set portal = trainee_portal_details(session, trainee, token_safe, desp_paris_access|default(none)) if trainee_portal_details is defined else {} %}
+    {% set financement_done = portal.alternance or trainee.financement_status == 'validated' %}
     {% set convention_done = convention_state == 'signed' %}
     {% set dossier_done = dossier_ok %}
     {% set test_fr_done = (trainee.test_fr_status or '') == 'validated' %}
@@ -1082,7 +1083,7 @@
 {% elif ssiap_pathway and ssiap_pathway.short %}{% set period = ssiap_pathway.dates|map('frdate')|join(' · ') %}
 {% endif %}
 
-{% from 'partials/trainee_widgets.html' import heading, hero, line, doc with context %}
+{% from 'partials/trainee_widgets.html' import heading, hero, line, doc, location_badge with context %}
 {% include 'partials/trainee_space.html' %}
 <main class="public-wrap" id="ia-space" {% if native_open %}data-progress-url="{{ url_for('native_elearning.learner_summary',token=token_safe) }}" data-opens="{{ session.date_start|frdate if scene in ('mac','a3p') else '' }}"{% endif %}>
   {% if is_read_only %}<p role="status">Mode consultation (lecture seule)</p>{% endif %}
@@ -2211,7 +2212,7 @@ id="upload_{{ d.key }}"
     {% if is_dirigeant_vae %}
     <div class="ia-box">{{ line('book','Mes documents VAE','Livrets et certification','Voir ma VAE','#etapes-vae','blue') }}</div>
     {% elif show_vtc and not has_docs and not public_invoices %}
-    <p class="ia-box">Vos documents apparaîtront ici dès leur mise à disposition par le centre.</p>
+    <p class="ia-box">Vos documents apparaîtront ici dès leur mise à disposition par le centre de formation.</p>
     {% endif %}
   </div>
   <div id="agenda" data-space-panel>
@@ -2264,7 +2265,7 @@ id="upload_{{ d.key }}"
     </section>
 
     {% if desp_paris_access %}
-    <section class="trainee-overview-card paris-venue" aria-labelledby="parisVenueTitle">
+    <section id="acces-formation" tabindex="-1" class="trainee-overview-card paris-venue" aria-labelledby="parisVenueTitle">
       <div>
         <p class="card-kicker">Présentiel et examen · DESP Paris</p>
         <h2 id="parisVenueTitle" class="card-title">{{ desp_paris_access.street }}</h2>
@@ -2280,13 +2281,33 @@ id="upload_{{ d.key }}"
             <li>{{ desp_paris_access.parking }}</li>
           </ul>
         </details>
-        <a class="btn" href="{{ desp_paris_access.url }}" target="_blank" rel="noopener">Ouvrir l’itinéraire</a>
+        <a class="btn" href="{{ desp_paris_access.url }}" target="_blank" rel="noopener noreferrer">Ouvrir l’itinéraire</a>
       </div>
       <figure>
-        <a href="{{ url_for('static', filename=desp_paris_access.map_file) }}" target="_blank" rel="noopener" aria-label="Agrandir le plan d’accès au centre">
+        <a href="{{ url_for('static', filename=desp_paris_access.map_file) }}" target="_blank" rel="noopener" aria-label="Agrandir le plan d’accès au centre de formation">
           <img src="{{ url_for('static', filename=desp_paris_access.map_file) }}" width="1000" height="531" loading="lazy" alt="Itinéraire à pied depuis la sortie 1 de Bonne Nouvelle, en passant devant le Grand Rex jusqu’au 34 rue Poissonnière.">
         </a>
         <figcaption>Plan d’accès · Sélectionnez le plan pour l’agrandir.</figcaption>
+      </figure>
+    </section>
+    {% elif portal.plan == 'puget' %}
+    {% set map_url = url_for('static', filename='images/convocations/parking-puget.svg') %}
+    <section id="acces-formation" tabindex="-1" class="trainee-overview-card paris-venue" aria-labelledby="pugetVenueTitle">
+      <div>
+        <p class="card-kicker">Accès au centre de formation · Puget-sur-Argens</p>
+        <h2 id="pugetVenueTitle" class="card-title">54 chemin du Carreou</h2>
+        <p class="paris-venue-address"><strong>Intégrale Academy · 83480 Puget-sur-Argens</strong><br>Dans la zone du Carréou, près du rond-point.</p>
+        <h3>Où se garer ?</h3>
+        <p>Le parking principal <strong>P1</strong> se trouve derrière La Poissonnerie. Vous pouvez aussi utiliser le <strong>P2</strong> côté chemin du Moulin ou le <strong>P3</strong> le long du boulevard Nello Serradori.</p>
+        <p>Le <strong>P4</strong> est réservé aux formateurs et aux personnes à mobilité réduite.</p>
+        {% if show_vtc %}<p>Pour les épreuves VTC, vérifiez l’adresse sur votre convocation de la CMA.</p>{% endif %}
+        <a class="btn" href="https://www.google.com/maps/dir/?api=1&amp;destination=54+chemin+du+Carreou%2C+83480+Puget-sur-Argens" target="_blank" rel="noopener noreferrer">Ouvrir l’itinéraire</a>
+      </div>
+      <figure>
+        <a href="{{ map_url }}" target="_blank" rel="noopener noreferrer" aria-label="Agrandir le plan d’accès au centre de formation de Puget-sur-Argens">
+          <img src="{{ map_url }}" width="1200" height="835" loading="lazy" alt="Emplacement d’Intégrale Academy et des parkings P1 à P4 à Puget-sur-Argens.">
+        </a>
+        <figcaption>Plan d’accès et stationnement · Sélectionnez le plan pour l’agrandir.</figcaption>
       </figure>
     </section>
     {% endif %}
@@ -2298,16 +2319,30 @@ id="upload_{{ d.key }}"
     {{ heading('Besoin d’aide ?') }}
     <section class="ia-box">
       <h2>Contacter Intégrale Academy</h2>
-      {{ line('phone','Appeler le centre','04 22 47 07 68','Appeler','tel:0422470768','amber') }}
+      {{ line('phone','Appeler le centre de formation','04 22 47 07 68','Appeler','tel:0422470768','amber') }}
       {{ line('help','Assistance en ligne','Une question sur vos cours ou sur votre dossier ?','Ouvrir','https://assistance-alw9.onrender.com/','blue','','external') }}
       {% if show_vtc %}{{ line('clip','Contacter la Chambre de métiers et de l’artisanat','Retrouvez les numéros utiles dans votre dossier.','Contacts','#vtcAssistanceTitle','blue') }}{% endif %}
     </section>
-    {% if not trainee.public_hide_welcome_popup and not vtc_individual_reduced %}
-    <div><button type="button" class="ia-button" data-welcome>Revoir les consignes de bienvenue</button></div>
+    {% if portal.contact_key and not is_read_only %}
+    <section class="ia-box ia-contact">
+      <h2>Envoyer un message</h2>
+      <p>Écrivez à l’équipe du centre de formation à <a href="mailto:ecole@integraleacademy.com">ecole@integraleacademy.com</a>.</p>
+      <form method="post" id="ia-contact" action="{{ url_for('public_trainee_message', token=token_safe) }}">
+        <input type="hidden" name="contact_key" value="{{ portal.contact_key }}">
+        <label>Votre adresse e-mail
+          <input type="email" name="email" autocomplete="email" maxlength="254" value="{{ trainee.email or '' }}" required>
+        </label>
+        <label>Votre message
+          <textarea name="message" rows="4" maxlength="2000" placeholder="Comment pouvons-nous vous aider ?" required></textarea>
+        </label>
+        <button type="submit" class="ia-button ia-gold">{{ icon('send') }}Envoyer mon message</button>
+        <p role="status" aria-live="polite"></p>
+      </form>
+    </section>
     {% endif %}
   </div>
 </main>
-<!-- Consignes consultables depuis Aide -->
+<!-- Fenêtres de dépôt des pièces justificatives -->
 <style>
   /* Backdrop */
 .ia-modal-backdrop{
@@ -2465,100 +2500,6 @@ id="upload_{{ d.key }}"
 
 </style>
 
-{% if not trainee.public_hide_welcome_popup and not vtc_individual_reduced %}
-<div id="welcomeModal" class="ia-modal-backdrop">
-  <div class="ia-modal" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
-    <div class="ia-accent"></div>
-
-    <div class="ia-head">
-      <div class="ia-brand">
-        <div class="ia-logo">
-          <img src="{{ url_for('static', filename='logo-integrale.png') }}" alt="Intégrale Academy">
-        </div>
-
-        <div>
-          <div id="welcomeTitle" class="ia-title">
-            Bonjour {{ (trainee.first_name or '')|title }},
-          </div>
-          <div class="ia-sub">
-            Bienvenue dans votre Espace Stagiaire Intégrale Academy.
-          </div>
-        </div>
-      </div>
-
-      <button type="button" class="ia-close" data-close-modal="welcomeModal" aria-label="Fermer">✕</button>
-    </div>
-
-    <div class="ia-body">
-      <div class="ia-card">
-        {% if is_vtc_training %}
-        <p class="ia-p">
-          Dans votre Espace Stagiaire vous allez retrouver :
-        </p>
-
-        <p class="ia-p">
-          1️⃣ Les indications pour créer votre compte Chambre des métiers (exament3p) : ce compte vous permettra de déposer vos documents officiels nécessaires pour l'inscription à l'examen théorique et l'examen pratique
-        </p>
-
-        <p class="ia-p">
-          2️⃣ Dès que votre compte Chambre des métiers sera créé, vous devrez nous indiquer, dans votre Espace Stagiaire, votre identifiant et votre mot de passe Chambre des métiers, afin que nous puissions nous connecter et procéder au paiement des frais d'examen (⚠️ Veillez à ne pas régler les frais d'inscriptions, ils sont inclus dans votre formation)
-        </p>
-
-        <p class="ia-p">
-          3️⃣ Les accès à votre formation théorique en e-learning
-        </p>
-
-        <p class="ia-p" style="margin-top:12px;">
-          Nous vous souhaitons une bonne formation !<br>
-          <strong>La Team Intégrale Academy</strong>
-        </p>
-        {% elif is_dirigeant_vae %}
-        <p class="ia-p">
-          Bienvenue dans votre parcours VAE Dirigeant d'entreprise de sécurité (DESP)
-        </p>
-
-        <p class="ia-p">
-          Déposez les pièces demandées dans la rubrique « Mon dossier » pour commencer votre VAE.
-        </p>
-
-        <p class="ia-p">
-          2️⃣ Dès que tous vos documents auront été déposés, vous pourrez commencer la rédaction du Livret 1 (dossier de faisabilité) dans votre Espace Candidat. Dès que votre dossier de faisabilité sera validé, vous rédigerez votre Livret 2, puis vous présenterez votre projet professionnel devant le jury de certification.
-        </p>
-
-        <p class="ia-p">
-          📌 Pensez à consulter régulièrement votre Espace Candidat : vous pourrez suivre pas à pas l’avancée de votre demande de VAE et déposer vos documents.
-        </p>
-
-        <p class="ia-p" style="margin-top:12px;">
-          Nous restons à votre disposition à chaque étape.<br>
-          <strong>La Team Intégrale Academy</strong>
-        </p>
-        {% else %}
-        <p class="ia-p">
-          Si vous avez déjà suivi votre formation, veuillez ne pas tenir compte de ce message : Vous devez à présent compléter vos informations personnelles et déposer vos documents obligatoires.
-          Pour un meilleur traitement de votre dossier, merci de réaliser cette étape dès que possible
-          et au plus tard <strong>10 jours avant</strong> votre entrée en formation. 
-        </p>
-
-        <p class="ia-p">
-          ✅ À l’issue de votre formation, vous retrouverez dans votre <strong>Espace Stagiaire</strong> vos
-          <strong>diplômes</strong> et <strong>attestations</strong>.
-        </p>
-
-        <p class="ia-p" style="margin-top:12px;">
-          Merci par avance,<br>
-          <strong>La Team Intégrale Academy</strong>
-        </p>
-        {% endif %}
-      </div>
-    </div>
-
-    <div class="ia-foot">
-      <button type="button" class="btn" data-close-modal="welcomeModal">J’ai compris</button>
-    </div>
-  </div>
-</div>
-{% endif %}
 {% include '_trainee_document_check_modal.html' %}
 <script id="documentUploadError" type="application/json">{{ document_upload_error|tojson }}</script>
 <script type="module" src="{{ url_for('static', filename='js/trainee-document-checks.mjs') }}"></script>
@@ -2978,16 +2919,6 @@ function closeUploadSuccessModal(event) {
   }
   updateInfosToCompleteWarning();
   updateDocumentsWarning();
-{% if not trainee.public_hide_welcome_popup and not vtc_individual_reduced %}
-  document.querySelector("[data-welcome]")?.addEventListener("click", () => openModal("welcomeModal"));
-  document.getElementById("welcomeModal")?.addEventListener("click", (event) => {
-    if (event.target.id === "welcomeModal" || event.target.closest("[data-close-modal]")) closeModal("welcomeModal");
-  });
-{% endif %}
-
-
-
-
   // ✅ Helpers formatage live
 function digitsOnly(s){
   return (s || "").toString().replace(/\D+/g, "");

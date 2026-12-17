@@ -103,5 +103,104 @@ class TraineeSpaceTests(unittest.TestCase):
         self.assertEqual(page.xpath('//*[@data-events]/li/@data-day'),["15/01/2027","21/01/2027"])
 
 
+class TraineePortalTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from flask import Flask
+        import trainee_space
+
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        server = Flask(__name__)
+        server.config.update(SECRET_KEY="test-only", TESTING=True)
+        self.sender = Mock(return_value={"ok": True})
+        self.host = SimpleNamespace(
+            app=server, PERSIST_DIR=self.directory.name, brevo_send_email=self.sender,
+            load_data=Mock(return_value={}), _public_is_authed=Mock(return_value=True),
+            find_session_and_trainee_by_token=Mock(return_value=(
+                {"training_type":"APS", "name":"Test"}, {"first_name":"Marie", "last_name":"Test"})),
+            _is_alternance_convention=lambda s,t: "alternance" in s["name"] and t.get("aps_pathway") != "standard")
+        trainee_space.register(self.host)
+        self.details = server.jinja_env.globals["trainee_portal_details"]
+        self.client = server.test_client()
+        self.context = server.test_request_context("/")
+        self.context.push()
+        self.addCleanup(self.context.pop)
+        self.override = patch.dict(env.globals, trainee_portal_details=self.details)
+        self.override.start()
+        self.addCleanup(self.override.stop)
+
+    def test_locations_intervals_and_notifications(self):
+        page = html.fromstring(render("APS",session=dict(crm_center="Puget-sur-Argens",aps_remote_end="2027-01-22",
+                                                        aps_in_person_start="2027-01-25")))
+        self.assertIn("Puget-sur-Argens",page.get_element_by_id("accueil").text_content())
+        self.assertIn("parking-puget.svg",page.xpath('//*[@id="acces-formation"]//img/@src')[0])
+        self.assertTrue(page.xpath('//*[@id="ia-bell"]//summary[@aria-label="Notifications"]'))
+        self.assertTrue(page.xpath('//*[@data-completion]'))
+        self.assertFalse(page.xpath('//*[@data-welcome or @id="welcomeModal"]'))
+        self.assertEqual([(i.get("data-kind"),i.get("data-day"),i.get("data-end")) for i in
+                          page.xpath('//*[@data-events]/li')], [
+            ("remote","08/01/2027","22/01/2027"), ("onsite","25/01/2027","11/02/2027"), ("exam","12/02/2027","")])
+        page = html.fromstring(render("DIRIGEANT initial",session=dict(crm_center="Paris",name="Puget"),
+                                      desp_paris_access=dict(map_file="images/desp-paris-acces.png",street="34 rue Poissonnière")))
+        self.assertIn("Paris",page.get_element_by_id("accueil").text_content())
+        self.assertNotIn("parking-puget.svg",page.xpath('//*[@id="acces-formation"]//img/@src')[0])
+        for info in (dict(partner_id="other"),dict(training_location="Lyon"),dict(individual_aps_access=True)):
+            self.assertNotIn("parking-puget.svg",render("APS",session=info))
+
+    def test_alternance_survives_individual_title(self):
+        import ssiap_pathways
+        for kind in ("APS", "A3P", "SSIAP 1"):
+            s = dict(training_type=kind, name=kind+" Parcours alternance",date_start="2027-01-08",date_end="2027-01-22")
+            t = dict(financement_status="in_review")
+            if kind == "SSIAP 1":
+                s["ssiap_pathways"] = {}
+                s = ssiap_pathways.effective_session(ssiap_pathways.effective_session(s,t),t)
+                self.assertNotIn("alternance",s["name"])
+            page = html.fromstring(render(kind,t,s))
+            self.assertTrue(page.xpath('//*[text()="Financement"]/../..//span[text()="Validé"]'))
+            self.assertEqual(t["financement_status"],"in_review")
+        page = html.fromstring(render("APS",{"aps_pathway":"standard"},dict(name="APS Parcours alternance")))
+        self.assertFalse(page.xpath('//*[text()="Financement"]/../..//span[text()="Validé"]'))
+
+    def _send(self, **changes):
+        import flask
+        key = self.details({"name":"test"}, {}, "fake-token")["contact_key"]
+        with self.client.session_transaction() as browser:
+            browser["_trainee_contact"] = flask.session["_trainee_contact"]
+        data = {"contact_key":key,"email":"test@example.org","message":"Bonjour\n<script>alert()</script>"}
+        return self.client.post("/espace/fake-token/message", data={**data,**changes})
+
+    def test_only_school_receives_escaped_message_and_duplicate_is_limited(self):
+        self.assertIn('id="ia-contact"',render("APS"))
+        self.assertNotIn('id="ia-contact"',render("APS",is_read_only=True))
+        result = self._send(to_email="somewhere@example.com")
+        self.assertTrue(result.json["ok"])
+        self.assertEqual(self._send().status_code,429)
+        self.sender.assert_called_once()
+        args, kwargs = self.sender.call_args
+        self.assertEqual(args[0],"ecole@integraleacademy.com")
+        self.assertNotIn("<script>",args[2])
+        self.assertIn("&lt;script&gt;",args[2])
+        self.assertNotIn("fake-token",str(self.sender.call_args))
+        self.assertEqual(kwargs["reply_to"]["email"],"test@example.org")
+
+    def test_contact_access_and_failure(self):
+        self.host._public_is_authed.return_value=False
+        self.assertEqual(self._send().status_code,403)
+        self.host._public_is_authed.return_value=True
+        self.assertEqual(self._send(contact_key="wrong").status_code,403)
+        for data in (dict(email="a@example.net\nBcc: other@example.net"),dict(message="  "),dict(message="a"*2001)):
+            self.assertEqual(self._send(**data).status_code,400)
+        self.sender.assert_not_called()
+        self.sender.return_value={"ok":False,"error":"private error"}
+        result = self._send()
+        self.assertEqual(result.status_code,502)
+        self.assertFalse(result.json["ok"])
+        self.assertNotIn("private error",result.json["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

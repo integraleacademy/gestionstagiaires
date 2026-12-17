@@ -18,6 +18,7 @@ from cpf_provider_bridge import register_production_control
 
 
 import session_catalogue
+import trainee_space
 
 def _crm_tracking_reviews(last_name, first_name):
     try:
@@ -33,6 +34,7 @@ def _crm_tracking_reviews(last_name, first_name):
 
 app = legacy_app.app
 session_catalogue.register(legacy_app)
+trainee_space.register(legacy_app)
 register_maintenance_recovery(app)
 register_native_elearning(legacy_app)
 register_wedof_invoice_reconciliation(legacy_app)

@@ -224,6 +224,7 @@ def effective_session(training, trainee):
     if path is None:
         return training
     return {**training, "_ssiap_group_period": group_period(training),
+            "_ssiap_group_name": training.get("_ssiap_group_name", training.get("name") or training.get("nom") or ""),
             **({"exam_date": "", "date_examen": "", "ssiap_exam_date": ""} if path.get("short") else {}),
             "date_start": path["date_start"], "date_end": path["date_end"],
             "name": path["title"], "_ssiap_pathway_label": path["label"]}

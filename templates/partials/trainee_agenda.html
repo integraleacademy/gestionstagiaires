@@ -1,53 +1,61 @@
-{# On n’expose jamais le jour prévisionnel de l’examen pratique VTC. #}
-{% macro event(day, title, note='', tentative=false, pinned=false) -%}
+{# Chaque entrée garde sa propre plage. Une estimation de la CMA n'est jamais un jour confirmé. #}
+{% macro event(day, title, kind, note='', end='', tentative=false, pinned=false) -%}
   {% if day or tentative %}
-    <li data-day="{{ day|frdate if day else '' }}" data-note="{{ note or '' }}"{% if pinned %} data-pinned{% endif %}>{{ title }}</li>
+    <li data-kind="{{ kind }}" data-day="{{ day|frdate if day else '' }}" data-end="{{ end|frdate if end else '' }}" data-note="{{ note or '' }}"{% if pinned %} data-pinned{% endif %}>{{ title }}</li>
   {% endif %}
 {%- endmacro %}
-<ul hidden data-events>
+{% macro period_event(start, end, title, kind, note='') -%}
+  {% if start and end %}
+    {{ event(start, title, kind, note, end) }}
+  {% elif start or end %}
+    {{ event(start or end, title ~ (' · Début' if start else ' · Fin'), kind, note) }}
+  {% endif %}
+{%- endmacro %}
+<ul hidden data-events data-holidays="{{ portal.holidays|default([])|join(',') }}">
 {% if show_vtc %}
   {% if not vtc_individual_reduced %}
-    {{ event(session.date_start, 'Début de la formation', 'Formation théorique') }}
-    {{ event(session.date_end, 'Fin de la formation théorique') }}
-    {{ event(vtc_dates.get('theory_exam'), 'Examen théorique', 'Sous réserve de modifications',true) }}
+    {{ period_event(session.remote_start or session.date_start, session.remote_end or session.date_end, 'Théorie à distance', 'remote') }}
+    {{ event(vtc_dates.get('theory_exam'), 'Examen théorique', 'exam', 'Sous réserve de modifications', tentative=true) }}
   {% endif %}
   {% if vtc_individual_offer != 'vehicle' %}
-    {{ event(vtc_dates.get('practice_training'), 'Formation pratique', vtc_appointment.start ~ ' – ' ~ vtc_appointment.end if vtc_appointment and vtc_appointment.group else 'Sous réserve de modifications',true) }}
+    {{ event(vtc_dates.get('practice_training'), 'Pratique en présentiel', 'onsite', vtc_appointment.start ~ ' – ' ~ vtc_appointment.end if vtc_appointment and vtc_appointment.group else 'Sous réserve de modifications', tentative=true) }}
   {% endif %}
-  {{ event('', 'Examen pratique', vtc_dates.get('practice_exam'), tentative=true, pinned=true) }}
+  {{ event('', 'Examen pratique', 'exam', vtc_dates.get('practice_exam'), tentative=true, pinned=true) }}
 {% elif is_dirigeant_vae %}
-  {{ event(trainee.vae_jury_date, 'Jury de certification', 'VAE Dirigeant') }}
+  {{ event(trainee.vae_jury_date, 'Jury de certification', 'exam', 'VAE Dirigeant') }}
 {% elif session.afc_enabled %}
-  {{ event(session.date_start, 'Début de la formation', 'Parcours sécurité France Travail') }}
-  {{ event(session.date_end, 'Fin de la formation') }}
-  {{ event(session.exam_date, 'Examen APS') }}
-  {{ event(session.ssiap_exam_date, 'Examen SSIAP 1') }}
+  {{ period_event(session.date_start, session.date_end, 'Parcours sécurité France Travail', 'period') }}
+  {{ event(session.exam_date, 'Examen APS', 'exam') }}
+  {{ event(session.ssiap_exam_date, 'Examen SSIAP 1', 'exam') }}
 {% elif ssiap_pathway %}
   {% if ssiap_pathway.short %}
-    {% for day in ssiap_pathway.dates %}{{ event(day,ssiap_pathway.label,ssiap_pathway.ssiap_schedule) }}{% endfor %}
+    {% for day in ssiap_pathway.dates %}{{ event(day,ssiap_pathway.label,'onsite',ssiap_pathway.ssiap_schedule) }}{% endfor %}
   {% else %}
-    {{ event(ssiap_pathway.ssiap_start,'Début du SSIAP',ssiap_pathway.ssiap_schedule) }}
-    {{ event(ssiap_pathway.ssiap_end,'Fin du SSIAP',ssiap_pathway.ssiap_schedule) }}
-    {{ event(session.exam_date or ssiap_exam_date,'Examen SSIAP') }}
+    {{ period_event(ssiap_pathway.ssiap_start,ssiap_pathway.ssiap_end,'SSIAP en présentiel','onsite',ssiap_pathway.ssiap_schedule) }}
+    {{ event(session.exam_date or ssiap_exam_date,'Examen SSIAP','exam') }}
     {% if ssiap_pathway.with_sst %}
-      {% for day in ssiap_pathway.sst_dates %}{{ event(day,'Secourisme · SST',ssiap_pathway.sst_schedule) }}{% endfor %}
+      {% for day in ssiap_pathway.sst_dates %}{{ event(day,'Secourisme · SST','onsite',ssiap_pathway.sst_schedule) }}{% endfor %}
     {% endif %}
   {% endif %}
 {% else %}
   {% if show_split_training_dates and (remote_end or in_person_start) %}
-    {{ event(remote_start, 'Début des cours à distance') }}
-    {{ event(remote_end, 'Fin des cours à distance') }}
-    {{ event(in_person_start,'Accueil au centre de formation') }}
-    {{ event(in_person_end, 'Fin de la formation au centre') }}
+    {% if remote_end %}{{ period_event(remote_start, remote_end, 'Formation à distance', 'remote') }}{% endif %}
+    {% if in_person_start %}{{ period_event(in_person_start, in_person_end, 'Formation en présentiel', 'onsite') }}{% endif %}
+  {% elif session.remote_start or session.remote_end or session.in_person_start or session.in_person_end %}
+    {{ period_event(session.remote_start, session.remote_end, 'Formation à distance', 'remote') }}
+    {{ period_event(session.in_person_start, session.in_person_end, 'Formation en présentiel', 'onsite') }}
+  {% elif session.individual_aps_access %}
+    {{ period_event(session.date_start, session.date_end, 'Formation à distance', 'remote') }}
+  {% elif scene in ('ssiap1','ssiap2','ssiap3','mac','sst','chef') or (scene == 'a3p' and not portal.alternance) %}
+    {{ period_event(session.date_start, session.date_end, 'Formation en présentiel', 'onsite') }}
   {% else %}
-    {{ event(session.date_start, 'Début de la formation') }}
-    {{ event(session.date_end, 'Fin de la formation') }}
+    {{ period_event(session.date_start, session.date_end, 'Période de formation', 'period') }}
   {% endif %}
-  {{ event(session.exam_date or (ssiap_exam_date if 'SSIAP' in tt else ''),'Examen ' ~ ('DESP' if is_dirigeant_training else session.training_type or '')) }}
+  {{ event(session.exam_date or (ssiap_exam_date if 'SSIAP' in tt else ''),'Examen ' ~ ('DESP' if is_dirigeant_training else session.training_type or ''),'exam', session.exam_time or session.heure_examen) }}
 {% endif %}
 {% for retake in exam_retakes %}
-  {% for day in retake.days %}{{ event(day.date,'Préparation au rattrapage',day.start ~ ' – ' ~ day.end) }}{% endfor %}
-  {% if not show_vtc %}{{ event(retake.exam_date,'Rattrapage',retake.kind) }}{% endif %}
+  {% for day in retake.days %}{{ event(day.date,'Préparation au rattrapage','onsite', day.start ~ ' – ' ~ day.end) }}{% endfor %}
+  {% if not show_vtc %}{{ event(retake.exam_date,'Rattrapage','exam',retake.kind) }}{% endif %}
 {% endfor %}
 </ul>
 <div class="ia-calendar" hidden>
@@ -59,7 +67,13 @@
         <button type="button" class="ia-eye" aria-label="Mois suivant" data-step="1">{{ icon('chevron') }}</button>
       </div>
     </div>
+    <div class="ia-legend">
+      {% for kind, name in [('remote','À distance'),('onsite','En présentiel'),('exam','Examen / jury' if is_dirigeant_vae else 'Examen'),('period','Formation')] %}
+      <span data-kind="{{ kind }}">{{ name }}</span>
+      {% endfor %}
+    </div>
     <div class="ia-days" data-days></div>
+    <small data-remote-note hidden>Le bleu indique la période d’accès aux cours à distance, week-ends compris.</small>
   </div>
   <section class="ia-box">
     <div class="ia-card-heading"><h2>Dates à retenir</h2><button class="ia-link" type="button" data-all>Toutes les dates</button></div>

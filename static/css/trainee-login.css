@@ -4,7 +4,7 @@
 body{margin:0;min-height:100vh;min-height:100dvh;background:#f4f6f9;display:grid;place-items:center;padding:32px;color:#111f35;font:16px/1.45 AcademyDM,system-ui,sans-serif}
 main{width:min(100%,1040px);display:grid;grid-template-columns:1.04fr 1fr;background:white;border-radius:26px;overflow:hidden;border:1px solid #e1e6eb;box-shadow:0 12px 38px #1231500c}
 .intro{position:relative;display:flex;flex-direction:column;gap:12px;background:linear-gradient(115deg,#0c1624,#112a48);color:white;padding:38px 42px 0}
-.brand{display:flex;gap:12px;align-items:center;font-size:1.1rem;line-height:1.25;font-weight:700;letter-spacing:-.03em}
+.brand{display:flex;gap:12px;align-items:center;font-size:1.32rem;line-height:1.25;font-weight:700;letter-spacing:-.03em}
 .brand img{border-radius:11px}
 .brand small{display:block;font-weight:400;letter-spacing:0;font-size:.83rem;color:#cfd9e7;margin-top:3px}
 h1,h2,p{margin:0}
@@ -31,7 +31,7 @@ button:hover{background:#ffda8b}
   main{grid-template-columns:1fr;max-width:480px}
   .intro{padding:22px;gap:8px;isolation:isolate;min-height:158px;justify-content:center}
   .brand{font-size:1rem;gap:8px}
-  .brand img{width:36px;height:36px}
+  .brand img{width:56px;height:56px}
   .brand small{font-size:.76rem}
   .intro p{display:none}
   h1{font-size:1.45rem;max-width:64%;margin-top:10px}

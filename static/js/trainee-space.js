@@ -54,54 +54,164 @@
   });
   show(false);
 
+  const bell = byId('ia-bell');
+  const bellToggle = one('summary',bell);
+  const closeNotices = () => {
+    bell.open = false;
+    bellToggle.focus({preventScroll:true});
+  };
+  one('button',bell).addEventListener('click', closeNotices);
+  document.addEventListener('keydown', event => {
+    if (bell.open && event.key === 'Escape') closeNotices();
+  });
+  document.addEventListener('click', event => {
+    if (!bell.contains(event.target) || event.target.closest('a')) bell.open = false;
+  });
+  bell.addEventListener('focusout', event => {
+    if (event.relatedTarget && !bell.contains(event.relatedTarget)) bell.open = false;
+  });
+
+  function renderNotices(items) {
+    const count = one('[data-count]',bell);
+    count.textContent = items.length || '';
+    count.hidden = !items.length;
+    bellToggle.setAttribute('aria-label', 'Notifications' + (items.length ? ', '+items.length+' à traiter' : ''));
+    const notices = one('[data-notices]',bell);
+    if (!items.length) {
+      notices.textContent = 'Vous n’avez aucune démarche en attente.';
+      return;
+    }
+    notices.replaceChildren(...items.map(([title, detail, href]) => {
+      const a = document.createElement('a');
+      a.href = href;
+      const b = document.createElement('b');
+      const small = document.createElement('small');
+      b.textContent = title;
+      small.textContent = detail;
+      a.append(b,small);
+      return a;
+    }));
+  }
+
   function syncDossier() {
+    const items = [];
     const profile = one('[data-item="profile"]');
-    if (profile && typeof getInfosProgress === 'function') {
-      const {completed, total, remaining} = getInfosProgress();
+    const info = profile && typeof getInfosProgress === 'function' ? getInfosProgress() : null;
+    if (info) {
+      const {completed, total, remaining} = info;
       profile.hidden = !remaining && !!one('[data-item="cma-check"]');
       one('b',profile).textContent = remaining ? 'Compléter mes informations' : 'Informations personnelles';
-      one('small',profile).textContent = completed + ' sur ' + total + ' champs renseignés';
+      one('small',profile).textContent = remaining ? completed + ' sur ' + total + ' champs renseignés' : 'Toutes vos informations sont renseignées.';
       const link = one('a',profile);
       link.textContent = remaining ? 'Compléter' : 'Consulter';
       link.classList.toggle('ia-dark', !!remaining);
+      one('.ia-tile',profile).classList.toggle('ia-green', !remaining);
+      if (remaining) items.push(['Informations à compléter',remaining + (remaining === 1 ? ' champ à renseigner' : ' champs à renseigner'),'#coordonnees']);
     }
+
     const upload = one('[data-item="upload"]');
-    if (upload) {
-      const rows = all('.documents-upload-card .docrow[data-doc-required="true"]');
-      const todo = rows.filter(row => row.dataset.docSubmitted !== 'true' || row.classList.contains('missing'));
-      const rejected = todo.filter(row => row.dataset.docSubmitted === 'true');
-      const missing = todo.length;
-      const pending = rows.filter(row => row.classList.contains('pending')).length;
-      const locked = one('.documents-upload-card.is-locked');
+    const rows = all('.documents-upload-card .docrow[data-doc-required="true"]');
+    const todo = rows.filter(row => row.dataset.docSubmitted !== 'true' || row.classList.contains('missing'));
+    const locked = !!one('.documents-upload-card.is-locked');
+    const missing = todo.length;
+    const pending = rows.some(row => row.classList.contains('pending'));
+    const rejected = row => row.dataset.docSubmitted === 'true';
+    const label = row => one('.docrow-summary-title',row)?.textContent.trim() || 'Fiche d’expérience professionnelle';
+    const destination = row => locked ? '#coordonnees' : row.id ? '#' + row.id : '#justificatifs';
+    if (upload && rows.length) {
+      const single = missing === 1 && label(todo[0]);
       const link = one('a',upload);
-      if (rows.length) {
-        const single = missing === 1 && one('.docmeta .label',todo[0])?.textContent.trim();
-        one('b',upload).textContent = single || 'Pièces justificatives';
-        one('small',upload).textContent = locked ? 'Complétez vos informations avant le dépôt.' :
-          rejected.length ? (missing === 1 ? 'À remplacer ou à compléter' : missing + ' pièces à déposer ou à corriger') :
-          missing ? missing + (missing === 1 ? ' pièce à déposer' : ' pièces à déposer') :
-          pending ? 'Documents en cours de vérification.' : 'Toutes les pièces obligatoires sont déposées.';
-        link.href = locked ? '#coordonnees' : single && todo[0].id ? '#' + todo[0].id : '#justificatifs';
-        link.textContent = locked ? 'Compléter' : rejected.length ? 'Corriger' : missing ? 'Déposer' : 'Consulter';
-        link.classList.toggle('ia-dark', !locked && !!missing);
-      }
+      one('b',upload).textContent = single || 'Pièces justificatives';
+      one('small',upload).textContent = locked ? 'Complétez vos informations avant le dépôt.' :
+        todo.some(rejected) ? (missing === 1 ? 'À remplacer ou à compléter' : missing + ' pièces à déposer ou à corriger') :
+        missing ? missing + (missing === 1 ? ' pièce à déposer' : ' pièces à déposer') :
+        pending ? 'Pièces déposées, en cours de vérification.' : 'Toutes les pièces obligatoires sont déposées.';
+      link.href = locked ? '#coordonnees' : single ? destination(todo[0]) : '#justificatifs';
+      link.textContent = locked || (single && todo[0].matches('.professional-experience-docrow,#doc_candidate_info_sheet')) ? 'Compléter' : todo.some(rejected) ? 'Corriger' : missing ? 'Déposer' : 'Consulter';
+      link.classList.toggle('ia-dark', !locked && !!missing);
+      one('.ia-tile',upload).classList.toggle('ia-green', !missing);
     }
-    if (byId('vtcCredentialsStatus')?.dataset.submitted === '1') {
-      const pending = one('[data-item="cma-start"]');
-      if (pending) {
-        pending.hidden = true;
-        one('[data-item="fees"] .ia-pill').textContent = 'En cours';
-      }
+    const forms = todo.filter(row => row.matches('.professional-experience-docrow,#doc_candidate_info_sheet'));
+    const pieces = todo.filter(row => !forms.includes(row));
+    if (pieces.length) {
+      const quantity = pieces.length === 1 ? '1 pièce justificative' : pieces.length+' pièces justificatives';
+      const task = pieces.some(rejected) ? (pieces.length === 1 ? ' à corriger' : ' à déposer ou à corriger') : ' à déposer';
+      items.push([quantity+task, locked ? 'Complétez d’abord vos informations personnelles.' : pieces.map(label).join(' · '),
+        locked || pieces.length === 1 ? destination(pieces[0]) : '#justificatifs']);
     }
-    const step = byId('dossierTrackingStep');
+    for (const form of forms) items.push([label(form), locked ? 'Complétez d’abord vos informations personnelles.' : 'Remplir la fiche',destination(form)]);
+    const pro = one('[data-item="pro"]');
+    if (pro && byId('doc_professional_experience_sheet')) pro.hidden = true;
+    if (pro && !pro.hidden && one('.pro-sheet-launch')) items.push(['Expérience professionnelle','Remplir la fiche','#fiche-pro']);
+    if (one('[data-item="sign"]')) items.push(['Convention à signer','Consulter et signer votre convention de formation','#documents']);
+    const cma = one('[data-item="cma-start"]');
+    if (cma) {
+      cma.hidden = byId('vtcCredentialsStatus')?.dataset.submitted === '1';
+      if (cma.hidden) one('[data-item="fees"] .ia-pill').textContent = 'En cours';
+      else items.push(['Inscription à l’examen VTC','Transmettre vos identifiants ExamenT3P','#examen-vtc']);
+    }
+    if (one('#projet-cadrage [data-desp-project-form]') && !one('#projet-cadrage .desp-project-files li')) {
+      items.push(['Projet de cadrage','Déposer votre projet pour le jury DESP','#projet-cadrage']);
+    }
+    const vae = one('#etapes-vae .vae-step-card.is-current');
+    if (vae && one('.vae-step-action a, a[href*="calendly"]',vae)) {
+      items.push(['Mon parcours VAE',one('.vae-step-title small',vae).textContent,'#etapes-vae']);
+    }
+    const quizzes = all('#questionnaires-uv .uvhub-unit').filter(unit => !one('.uvhub-state.is-done',unit) && one('a.uvhub-link.is-primary',unit));
+    if (quizzes.length) items.push([quizzes.length+(quizzes.length === 1 ? ' questionnaire à faire' : ' questionnaires à faire'),'En cours, avec votre formateur','#questionnaires-uv']);
+    renderNotices(items);
+
+    const banner = one('[data-completion]');
+    const ready = (!profile || info?.remaining === 0) && !missing && !(pro && !pro.hidden);
+    banner.hidden = !ready || !(info || rows.length);
+    if (!banner.hidden) {
+      one('b',banner).textContent = info && rows.length ? 'Informations complètes et justificatifs déposés' :
+        info ? 'Toutes vos informations sont renseignées' : 'Tous vos justificatifs sont déposés';
+      one('small',banner).textContent = pending ? 'L’équipe du centre de formation vérifie vos pièces justificatives.' :
+        info && rows.length ? 'Vous avez transmis toutes les pièces obligatoires de votre dossier administratif.' :
+        rows.length ? 'Aucune pièce obligatoire ne manque à votre dossier.' : 'Vos informations personnelles sont enregistrées.';
+    }
     const action = one('#accueil a.ia-gold[href="#dossier"]');
-    if (action && step) action.lastChild.textContent = step.classList.contains('done') || !(profile || upload) ? 'Voir mon dossier' : 'Compléter mon dossier';
+    if (action) action.lastChild.textContent = ready ? 'Voir mon dossier' : 'Compléter mon dossier';
   }
   syncDossier();
   const watch = new MutationObserver(syncDossier);
-  for (const el of all('#infosSummaryProgressLabel, #vtcCredentialsStatus, #dossierTrackingStep, .docrow, .info-completion-card .saved')) {
+  for (const el of all('#infosSummaryProgressLabel, #vtcCredentialsStatus, #dossierTrackingStep, .docrow, .documents-upload-card, .info-completion-card .saved')) {
     watch.observe(el, {childList:true, attributes:true, attributeFilter:['data-submitted','data-doc-submitted','class']});
   }
+
+  const contact = byId('ia-contact');
+  contact?.addEventListener('submit',async event => {
+    event.preventDefault();
+    const button = one('button',contact);
+    const feedback = one('[role="status"]',contact);
+    const field = contact.elements.message;
+    if (button.disabled) return;
+    feedback.dataset.state = '';
+    if (!field.value.trim()) {
+      feedback.textContent = 'Écrivez votre message avant de l’envoyer.';
+      field.focus();
+      return;
+    }
+    button.disabled = true;
+    const body = new URLSearchParams(new FormData(contact));
+    field.readOnly = true;
+    feedback.textContent = 'Envoi en cours…';
+    try {
+      const response = await fetch(contact.action, {method:'POST', body, credentials:'same-origin', redirect:'error'});
+      const data = await response.json();
+      const sent = response.ok && data.ok === true;
+      if (sent) field.value = '';
+      feedback.dataset.state = sent ? 'success' : 'error';
+      feedback.textContent = data.message || 'Envoi impossible. Vérifiez votre connexion puis réessayez.';
+    } catch {
+      feedback.dataset.state = 'error';
+      feedback.textContent = 'L’envoi n’a pas pu être confirmé. Vérifiez votre connexion ou écrivez à ecole@integraleacademy.com.';
+    } finally {
+      field.readOnly = false;
+      button.disabled = false;
+    }
+  });
 
   function populateModules(modules, origin) {
     const box = one('.ia-modules');
@@ -167,12 +277,17 @@
   window.addEventListener('pageshow', event => { if (event.persisted) loadProgress(); });
   const longDay = date => dateFR(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
   one('[data-today]').textContent = capitalize(longDay(today));
-  const events = all('[data-events] li').map(el => ({
-    day:parseDate(el.dataset.day), title:el.textContent.trim(), detail:el.dataset.note,
-    pinned:el.hasAttribute('data-pinned')
-  })).sort((a,b) => (a.day?.getTime() ?? Infinity) - (b.day?.getTime() ?? Infinity));
-  const upcoming = events.filter(event => !event.day || event.day >= today);
-  const first = upcoming.find(event => event.day)?.day || events.filter(event => event.day).at(-1)?.day || today;
+  const holidays = new Set(one('[data-events]').dataset.holidays.split(','));
+  const events = all('[data-events] li').map(el => {
+    const day = parseDate(el.dataset.day);
+    const end = parseDate(el.dataset.end);
+    return {day, end:end && day && end >= day ? end : day, title:el.textContent.trim(),
+      detail:el.dataset.note, kind:el.dataset.kind, pinned:el.hasAttribute('data-pinned')};
+  }).sort((a,b) => (a.day?.getTime() ?? Infinity) - (b.day?.getTime() ?? Infinity));
+  const upcoming = events.filter(event => !event.end || event.end >= today);
+  const focusDay = e => e.day <= today && e.end >= today ? today : e.day;
+  const future = upcoming.find(e => e.day);
+  const first = future ? focusDay(future) : events.filter(event => event.day).at(-1)?.end || today;
   let month = new Date(first.getFullYear(), first.getMonth(), 1, 12);
   const empty = message => {
     const p = document.createElement('p');
@@ -180,40 +295,61 @@
     p.textContent = message;
     return p;
   };
-  function row({day,title,detail}, shortcut=false) {
+  function spanLabel(day, end) {
+    if (!day) return '';
+    if (+end === +day) return capitalize(longDay(day));
+    const format = d => dateFR(d,{day:'numeric', month:'long',year:'numeric'});
+    const sameYear = day.getFullYear() === end.getFullYear();
+    const start = sameYear && day.getMonth() === end.getMonth() ? day.getDate() :
+      sameYear ? dateFR(day,{day:'numeric',month:'long'}) : format(day);
+    return 'Du '+start+' au '+format(end);
+  }
+  function row(event, shortcut=false) {
+    const {day, end, title, detail, kind} = event;
     const a = byId('ia-event').content.firstElementChild.cloneNode(true);
+    a.dataset.kind = kind;
     const tile = one('.ia-square',a);
     if (day) {
       one('svg',tile).remove();
       one('b',tile).textContent = day.getDate().toString().padStart(2,'0');
       one('small',tile).textContent = dateFR(day,{month:'short'}).replace('.','');
-      a.setAttribute('aria-label',title + ', ' + longDay(day) + (detail ? ', '+detail : ''));
     } else {
       one('b',tile).remove();
       one('small',tile).textContent = 'À venir';
     }
     one('.ia-copy b',a).textContent = title;
-    const date = day && dateFR(day,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-    one('.ia-copy small',a).textContent = (shortcut ? (detail || date) : [date, detail].filter(Boolean).join(' · ')) || 'Date à confirmer';
+    const date = spanLabel(day,end);
+    const line = [date,detail].filter(Boolean).join(' · ') || 'Date à confirmer';
+    one('.ia-copy small',a).textContent = line;
+    a.setAttribute('aria-label', title+', '+line);
     if (shortcut) a.addEventListener('click',() => {
-      if (day) month = new Date(day.getFullYear(),day.getMonth(),1,12);
-      drawMonth(!day);
+      const focus = focusDay(event);
+      if (focus) month = new Date(focus.getFullYear(),focus.getMonth(),1,12);
+      drawMonth(true);
     });
     else a.removeAttribute('href');
     return a;
   }
   const next = one('[data-next]');
-  if (!upcoming.length) {
+  const relevant = upcoming.filter(e => !e.pinned);
+  if (!relevant.length) {
     one('.ia-next h2').textContent = 'Dates de la session';
-    next.replaceChildren(...(events.length ? events.slice(-3).map(e => row(e,true)) : [empty('Aucune date n’est encore programmée.')]));
-  } else next.replaceChildren(...upcoming.filter(e => !e.pinned).slice(0,4).map(e => row(e,true)));
+    const past = events.filter(e => !e.pinned).slice(-3);
+    next.replaceChildren(...(events.length ? past.map(e => row(e,true)) : [empty('Aucune date n’est encore programmée.')]));
+  } else next.replaceChildren(...relevant.slice(0,4).map(e => row(e,true)));
 
   const days = one('[data-days]');
   const list = one('[data-month-events]');
   const grid = one('.ia-calendar');
+  function includesDay(event, date) {
+    if (date < event.day || date > event.end) return false;
+    if (event.kind !== 'onsite' || +event.day === +event.end) return true;
+    return date.getDay() !== 0 && date.getDay() !== 6 && !holidays.has(dateFR(date));
+  }
   function drawMonth(showAll=false) {
     const y = month.getFullYear(), m = month.getMonth();
-    const inMonth = events.filter(e => e.day?.getFullYear() === y && e.day?.getMonth() === m);
+    const last = new Date(y,m+1,0,12);
+    const inMonth = events.filter(e => e.day && e.day <= last && e.end >= month);
     one('[data-month]').textContent = capitalize(dateFR(month,{month:'long',year:'numeric'}));
     days.replaceChildren();
     for (const label of ['Lu','Ma','Me','Je','Ve','Sa','Di']) {
@@ -222,28 +358,35 @@
       days.append(el);
     }
     for (let n=0; n<(month.getDay()+6)%7; n++) days.append(document.createElement('i'));
-    for (let n=1; n<=new Date(y,m+1,0).getDate(); n++) {
-      const matches = inMonth.filter(e => e.day.getDate() === n);
+    for (let n=1; n<=last.getDate(); n++) {
+      const date = new Date(y,m,n,12);
+      const matches = inMonth.filter(e => includesDay(e,date));
       const el = document.createElement(matches.length ? 'button' : 'span');
       el.textContent = n;
       if (matches.length) {
         el.type = 'button';
-        el.setAttribute('aria-label',longDay(matches[0].day) + ' · ' + matches.map(e=>e.title).join(', '));
+        el.dataset.kind = ['exam','onsite','remote','period'].find(k => matches.some(e=>e.kind === k));
+        el.setAttribute('aria-pressed','false');
+        el.setAttribute('aria-label',longDay(date) + ' · ' + matches.map(e=>e.title).join(', '));
+        el.title = matches.map(e=>e.title).join(' · ');
         el.addEventListener('click', () => {
           list.replaceChildren(...matches.map(e=>row(e)));
           for (const b of all('button',days)) b.setAttribute('aria-pressed',String(el === b));
         });
       }
-      if (+new Date(y,m,n,12) === +today) el.setAttribute('aria-current','date');
+      if (+date === +today) el.setAttribute('aria-current','date');
       days.append(el);
     }
     const results = showAll ? events : inMonth;
     list.replaceChildren(...(results.length ? results.map(e=>row(e)) : [empty('Aucune date prévue ce mois-ci.')]));
   }
   if (events.length) {
+    one("[data-remote-note]").hidden = !events.some(e => e.kind === "remote" && e.end > e.day);
+    for (const leg of all('.ia-legend [data-kind]')) leg.hidden = !events.some(e=> e.kind === leg.dataset.kind);
     grid.hidden = false;
     drawMonth(true);
     one('[data-all]').addEventListener('click', () => drawMonth(true));
+    one('[data-vtc-estimate]')?.addEventListener('click', () => drawMonth(true));
     for (const b of all('[data-step]')) b.addEventListener('click',() => {
       month.setMonth(month.getMonth()+Number(b.dataset.step));
       drawMonth();

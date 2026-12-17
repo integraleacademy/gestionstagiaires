@@ -1,6 +1,13 @@
 {% from 'partials/trainee_icons.html' import icon %}
+{% macro location_badge() -%}
+  {% if portal.place %}
+    {% if portal.plan %}<a class="ia-place" href="#acces-formation">{% else %}<span class="ia-place">{% endif %}
+      {{ icon('pin') }}<span>{% if show_vtc %}<span class="ia-place-label">{{ 'Pratique' if vtc_individual_offer != 'vehicle' else 'Centre de formation' }} </span>{% endif %}{{ portal.place }}</span>
+      {% if portal.plan %}<small>Plan d’accès</small>{{ icon('chevron') }}</a>{% else %}</span>{% endif %}
+  {% endif %}
+{%- endmacro %}
 {% macro heading(title, sub='') -%}
-<div class="ia-heading"><h1 tabindex="-1">{{ title }}</h1>{% if sub %}<p>{{ sub }}</p>{% endif %}</div>
+<div class="ia-heading"><div><h1 tabindex="-1">{{ title }}</h1>{% if sub %}<p>{{ sub }}</p>{% endif %}</div>{{ location_badge() }}</div>
 {%- endmacro %}
 {% macro hero(lessons=false) %}
   <section class="ia-hero ia-{{ scene }}{% if course|length > 23 %} ia-long{% endif %}">
