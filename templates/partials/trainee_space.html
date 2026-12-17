@@ -1,0 +1,17 @@
+<header class="ia-header">
+  <div class="ia-bar">
+    <a class="ia-home" href="#accueil" aria-label="Intégrale Academy, accueil">
+      <img width="46" height="46" src="{{ url_for('static', filename='images/espace/academy.webp') }}" alt="">
+      <span>Intégrale Academy<small>Espace stagiaire</small></span>
+    </a>
+    <nav class="ia-nav" aria-label="Navigation principale">
+      {% for key, name, short, symbol in tabs %}
+      <a href="#{{ key }}" {% if loop.first %}aria-current="page"{% endif %}>{{ icon(symbol) }}<span>{{ name }}</span><span>{{ short }}</span></a>
+      {% endfor %}
+    </nav>
+    <div class="ia-tools">
+      <a href="#aide" aria-label="Aide et contacts">{{ icon('help') }}<span>Aide</span></a>
+      <a class="ia-avatar" href="#{{ 'coordonnees' if has_profile else 'dossier' }}" aria-label="Mon dossier, {{ first }} {{ last }}">{{ first[:1]|upper }}{{ last[:1] or ('•' if not first else '') }}</a>
+    </div>
+  </div>
+</header>

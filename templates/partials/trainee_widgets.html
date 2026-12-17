@@ -1,0 +1,50 @@
+{% from 'partials/trainee_icons.html' import icon %}
+{% macro heading(title, sub='') -%}
+<div class="ia-heading"><h1 tabindex="-1">{{ title }}</h1>{% if sub %}<p>{{ sub }}</p>{% endif %}</div>
+{%- endmacro %}
+{% macro hero(lessons=false) %}
+  <section class="ia-hero ia-{{ scene }}{% if course|length > 23 %} ia-long{% endif %}">
+    <img alt="" class="ia-scene" {% if lessons %}loading="lazy"{% else %}fetchpriority="high"{% endif %}
+      src="{{ url_for('static', filename='images/espace/' ~ ('accueil-vtc' if lessons and scene == 'pratique' else 'cours-' ~ course_scene if lessons else 'accueil-' ~ scene) ~ '.webp') }}">
+    <div class="ia-hero-body">
+      <div class="ia-caption">{{ icon('cap') }}{{ label }}</div>
+      <h2>{{ course }}</h2>
+      <p data-current-lesson>{{ period }}</p>
+      {% set rate = aps_elearning_progress.overall_rate if aps_elearning_progress else none %}
+      {% if native_open or rate is not none %}
+      <div class="ia-progress" {% if rate is none %}hidden{% endif %}>
+        <progress value="{{ rate or 0 }}" max="100" aria-label="Progression des activités"></progress>
+        <b>{{ aps_elearning_progress.overall_rate_label if aps_elearning_progress else '' }}</b>
+      </div>
+      {% endif %}
+      {% if nav_url and (lessons or not is_dirigeant_vae) %}
+        <a class="ia-button ia-gold" data-course-link href="{{ nav_url }}" rel="noreferrer"{% if not native_open %} target="_blank"{% endif %}>{{ icon('play') }}<span>Accéder à mes cours</span></a>
+      {% elif is_dirigeant_vae %}
+        <a class="ia-button ia-gold" href="#etapes-vae">{{ icon('clip') }}Suivre ma VAE</a>
+      {% elif lessons or vtc_individual_reduced or not dossier_visible %}
+        <a class="ia-button ia-gold" href="#agenda">{{ icon('cal') }}Consulter mon agenda</a>
+      {% elif convention_action_required and not convention_done %}
+        <a class="ia-button ia-gold" href="#documents">{{ icon('file') }}Signer ma convention</a>
+      {% else %}
+        <a class="ia-button ia-gold" href="#dossier">{{ icon('folder') }}{{ 'Compléter mon dossier' if not dossier_done and (has_profile or upload_visible) and has_tracking else 'Voir mon dossier' }}</a>
+      {% endif %}
+    </div>
+  </section>
+{% endmacro %}
+{% macro line(symbol,title,description,action,href='',tone='',anchor='',mode='') -%}
+<div class="ia-line" {% if anchor %}data-item="{{ anchor }}"{% endif %}>
+  <span class="ia-tile ia-{{ tone }}">{{ icon(symbol) }}</span>
+  <div class="ia-copy"><b>{{ title }}</b>{% if description %}<small>{{ description }}</small>{% endif %}</div>
+  {% if href %}<a class="ia-button ia-small" href="{{ href }}"{% if mode %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ action }}</a>
+  {% else %}<span class="ia-pill ia-{{ tone }}">{{ action }}</span>{% endif %}
+</div>
+{%- endmacro %}
+{% macro doc(title, badge, url='', done=false) %}
+  <div class="ia-line ia-doc">
+    <span class="ia-tile {{ 'ia-rose' if url else '' }}">{{ icon('file') }}</span>
+    <div class="ia-copy"><b>{{ title }}</b></div>
+    <span class="ia-pill {{ 'ia-green' if done else 'ia-blue' if url else '' }}">{{ badge }}</span>
+    {% if url %}<a class="ia-eye" href="{{ url }}" target="_blank" rel="noopener" aria-label="Consulter le document {{ title }}">{{ icon('eye') }}</a>{% endif %}
+  </div>
+{% endmacro %}
+

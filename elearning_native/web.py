@@ -498,7 +498,7 @@ def create_native_elearning_blueprint(
 
         return wrapped
 
-    def learner_session(token: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    def learner_session(token: str, *, migrate_vtc: bool = True) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         data = load_data()
         session_obj, trainee = find_session_and_trainee_by_token(data, token)
         if not session_obj or not trainee:
@@ -520,7 +520,9 @@ def create_native_elearning_blueprint(
                 abort(403)
         try:
             if allows_free_module_navigation(session_obj):
-                session_obj = resolve_vtc_105_session(session_obj, trainee, root() / 'tracking.sqlite3')
+                session_obj = resolve_vtc_105_session(
+                    session_obj, trainee, root() / 'tracking.sqlite3', migrate=migrate_vtc
+                )
         except CourseImportError as exc:
             abort(403, str(exc))
         return session_obj, trainee
@@ -2002,7 +2004,20 @@ def create_native_elearning_blueprint(
         raw_progress = store().learner_progress(str(session_obj["id"]), str(trainee.get("id") or trainee.get("trainee_id")))
         return render_path(session_obj, trainee, raw_progress, token=token)
 
-    def render_path(session_obj, trainee, raw_progress, *, token="", support=None):
+    if not learner_only:
+        @blueprint.get("/api/espace/<token>/elearning/synthese")
+        def learner_summary(token: str) -> Any:
+            """Read the current learner’s assigned edition using the same gates as the player."""
+            if not public_is_authed(token):
+                abort(401)
+            session_obj, trainee = learner_session(token, migrate_vtc=False)
+            raw = store().learner_progress(str(session_obj["id"]), str(trainee.get("id") or trainee.get("trainee_id")))
+            summary = render_path(session_obj, trainee, raw, token=token, summary_only=True)
+            response = jsonify(summary)
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+
+    def render_path(session_obj, trainee, raw_progress, *, token="", support=None, summary_only=False):
         progress_by_key = {(item["course_id"], item["course_version"]): item for item in raw_progress}
         modules = load_path(session_obj)
         free_module_navigation = allows_free_module_navigation(session_obj)
@@ -2047,6 +2062,30 @@ def create_native_elearning_blueprint(
                 blocker = f"Terminez d’abord le module « {course['title']} »."
                 if progress["remaining_seconds"]:
                     blocker += f" Temps actif restant : {item['remaining_time_label']}."
+        if summary_only:
+            # Do not publish a misleading fraction for a partially unavailable catalogue.
+            if not total or any(not item["course"] for item in modules):
+                return {}
+            resume = next((item for item in modules if item["url"] == resume_url), None)
+            campus_link = current_app.jinja_env.globals.get("campus_link")
+
+            def learner_link(path):
+                return campus_link(token, path) if path and campus_link else path
+
+            return {
+                "percent": round(completed / total * 100),
+                "started": bool(seconds or completed),
+                "module": resume["course"].get("title", "") if resume else "",
+                "resume": learner_link(resume_url),
+                "modules": [{
+                    "title": item["course"]["title"],
+                    "complete": item["complete"],
+                    "remaining": item["remaining_time_label"] if item["progress"]["remaining_seconds"] else "",
+                    "count": item["progress"]["completed_required_activities"],
+                    "total": item["progress"]["required_activity_count"],
+                    "url": "" if item["locked"] else learner_link(item["url"]),
+                } for item in modules],
+            }
         exam_modules = [m for m in modules if m['course'] and m['course'].get('mock_exam_id')]
         matched_manifest = next((candidate for candidate in [curriculum_manifest(),vtc.curriculum_manifest(),a3p.curriculum_manifest(),mac_aps.curriculum_manifest(),mac_aps.curriculum_manifest(mac_aps.LEGACY_VERSION)]
             if {m['course']['id'] for m in exam_modules} == {m['id'] for m in candidate['modules']}

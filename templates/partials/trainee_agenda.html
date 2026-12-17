@@ -1,0 +1,71 @@
+{# On n’expose jamais le jour prévisionnel de l’examen pratique VTC. #}
+{% macro event(day, title, note='', tentative=false) -%}
+  {% if day or tentative %}
+    <li data-day="{{ day|frdate if day else '' }}" data-note="{{ note or '' }}">{{ title }}</li>
+  {% endif %}
+{%- endmacro %}
+<ul hidden data-events>
+{% if show_vtc %}
+  {% if not vtc_individual_reduced %}
+    {{ event(session.date_start, 'Début de la formation', 'Formation théorique') }}
+    {{ event(session.date_end, 'Fin de la formation théorique') }}
+    {{ event(vtc_dates.get('theory_exam'), 'Examen théorique', 'Sous réserve de modifications',true) }}
+  {% endif %}
+  {% if vtc_individual_offer != 'vehicle' %}
+    {{ event(vtc_dates.get('practice_training'), 'Formation pratique', vtc_appointment.start ~ ' – ' ~ vtc_appointment.end if vtc_appointment and vtc_appointment.group else 'Sous réserve de modifications',true) }}
+  {% endif %}
+  {{ event('', 'Examen pratique', vtc_dates.get('practice_exam'),true) }}
+{% elif is_dirigeant_vae %}
+  {{ event(trainee.vae_jury_date, 'Jury de certification', 'VAE Dirigeant') }}
+{% elif session.afc_enabled %}
+  {{ event(session.date_start, 'Début de la formation', 'Parcours sécurité France Travail') }}
+  {{ event(session.date_end, 'Fin de la formation') }}
+  {{ event(session.exam_date, 'Examen APS') }}
+  {{ event(session.ssiap_exam_date, 'Examen SSIAP 1') }}
+{% elif ssiap_pathway %}
+  {% if ssiap_pathway.short %}
+    {% for day in ssiap_pathway.dates %}{{ event(day,ssiap_pathway.label,ssiap_pathway.ssiap_schedule) }}{% endfor %}
+  {% else %}
+    {{ event(ssiap_pathway.ssiap_start,'Début du SSIAP',ssiap_pathway.ssiap_schedule) }}
+    {{ event(ssiap_pathway.ssiap_end,'Fin du SSIAP',ssiap_pathway.ssiap_schedule) }}
+    {{ event(session.exam_date or ssiap_exam_date,'Examen SSIAP') }}
+    {% if ssiap_pathway.with_sst %}
+      {% for day in ssiap_pathway.sst_dates %}{{ event(day,'Secourisme · SST',ssiap_pathway.sst_schedule) }}{% endfor %}
+    {% endif %}
+  {% endif %}
+{% else %}
+  {% if show_split_training_dates and (remote_end or in_person_start) %}
+    {{ event(remote_start, 'Début des cours à distance') }}
+    {{ event(remote_end, 'Fin des cours à distance') }}
+    {{ event(in_person_start,'Accueil au centre de formation') }}
+    {{ event(in_person_end, 'Fin de la formation au centre') }}
+  {% else %}
+    {{ event(session.date_start, 'Début de la formation') }}
+    {{ event(session.date_end, 'Fin de la formation') }}
+  {% endif %}
+  {{ event(session.exam_date or (ssiap_exam_date if 'SSIAP' in tt else ''),'Examen ' ~ ('DESP' if is_dirigeant_training else session.training_type or '')) }}
+{% endif %}
+{% for retake in exam_retakes %}
+  {% for day in retake.days %}{{ event(day.date,'Préparation au rattrapage',day.start ~ ' – ' ~ day.end) }}{% endfor %}
+  {% if not show_vtc %}{{ event(retake.exam_date,'Rattrapage',retake.kind) }}{% endif %}
+{% endfor %}
+</ul>
+<div class="ia-calendar" hidden>
+  <div class="ia-box">
+    <div class="ia-card-heading">
+      <h2 data-month aria-live="polite"></h2>
+      <div class="ia-months">
+        <button type="button" class="ia-eye" aria-label="Mois précédent" data-step="-1">{{ icon('prev') }}</button>
+        <button type="button" class="ia-eye" aria-label="Mois suivant" data-step="1">{{ icon('chevron') }}</button>
+      </div>
+    </div>
+    <div class="ia-days" data-days></div>
+  </div>
+  <section class="ia-box">
+    <div class="ia-card-heading"><h2>Dates à retenir</h2><button class="ia-link" type="button" data-all>Toutes les dates</button></div>
+    <div data-month-events aria-live="polite"></div>
+  </section>
+</div>
+<template id="ia-event">
+  <a class="ia-line ia-event" href="#agenda"><span class="ia-square"><b></b>{{ icon('clock') }}<small></small></span><span class="ia-copy"><b></b><small></small></span></a>
+</template>

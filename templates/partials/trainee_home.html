@@ -1,0 +1,55 @@
+  <div id="accueil" data-space-panel>
+    <div class="ia-heading"><p data-today></p><h1 tabindex="-1">Bonjour{% if first %} {{ first }}{% endif %}<span>.</span></h1></div>
+    {{ hero() }}
+    <div class="ia-cards">
+      <section class="ia-box ia-tasks">
+        <div class="ia-card-heading"><h2>Mon dossier</h2><a href="#dossier">Voir le détail</a></div>
+        {% if exam_retakes %}{{ line('cal','Mon rattrapage','Préparation et passage de l’examen','Consulter','#rattrapage','amber') }}{% endif %}
+        {% if convention_action_required and not convention_done %}{{ line('file','Convention à signer','Consultez votre convention avant de la signer.','Consulter','#documents','amber') }}{% endif %}
+        {% if show_vtc and not vtc_individual_reduced %}
+          {% if not trainee.vtc_cm_submitted_at and not trainee.exam_fees_paid %}
+          {{ line('clip','Inscription à l’examen','Créez votre compte sur ExamenT3P puis transmettez vos identifiants.','Commencer','#examen-vtc','amber','cma-start') }}
+          {% endif %}
+          {{ line('clip','Vérifier mon dossier d’examen','Sur ExamenT3P, avant la clôture des inscriptions.','Vérifier','https://www.exament3p.fr/','amber','cma-check','external') }}
+          {{ line('pay','Frais d’examen','Intégrale Academy a réglé les frais.' if trainee.exam_fees_paid else 'Intégrale Academy s’occupe du paiement.', 'Réglés' if trainee.exam_fees_paid else 'En cours' if trainee.vtc_cm_submitted_at else 'En attente','','green' if trainee.exam_fees_paid else 'blue','fees') }}
+        {% elif vtc_individual_reduced %}
+          {{ line('cal','Examen pratique','La CMA vous enverra votre convocation.','Voir les dates','#agenda','blue') }}
+        {% endif %}
+        {% if has_profile %}
+          {{ line('person','Informations personnelles','Mes coordonnées et mon état civil','Consulter','#coordonnees','blue','profile') }}
+        {% endif %}
+        {% if upload_visible %}
+          {{ line('upload','Pièces justificatives','Consultez la liste des documents demandés.','Consulter','#justificatifs','amber','upload') }}
+        {% endif %}
+        {% if show_professional_experience_sheet and not trainee.professional_experience_sheet %}
+          {{ line('file','Expérience professionnelle','Votre fiche reste à transmettre.','Compléter','#fiche-pro','amber') }}
+        {% endif %}
+        {% if is_aps_or_a3p_training and has_tracking %}
+          {{ line('shield','Autorisation CNAPS','Suivi de votre demande', 'Validée' if cnaps_done else 'Voir le suivi','' if cnaps_done else '#suivi-inscription','green' if cnaps_done else 'blue') }}
+        {% endif %}
+        {% if is_dirigeant_vae %}{{ line('book','Livrets et jury','Retrouvez les étapes de votre VAE.','Consulter','#etapes-vae','blue') }}{% endif %}
+        {% if not (has_profile or upload_visible or show_vtc or is_dirigeant_vae or exam_retakes or (is_aps_or_a3p_training and has_tracking)) %}
+          {{ line('cap',course,period,'Consulter','#cours','blue') }}
+        {% endif %}
+      </section>
+      <section class="ia-box ia-next">
+        <div class="ia-card-heading"><h2>Prochaines dates</h2><a href="#agenda">Voir l’agenda</a></div>
+        <div data-next><p class="ia-muted">{{ period }}</p></div>
+      </section>
+      <section class="ia-box ia-documents">
+        <div class="ia-card-heading"><h2>Mes documents</h2><a href="#documents">Tout voir</a></div>
+        {% if has_docs %}
+          {% set conv_url = url_for('public_signed_convention',token=token_safe) if convention_done else url_for('public_download_file',token=token_safe,file_token=convention_pdf_token) if convention_pdf_token else '' %}
+          {{ doc('Convention de formation','Signée' if convention_done else 'À signer' if convention_action_required else 'Disponible' if convention_pdf_token else 'À venir',conv_url,convention_done) }}
+          {{ doc('Convocation à la formation','Disponible' if public_convocation_available else 'À venir',url_for('public_training_convocation',token=token_safe) if public_convocation_available else '') }}
+        {% elif public_invoices %}
+          {{ line('file','Mes factures','Consultez les factures disponibles.','Ouvrir','#documents','blue') }}
+        {% elif is_dirigeant_vae %}
+          {{ line('book','Documents de la VAE','Accédez aux documents de chaque étape.','Voir ma VAE','#etapes-vae','blue') }}
+        {% else %}
+          <p class="ia-muted">Vos documents de formation apparaîtront ici dès leur mise à disposition.</p>
+        {% endif %}
+      </section>
+    </div>
+    <aside class="ia-support"><span class="ia-tile">{{ icon('help') }}</span><div class="ia-copy"><b>Besoin d’aide ?</b><small>Notre équipe vous accompagne dans vos démarches.</small></div><a class="ia-button" href="#aide">Nous contacter</a></aside>
+  </div>

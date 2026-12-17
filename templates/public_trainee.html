@@ -1,6 +1,10 @@
 {% extends "base.html" %}
+{% block extra_head %}
+  <meta name="referrer" content="same-origin">
+  <link rel="preload" href="{{ url_for('static', filename='fonts/espace/700Bold.woff') }}" as="font" type="font/woff" crossorigin>
+  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261217-1') }}"></script>
+{% endblock %}
 {% block content %}
-{% if ssiap_pathway %}<div class="card" style="margin:16px 0;padding:18px;"><strong>Votre parcours : {{ ssiap_pathway.label }}</strong><p>{% if ssiap_pathway.short %}{{ ssiap_pathway.dates|map('frdate')|join(', ') }} · {{ ssiap_pathway.total_hours }} h{% else %}SSIAP : du {{ ssiap_pathway.ssiap_start|frdate }} au {{ ssiap_pathway.ssiap_end|frdate }}{% endif %} · {{ ssiap_pathway.ssiap_schedule }}</p>{% if ssiap_pathway.with_sst %}<p>SST : {% for d in ssiap_pathway.sst_dates %}{{ d|frdate }}{% if not loop.last %}, {% endif %}{% endfor %} · {{ ssiap_pathway.sst_schedule }}</p>{% endif %}</div>{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/professional-experience.css', v='20261106-visible-checkbox') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-document-checks.css') }}">
 {% set token_safe = token or trainee.public_token or '' %}
@@ -845,6 +849,7 @@
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/public-trainee-components.css', v='20261022-vtc-spacing') }}">
 
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261217-1') }}">
 {% set tt = (session.training_type or '')|string|upper %}
 {% set is_vtc_training = 'VTC' in tt %}
 {% set vtc_individual_offer = (trainee.vtc_offer or 'full') if is_vtc_training else 'full' %}
@@ -997,27 +1002,124 @@
 
 {% endmacro %}
 
-<div class="public-wrap">
-  {% include '_exam_retakes_public.html' %}
+  {% set external_vtc_course = campus_external_vtc(session, trainee) if campus_public_url and campus_external_vtc is defined else '' %}
+    {% set conv_sig = {} if convention_preparation_failed else trainee.convention_signature or trainee.convocation_signature or {} %}
+    {% set convention_state = 'soon' if convention_preparation_failed else trainee.convention_status %}
+    {% if conv_sig.status in ['signed', 'done'] %}{% set convention_state = 'signed' %}{% endif %}
+    {% set convention_action_required = conv_sig.signature_link and conv_sig.status not in ['signed', 'done'] %}
+    {% set convention_pdf_token = conv_sig.signed_pdf_token or conv_sig.unsigned_pdf_token %}
+    {% set financement_done = trainee.financement_status == 'validated' %}
+    {% set convention_done = convention_state == 'signed' %}
+    {% set dossier_done = dossier_ok %}
+    {% set test_fr_done = (trainee.test_fr_status or '') == 'validated' %}
+    {% set cnaps_up = (trainee.cnaps or '')|upper %}
+    {% set cnaps_done = cnaps_up in ['ACCEPTE','ACCEPTÉ','DELIVREE','DÉLIVRÉE','VALIDE','VALIDEE','VALIDÉE','CARTE PROFESSIONNELLE OK'] %}
+    {% set hosting_done = show_hosting and trainee.hosting_status == 'reserved' %}
+    {% set progress_count = (1 if not is_dirigeant_vae else 0) + (1 if convention_done else 0) + (1 if financement_done and not session.afc_enabled else 0) + (1 if dossier_done else 0) + (1 if is_aps_or_a3p_training and test_fr_done else 0) + (1 if is_aps_or_a3p_training and cnaps_done else 0) + (1 if hosting_done else 0) %}
+    {% set progress_total = (4 if not is_dirigeant_vae else 3) - (1 if session.afc_enabled else 0) + (2 if is_aps_or_a3p_training else 0) + (1 if show_hosting else 0) %}
+    {% set progress_percent = (progress_count * 100 // progress_total) if progress_total else 0 %}
+{# Sélection des scènes de la collection officielle Intégrale Academy. #}
+{% from 'partials/trainee_icons.html' import icon %}
+{% set native_path = session.aps_native_modules or session.aps_native_course_id %}
+{% set has_uv = uv_questionnaires and uv_questionnaires.available %}
+{% set has_campus = campus_public_url and (has_uv or aps_elearning_enabled or native_path or external_vtc_course) and token_safe and not vtc_individual_reduced %}
+{% set has_lessons = not vtc_individual_reduced and (has_campus or native_path or aps_elearning_enabled or has_uv or public_qcus or is_vtc_training) %}
+{% set course_title = 'Ma VAE' if is_dirigeant_vae else 'Mes cours' if has_lessons else 'Ma formation' %}
+{% set tabs = [('accueil','Accueil','Accueil','home'), ('cours',course_title, 'VAE' if is_dirigeant_vae else 'Cours' if has_lessons else 'Formation','book'), ('dossier','Mon dossier','Dossier','folder'), ('documents','Documents','Documents','file'), ('agenda','Agenda','Agenda','cal')] %}
+{% set first = (trainee.first_name or '')|trim|title %}
+{% set last = (trainee.last_name or '')|trim|upper %}
+{% set upload_visible = not trainee.public_hide_docs and not show_vtc %}
+{% set has_tracking = not trainee.public_hide_suivi %}
+{% set has_docs = convention_done or convention_pdf_token or convention_action_required or public_convocation_available or is_aps_training or ('SSIAP' in tt) %}
+{% set has_profile = not trainee.public_hide_infos %}
+{% set dossier_visible = has_profile or upload_visible or has_tracking or show_vtc or desp_project or exam_retakes or show_professional_experience_sheet %}
+{% if session.afc_enabled %}
+  {% set scene, label, course = 'afc', 'France Travail · AFC', 'Parcours sécurité' %}
+{% elif show_vtc %}
+  {% set scene, label, course = 'vtc', 'Ma formation en ligne', 'Chauffeur VTC' %}
+  {% if vtc_individual_reduced %}
+    {% set scene, label, course = 'pratique', 'Examen pratique VTC', 'Prêt du véhicule' if vtc_individual_offer == 'vehicle' else 'Conduite et prêt du véhicule' %}
+  {% endif %}
+{% elif 'A3P' in tt %}
+  {% set scene, label, course = 'a3p', 'Formation A3P', 'Agent de protection physique des personnes' %}
+{% elif 'APS' in tt and 'MAC' in tt %}
+  {% set scene, label, course = 'mac', 'Maintien et actualisation des compétences', 'MAC APS' %}
+{% elif 'APS' in tt %}
+  {% set scene, label, course = 'aps', 'Formation APS', 'Agent de prévention et de sécurité' %}
+{% elif is_dirigeant_training %}
+  {% set scene = 'vae' if is_dirigeant_vae else 'desp' %}
+  {% set label, course = 'DESP · Validation des acquis de l’expérience' if is_dirigeant_vae else 'DESP · Formation initiale', 'Dirigeant d’entreprise de sécurité privée' %}
+{% elif 'SSIAP' in tt %}
+  {% set level = '3' if '3' in tt else '2' if '2' in tt else '1' if '1' in tt else '3' if '3' in ssiap_initial_label|default('')|string else '2' if '2' in ssiap_initial_label|default('')|string else '1' %}
+  {% set scene = 'ssiap' ~ level %}
+  {% set label = ssiap_pathway.label if ssiap_pathway else session.training_type %}
+  {% set course = {'1':'Agent de sécurité incendie','2':'Chef d’équipe de sécurité incendie','3':'Chef de service de sécurité incendie'}[level] %}
+{% elif 'CHEF DE POSTE' in tt %}
+  {% set scene, label, course = 'chef', 'Sécurité privée', 'Chef de poste' %}
+{% elif 'SST' in tt %}
+  {% set scene, label, course = 'sst', 'Secourisme', 'Sauveteur secouriste du travail' %}
+{% else %}
+  {% set scene, label, course = 'autre', 'Intégrale Academy', session.training_type or session.name or 'Ma formation' %}
+{% endif %}
+{% set course_scene = 'pratique' if scene == 'pratique' else 'aps' if session.individual_aps_access else scene %}
+{% set native_open = not vtc_individual_reduced and native_path and (aps_elearning_available or scene in ('a3p','mac')) %}
+{% set nav_url = '' %}
+{% if native_open %}
+  {% set path = url_for('native_elearning.learner_path', token=token_safe) %}
+  {% set nav_url = campus_link(token_safe, path) if campus_link is defined else path %}
+{% elif aps_elearning_available and ((trainee.aps_elearning_login or '')|string|trim)[:8] == 'https://' and not vtc_individual_reduced %}
+  {% set nav_url = trainee.aps_elearning_login|trim %}
+{% elif show_vtc and not vtc_individual_reduced and ((trainee.elearning_link or '')|string|trim)[:8] == 'https://' and not (trainee.vtc_elearning_auto and not trainee.vtc_elearning_auto.activated_at) and not native_path %}
+  {% set nav_url = trainee.elearning_link|trim %}
+{% elif has_campus and (external_vtc_course or has_uv) %}
+  {% set nav_url = campus_link(token_safe) %}
+{% endif %}
+{% set period = date_range(session.date_start,session.date_end) %}
+{% if session.afc_enabled %}{% set period = 'APS, SSIAP 1, SST et habilitation électrique' %}
+{% elif vtc_individual_reduced %}{% set period = vtc_dates.get('practice_exam') %}
+{% elif is_dirigeant_vae %}{% set period = 'Livrets, accompagnement et jury de certification' %}
+{% elif ssiap_pathway and ssiap_pathway.short %}{% set period = ssiap_pathway.dates|map('frdate')|join(' · ') %}
+{% endif %}
+
+{% from 'partials/trainee_widgets.html' import heading, hero, line, doc with context %}
+{% include 'partials/trainee_space.html' %}
+<main class="public-wrap" id="ia-space" {% if native_open %}data-progress-url="{{ url_for('native_elearning.learner_summary',token=token_safe) }}" data-opens="{{ session.date_start|frdate if scene in ('mac','a3p') else '' }}"{% endif %}>
+  {% if is_read_only %}<p role="status">Mode consultation (lecture seule)</p>{% endif %}
   {% for category, message in get_flashed_messages(with_categories=true) %}
     <div class="public-document-alert" role="alert">{{ message }}</div>
   {% endfor %}
-  <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-    <div>
-      <div style="font-size:26px;font-weight:1000;">Espace stagiaire</div>
-      <div class="muted">Vos informations et documents — Intégrale Academy</div>
-    </div>
-  </div>
+  {% include 'partials/trainee_home.html' %}
+  <div id="cours" data-space-panel>
+    {{ heading(course_title) }}
+    {{ hero(true) }}
+    {% if native_open %}
+    <section class="ia-box ia-modules" hidden>
+      <div class="ia-card-heading">
+        <h2>{{ 'Mon parcours APS' if session.individual_aps_access else 'Mes modules' }}</h2>
+        <a href="{{ nav_url }}" rel="noreferrer">Tout le parcours</a>
+      </div>
+      <div data-module-list></div>
+      <template id="ia-module">
+        <div class="ia-line">
+          <span class="ia-tile"></span>
+          <div class="ia-copy"><b></b><small></small></div>
+          <a class="ia-button ia-small" rel="noreferrer"></a>
+          <span class="ia-pill">Verrouillé</span>
+        </div>
+      </template>
+    </section>
+    {% endif %}
+    {% if not has_lessons and not is_dirigeant_vae %}
+      <section class="ia-box">
+        <h2>Préparer {{ 'mon examen' if vtc_individual_reduced else 'ma formation' }}</h2>
+        {{ line('file','Mes documents','Convention, convocations et documents disponibles','Consulter','#documents','blue') }}
+        {% if dossier_visible %}{{ line('folder','Mon dossier','Retrouvez les informations liées à votre inscription.','Ouvrir','#dossier','amber') }}{% endif %}
+      </section>
+    {% endif %}
 
-
-  {% if is_dirigeant_vae %}
-  <div class="vae-welcome-banner">🚀 Bienvenue dans votre Espace VAE Dirigeant d'entreprise de sécurité privée (DESP)</div>
-  {% endif %}
-
-  {% set external_vtc_course = campus_external_vtc(session, trainee) if campus_public_url and campus_external_vtc is defined else '' %}
-  {% if campus_public_url and (uv_questionnaires or aps_elearning_enabled or session.aps_native_modules or session.aps_native_course_id or external_vtc_course) and token_safe %}
-  <p><a class="btn" href="{{ campus_link(token_safe) }}" rel="noreferrer">Accéder directement au Campus</a></p>
-  {% endif %}
+    {% if has_campus %}
+    <div class="ia-campus"><a class="ia-link" href="{{ campus_link(token_safe) }}" rel="noreferrer">Accéder directement au Campus</a></div>
+    {% endif %}
   {% with uv_admin=false %}{% include 'partials/uv_questionnaires.html' %}{% endwith %}
 
   {% if public_qcus %}
@@ -1035,20 +1137,9 @@
   </section>
   {% endif %}
 
-  <div class="public-grid">
-    {% if show_vtc %}
-      <div class="vtc-important-notice" id="vtcImportantNotice">
-        <h2>⚠️ Information importante — Examen VTC</h2>
-        <p>
-          Attention, pensez à vérifier que votre dossier auprès de la Chambre des Métiers (
-          <a href="https://www.exament3p.fr/" target="_blank" rel="noopener">https://www.exament3p.fr/</a>) est bien complet avant la date de clôture des inscriptions à l’examen.
-          À défaut, votre inscription ne pourra pas être validée par les services de l’État et vous ne pourrez pas participer au prochain examen prévu.
-        </p>
-        <button type="button" id="vtcImportantNoticeAckBtn" class="btn">✅ J'ai compris</button>
-        <div class="vtc-important-notice-status">✅ Merci, c'est bien noté.</div>
-      </div>
-    {% endif %}
-
+    {% include 'aps_kickoff_card.html' %}
+    {% include 'desp_kickoff_card.html' %}
+    {% if not vtc_individual_reduced %}
     {% if 'MAC' in (session.training_type or '')|upper and 'APS' in (session.training_type or '')|upper and (session.aps_native_modules or session.aps_native_course_id) %}
       <section class="card aps-elearning-card" aria-labelledby="macapsElearningTitle">
         <div class="aps-elearning-content"><h2 id="macapsElearningTitle">Espace e-learning MAC APS</h2>
@@ -1169,12 +1260,12 @@
           </div>
         {% elif session.aps_native_modules or session.aps_native_course_id %}
           <div class="aps-elearning-actions">
-            <a class="btn" href="{{ campus_link(token_safe, url_for('native_elearning.learner_path', token=token_safe)) if campus_link is defined else url_for('native_elearning.learner_path', token=token_safe) }}">🚀 Accéder à mon parcours {{ 'VTC' if show_vtc else 'APS' }}</a>
+            <a class="btn" href="{{ campus_link(token_safe, url_for('native_elearning.learner_path', token=token_safe)) if campus_link is defined else url_for('native_elearning.learner_path', token=token_safe) }}">Accéder à mon parcours {{ 'VTC' if show_vtc else 'APS' }}</a>
             {% if not show_vtc %}<span class="aps-elearning-copy-status">Progression et temps actif enregistrés</span>{% endif %}
           </div>
         {% elif aps_link_is_valid %}
           <div class="aps-elearning-actions">
-            <a class="btn" href="{{ aps_link }}" target="_blank" rel="noopener noreferrer">🚀 Accéder au e-learning</a>
+            <a class="btn" href="{{ aps_link }}" target="_blank" rel="noopener noreferrer">Accéder au e-learning</a>
             <span class="aps-elearning-copy-status">Lien personnel sécurisé</span>
           </div>
         {% elif aps_link %}
@@ -1197,7 +1288,7 @@
             ✅ Votre accès est disponible. Vous pouvez débuter votre formation dès maintenant.
           </div>
           <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-            <a class="btn" href="{{ elearning_link }}" target="_blank" rel="noopener">🚀 Suivre ma formation</a>
+            <a class="btn" href="{{ elearning_link }}" target="_blank" rel="noopener">Suivre ma formation</a>
             <span class="muted">Pensez à enregistrer ce lien dans vos favoris.</span>
           </div>
         {% else %}
@@ -1210,115 +1301,254 @@
         {% endif %}
       </div>
     {% endif %}
+    {% endif %}
 
-    <!-- Composition SaaS compacte : formation, suivi et documents -->
-    {% set conv_sig = {} if convention_preparation_failed else trainee.convention_signature or trainee.convocation_signature or {} %}
-    {% set convention_state = 'soon' if convention_preparation_failed else trainee.convention_status %}
-    {% if conv_sig.status in ['signed', 'done'] %}{% set convention_state = 'signed' %}{% endif %}
-    {% set convention_action_required = conv_sig.signature_link and conv_sig.status not in ['signed', 'done'] %}
-    {% set convention_pdf_token = conv_sig.signed_pdf_token or conv_sig.unsigned_pdf_token %}
-    {% set financement_done = trainee.financement_status == 'validated' %}
-    {% set convention_done = convention_state == 'signed' %}
-    {% set dossier_done = dossier_ok %}
-    {% set test_fr_done = (trainee.test_fr_status or '') == 'validated' %}
-    {% set cnaps_up = (trainee.cnaps or '')|upper %}
-    {% set cnaps_done = cnaps_up in ['ACCEPTE','ACCEPTÉ','DELIVREE','DÉLIVRÉE','VALIDE','VALIDEE','VALIDÉE','CARTE PROFESSIONNELLE OK'] %}
-    {% set hosting_done = show_hosting and trainee.hosting_status == 'reserved' %}
-    {% set progress_count = (1 if not is_dirigeant_vae else 0) + (1 if convention_done else 0) + (1 if financement_done and not session.afc_enabled else 0) + (1 if dossier_done else 0) + (1 if is_aps_or_a3p_training and test_fr_done else 0) + (1 if is_aps_or_a3p_training and cnaps_done else 0) + (1 if hosting_done else 0) %}
-    {% set progress_total = (4 if not is_dirigeant_vae else 3) - (1 if session.afc_enabled else 0) + (2 if is_aps_or_a3p_training else 0) + (1 if show_hosting else 0) %}
-    {% set progress_percent = (progress_count * 100 // progress_total) if progress_total else 0 %}
+  {% if is_dirigeant_vae %}
+  {% set vae_key = trainee.vae_status or 'livret_1_todo' %}
+  {% set vae_diploma_token = (trainee.deliverables or {}).get('parchemin') or (trainee.deliverables or {}).get('diplome') %}
+  {% set vae_step_index_map = {
+    'livret_1_todo': 0,
+    'livret_1_analysis': 1,
+    'complement_requested': 1,
+    'livret_1_validated': 2,
+    'financement_validated': 3,
+    'livret_2_todo': 3,
+    'livret_2_analysis': 4,
+    'livret_2_validated': 6,
+    'financement_l2_validated': 6,
+    'jury': 7,
+    'certified': 8
+  } %}
+  {% set vae_done_until = vae_step_index_map[vae_key] if vae_key in vae_step_index_map else 0 %}
+  {% if vae_diploma_token %}
+    {% set vae_done_until = [vae_done_until, 8]|max %}
+  {% endif %}
+  {% set vae_current_step_map = {
+    'livret_1_todo': 1,
+    'livret_1_analysis': 2,
+    'complement_requested': 2,
+    'livret_1_validated': 3,
+    'financement_validated': 4,
+    'livret_2_todo': 4,
+    'livret_2_analysis': 5,
+    'livret_2_validated': 6,
+    'financement_l2_validated': 7,
+    'jury': 8,
+    'certified': 8
+  } %}
+  {% set vae_current_step = vae_current_step_map[vae_key] if vae_key in vae_current_step_map else 1 %}
+  {% set vae_jury_date = trainee.vae_jury_date|frdate %}
+  {% set vae_step1_unlocked = vae_required_docs_deposited|default(false) %}
+  <div class="card" id="etapes-vae">
+    <h2>Les étapes de votre VAE</h2>
+    <div class="muted" style="margin-bottom:12px;">Suivez chaque étape. Chaque carte correspond à une phase clé de votre parcours.</div>
 
-    <section class="trainee-overview-card formation-card" aria-labelledby="formationTitle">
-      <div class="formation-hero"><div class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 10v6M2 10l10-5 10 5-10 5-10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/></svg></div><div><p class="card-kicker">Votre formation</p><h2 id="formationTitle" class="card-title">{{ (trainee.first_name or '')|capitalize }} {{ (trainee.last_name or '')|upper }}</h2><div class="formation-subtitle">{% if vtc_individual_offer == 'practice' %}Formation pratique VTC et prêt du véhicule · 600 € TTC{% elif vtc_individual_offer == 'vehicle' %}Prêt du véhicule le jour de l'examen pratique VTC · 150 € TTC{% else %}{{ formation_label }}{% if training_type_label and not session.afc_enabled %} — {{ training_type_label }}{% endif %}{% endif %}</div></div></div>
-      <div class="formation-info-grid">
-        <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></svg></span><div><div class="info-label">Parcours</div><div class="info-value">{{ 'Formation initiale' if 'initial' in (training_type_label or '')|lower else training_type_label }}</div></div></div>
-        {% if not is_dirigeant_vae %}
-          {% if show_vtc %}
-            {% if not vtc_individual_reduced %}
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Début</div><div class="info-value">{{ session.date_start|frdate }}</div></div></div>
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Fin</div><div class="info-value">{{ session.date_end|frdate }}</div></div></div>
-            {% endif %}
-            {% for key, label in [('theory_exam', 'Examen théorique'), ('practice_training', 'Formation pratique'), ('practice_exam', 'Examen pratique')] if not (vtc_individual_reduced and key == 'theory_exam') and not (vtc_individual_offer == 'vehicle' and key == 'practice_training') %}
-            <div class="info-chip vtc-date-chip{% if key == 'practice_exam' %} info-chip--wide{% endif %}" data-vtc-date="{{ key }}">
-              <span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span>
-              <div>
-                <div class="info-label">{{ label }}</div>
-                {% if key == 'practice_exam' %}
-                <div class="info-value">{{ vtc_dates[key] }}</div>
-                <div class="info-date-note">{{ vtc_exam_notice }}</div>
-                {% else %}
-                <div class="info-value">{{ vtc_dates.get(key)|frdate if vtc_dates.get(key) else 'Date à venir' }}{% if key == 'practice_training' and vtc_appointment and vtc_appointment.group %} · {{ vtc_appointment.start }} – {{ vtc_appointment.end }}{% endif %}</div>
-                <div class="info-date-note">Sous réserve de modifications</div>
-                {% endif %}
-              </div>
+    <div class="vae-steps-grid">
+      <div class="vae-step-card {% if vae_done_until >= 1 %}is-done{% endif %} {% if vae_current_step == 1 and vae_done_until < 1 %}is-current{% endif %}">
+        {% if vae_done_until >= 1 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">1</span><div class="vae-step-title">1ère étape <small>Rédaction du Livret 1</small></div></div>
+        {% if vae_current_step == 1 and vae_done_until < 1 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% if vae_done_until >= 1 %}
+          <p class="oktag">Étape terminée</p>
+        {% elif vae_step1_unlocked %}
+          <p><strong>👉 Commencez maintenant votre Livret 1.</strong></p>
+          <p class="vae-step-action"><a class="btn" href="/vae/nouveau/{{ token_safe }}" target="_blank" rel="noopener">Compléter mon Livret 1</a></p>
+        {% else %}
+          <div class="vae-step-lock" aria-hidden="true">🔒</div>
+          <p class="muted">⚠️ Vous devez compléter vos informations et déposer tous vos documents dans la rubrique « Mon dossier » avant de commencer la rédaction de votre Livret 1 (dossier de faisabilité)</p>
+        {% endif %}
+      </div>
+
+      <div class="vae-step-card {% if vae_done_until >= 2 %}is-done{% endif %} {% if vae_current_step == 2 and vae_done_until < 2 %}is-current{% endif %}">
+        {% if vae_done_until >= 2 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">2</span><div class="vae-step-title">2ème étape <small>Réception et analyse du Livret 1</small></div></div>
+        {% if vae_current_step == 2 and vae_done_until < 2 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% if vae_done_until >= 2 %}
+          <p class="oktag">Étape terminée</p>
+        {% elif vae_key == 'complement_requested' %}
+          <p class="muted">La commission demande des documents complémentaires pour poursuivre l'analyse de votre dossier.</p>
+          {% if trainee.scotia_comment %}
+            <div class="doc-format-box" style="border-color:#fed7aa;background:#fff7ed;color:#7c2d12;">
+              <div class="doc-format-title">Commentaire SCOTIA</div>
+              <p style="margin:6px 0 0;white-space:pre-wrap;">{{ trainee.scotia_comment }}</p>
             </div>
+          {% endif %}
+        {% elif vae_current_step == 2 and vae_done_until < 2 %}
+          <p class="muted">Nous avons bien reçu votre Livret 1. Il est actuellement en cours d'analyse par la commission. Si tout est conforme, vous recevrez prochainement votre attestation de recevabilité.</p>
+        {% endif %}
+      </div>
+
+      <div class="vae-step-card {% if vae_done_until >= 3 %}is-done{% endif %} {% if vae_current_step == 3 and vae_done_until < 3 %}is-current{% endif %}">
+        {% if vae_done_until >= 3 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">3</span><div class="vae-step-title">3ème étape <small>Livret 1 validé, attestation de recevabilité</small></div></div>
+        {% if vae_current_step == 3 and vae_done_until < 3 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% set receva = (trainee.deliverables or {}).get('attestation_recevabilite') %}
+        {% if vae_done_until >= 3 %}
+          <p class="oktag">Étape terminée</p>
+        {% endif %}
+        {% if receva %}
+          <p><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ receva }}">Consulter mon attestation de recevabilité</a></p>
+        {% endif %}
+        {% if vae_key in ['livret_1_validated','financement_validated'] %}
+          <p>🥳La commission a donné un Avis Favorable à votre demande de VAE. Pour passer à l'étape suivante, nous devons convenir d'un RDV téléphonique ensemble pour mettre en place le financement de votre VAE (versement de l'acompte) et signer votre convention de VAE.</p>
+          <p><a class="btn small" target="_blank" rel="noopener" href="https://calendly.com/integraleacademy/dirigeant">Réserver un RDV téléphonique</a></p>
+        {% endif %}
+      </div>
+
+      <div class="vae-step-card {% if vae_done_until >= 4 %}is-done{% endif %} {% if vae_current_step == 4 and vae_done_until < 4 %}is-current{% endif %}">
+        {% if vae_done_until >= 4 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">4</span><div class="vae-step-title">4ème étape <small>Rédaction du Livret 2</small></div></div>
+        {% if vae_current_step == 4 and vae_done_until < 4 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% set livret_docs = trainee.documents or [] %}
+        {% set livret2_doc = (livret_docs | selectattr('key', 'equalto', 'livret_2') | list | first) %}
+        {% set ns_livret2 = namespace(tokens=[]) %}
+        {% if livret2_doc %}
+          {% if livret2_doc.files is defined and livret2_doc.files is sequence and livret2_doc.files is not string %}
+            {% for ft in livret2_doc.files %}
+              {% if ft %}
+                {% set _ = ns_livret2.tokens.append(ft) %}
+              {% endif %}
             {% endfor %}
-          {% elif session.afc_enabled %}
-            <div class="info-chip info-chip--wide"><div><div class="info-label">Votre période de formation AFC · APS + SSIAP 1</div><div class="info-value">{{ date_range(session.date_start, session.date_end) }}</div></div></div>
-            <div class="info-chip"><div><div class="info-label">Examen APS</div><div class="info-value">{{ session.exam_date|frdate or 'Date à venir' }}</div></div></div>
-            <div class="info-chip"><div><div class="info-label">Examen SSIAP 1</div><div class="info-value">{{ session.ssiap_exam_date|frdate or 'Date à venir' }}</div></div></div>
-          {% elif ssiap_pathway and ssiap_pathway.short %}
-            <div class="info-chip"><div><div class="info-label">{{ ssiap_pathway.label }}</div><div class="info-value">{{ ssiap_pathway.dates|map('frdate')|join(', ') }} · {{ ssiap_pathway.ssiap_schedule }}</div></div></div>
-          {% elif show_split_training_dates %}
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Examen</div><div class="info-value">{{ session.exam_date|frdate if session.exam_date else 'Date à venir' }}</div></div></div>
-            <div class="info-chip info-chip--wide"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Dates de formation</div><div class="info-value">{{ date_range(session.date_start, session.date_end) }}</div></div></div>
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><div><div class="info-label">Distanciel</div><div class="info-value">{{ date_range(remote_start, remote_end) }}</div></div></div>
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 21h18M6 21V7l6-4 6 4v14M9 10h1M14 10h1M9 14h1M14 14h1"/></svg></span><div><div class="info-label">Présentiel</div><div class="info-value">{{ date_range(in_person_start, in_person_end) }}</div></div></div>
-          {% else %}
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Début</div><div class="info-value">{{ session.date_start|frdate }}</div></div></div>
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Fin</div><div class="info-value">{{ session.date_end|frdate }}</div></div></div>
-            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Examen</div><div class="info-value">{{ session.exam_date|frdate if session.exam_date else 'Date à venir' }}</div></div></div>
+          {% endif %}
+          {% if livret2_doc.file and livret2_doc.file not in ns_livret2.tokens %}
+            {% set _ = ns_livret2.tokens.insert(0, livret2_doc.file) %}
+          {% endif %}
+        {% endif %}
+        {% set livret2_count = ns_livret2.tokens|length %}
+        {% if vae_current_step == 4 and vae_done_until < 4 %}
+          <div style="margin:10px 0;padding:12px;border:1px solid #f59e0b;border-radius:10px;background:#fff7ed;">
+            <ol style="margin:0;padding-left:20px;line-height:1.6;">
+              <li>
+                <p style="margin:0 0 10px 0;">
+                  <a class="btn outline small" href="/static/L2remplissable.pdf" target="_blank" rel="noopener">Ouvrir le livret 2 à compléter</a>
+                </p>
+                <strong>Compléter le Livret 2 :</strong>
+                <p style="margin:8px 0 0 0;">Vous pouvez vous aider du modèle de Livret 2 :</p>
+                <p style="margin:8px 0 0 0;">
+                  <a class="btn outline small" href="/static/modele.pdf" target="_blank" rel="noopener">🧩 Ouvrir le modèle de Livret 2</a>
+                </p>
+                <p style="margin:10px 0 0 0;">
+                  <a class="btn small" href="/static/guide.pdf" target="_blank" rel="noopener">📘 Ouvrir le guide d’accompagnement VAE</a>
+                </p>
+                <p style="margin:8px 0 0 0;"><strong>Important :</strong> utilisez ce guide pour vous aider à compléter le dossier de faisabilité VAE.</p>
+              </li>
+              <li>
+                <strong>Renvoyer le Livret 2 :</strong> Par courrier postal, accompagné de toutes les pièces justificatives, à
+                <strong>Intégrale Academy - A l'attention de Cassandre MENARD - 54 chemin du Carreou - 83480 PUGET SUR ARGENS</strong>.
+                <div role="note" aria-label="Consigne importante pour l'envoi du Livret 2" style="margin-top:10px;padding:10px 12px;border-left:4px solid #dc2626;border-radius:8px;background:#fef2f2;color:#991b1b;font-weight:800;">
+                  ⚠️ Important : envoyez le Livret 2 et toutes ses pièces justificatives sans agrafes.
+                </div>
+              </li>
+            </ol>
+          </div>
+        {% endif %}
+        {% if vae_done_until >= 4 %}
+          <p class="oktag">Étape terminée</p>
+          {% if livret2_count %}
+            <p class="muted">{{ livret2_count }} fichier(s) Livret 2 déjà déposé(s).</p>
+            <ul style="margin:6px 0 0 18px;">
+              {% for ft in ns_livret2.tokens %}
+                <li>
+                  <a href="/espace/{{ token_safe }}/download/{{ ft }}" target="_blank" rel="noopener">
+                    Voir le fichier {{ loop.index }}
+                  </a>
+                </li>
+              {% endfor %}
+            </ul>
           {% endif %}
         {% endif %}
       </div>
-    </section>
 
-    {% if not trainee.public_hide_suivi %}<section class="trainee-overview-card tracking-card" aria-labelledby="trackingTitle" data-tracking-other="{{ progress_count - (1 if dossier_done else 0) }}" data-tracking-total="{{ progress_total }}"><div class="progress-head"><div><p class="card-kicker">Suivi de votre inscription</p><h2 id="trackingTitle" class="card-title">Votre parcours</h2></div><div class="progress-percent">Dossier complété à {{ progress_percent }} %</div></div><div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:{{ progress_percent }}%;"></div></div><div class="steps-list">
-      {% if not is_dirigeant_vae %}<div class="step-item done"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><div class="step-title">Inscription validée</div></div><span class="pill green">Validée</span></div>{% endif %}
-      <div class="step-item {{ 'done' if convention_done else ('current' if convention_action_required or convention_state == 'signing' else 'blocked' if convention_state in ['refused','expired'] else 'current') }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span><div><div class="step-title">Convention signée</div></div>{% if convention_done %}<span class="pill green">Signée</span>{% elif convention_action_required %}<span class="pill blue">À signer</span>{% elif convention_state == 'signing' %}<span class="pill blue">En attente</span>{% elif convention_state in ['refused','expired'] %}<span class="pill red">{{ 'Expirée' if convention_state == 'expired' else 'Refusée' }}</span>{% else %}<span class="pill gray">À venir</span>{% endif %}</div>
+      <div class="vae-step-card {% if vae_done_until >= 5 %}is-done{% endif %} {% if vae_current_step == 5 and vae_done_until < 5 %}is-current{% endif %}">
+        {% if vae_done_until >= 5 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">5</span><div class="vae-step-title">5ème étape <small>Réception et analyse du Livret 2</small></div></div>
+        {% if vae_current_step == 5 and vae_done_until < 5 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% if vae_done_until >= 5 %}
+          <p class="oktag">Étape terminée</p>
+        {% elif vae_current_step == 5 and vae_done_until < 5 %}
+          <p class="muted">Nous avons bien reçu votre Livret 2, il est actuellement en cours d'analyse par la commission. Si tout est conforme, nous pourrons programmer une date de passage devant le jury de certification.</p>
+        {% endif %}
+      </div>
+
+      <div class="vae-step-card {% if vae_done_until >= 6 %}is-done{% endif %} {% if vae_current_step == 6 and vae_done_until < 6 %}is-current{% endif %}">
+        {% if vae_done_until >= 6 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">6</span><div class="vae-step-title">6ème étape <small>Livret 2 validé</small></div></div>
+        {% if vae_current_step == 6 and vae_done_until < 6 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% if vae_done_until >= 6 %}
+          <p class="oktag">Étape terminée</p>
+        {% endif %}
+        {% if vae_key == 'livret_2_validated' %}
+          <p>La commission a jugé conforme votre Livret 2. Afin d'organiser votre passage devant le jury de certification et finaliser le financement de votre VAE, merci de bien vouloir réserver un RDV téléphonique en cliquant ici :</p>
+          <p><a class="btn small" target="_blank" rel="noopener" href="https://calendly.com/integraleacademy/dirigeant">Réserver un RDV téléphonique</a></p>
+        {% endif %}
+      </div>
+
+      <div class="vae-step-card {% if vae_done_until >= 7 %}is-done{% endif %} {% if vae_current_step == 7 and vae_done_until < 7 %}is-current{% endif %}">
+        {% if vae_done_until >= 7 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">7</span><div class="vae-step-title">7ème étape <small>Passage devant le jury de certification</small></div></div>
+        {% if vae_current_step == 7 and vae_done_until < 7 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% if vae_done_until >= 7 %}
+          <p class="oktag">Étape terminée</p>
+        {% elif vae_current_step == 7 and vae_done_until < 7 %}
+          <p class="muted">
+            {% if vae_jury_date %}
+              Passage devant le jury de certification le {{ vae_jury_date }}.
+            {% else %}
+              Vous passez devant le jury de certification selon la date planifiée.
+            {% endif %}
+          </p>
+        {% endif %}
+      </div>
+
+      <div class="vae-step-card {% if vae_done_until >= 8 %}is-done{% endif %} {% if vae_current_step == 8 and vae_done_until < 8 %}is-current{% endif %}" style="grid-column:1/-1;">
+        {% if vae_done_until >= 8 %}<div class="vae-step-check">✓</div>{% endif %}
+        <div class="vae-step-head"><span class="vae-step-badge">8</span><div class="vae-step-title">8ème étape <small>Obtention de votre certification Dirigeant d'entreprise de sécurité privée (DESP)</small></div></div>
+        {% if vae_current_step == 8 and vae_done_until < 8 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
+        {% if vae_done_until >= 8 %}
+          <p class="oktag">Étape terminée</p>
+          {% if vae_diploma_token %}
+            <p>
+              <a class="btn small" target="_blank" rel="noopener"
+                 href="/espace/{{ token_safe }}/download/{{ vae_diploma_token }}">
+                Consulter mon diplôme DESP
+              </a>
+            </p>
+          {% endif %}
+        {% elif vae_current_step == 8 and vae_done_until < 8 %}
+          <p class="muted">Félicitations ! Après validation finale, vous obtenez votre certification DESP.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  </div>
+  <div id="dossier" data-space-panel>
+    {{ heading('Mon dossier', first ~ ' ' ~ last) }}
+    {% if not dossier_visible %}<p class="ia-box">Vous n’avez aucune démarche à effectuer ici pour le moment.</p>{% endif %}
+  {% include '_exam_retakes_public.html' %}
+    {% if show_vtc and not vtc_individual_reduced %}
+      <div class="vtc-important-notice" id="vtcImportantNotice">
+        <h2>Inscription à l’examen VTC</h2>
+        <p>
+          Vérifiez que votre dossier auprès de la Chambre de métiers et de l’artisanat (
+          <a href="https://www.exament3p.fr/" target="_blank" rel="noopener">https://www.exament3p.fr/</a>) est bien complet avant la date de clôture des inscriptions à l’examen.
+          À défaut, votre inscription ne pourra pas être validée par les services de l’État et vous ne pourrez pas participer au prochain examen prévu.
+        </p>
+        <button type="button" id="vtcImportantNoticeAckBtn" class="btn">✅ J'ai compris</button>
+        <div class="vtc-important-notice-status">✅ Merci, c'est bien noté.</div>
+      </div>
+    {% endif %}
+
+    {% if not trainee.public_hide_suivi %}<section id="suivi-inscription" class="trainee-overview-card tracking-card" aria-labelledby="trackingTitle" data-tracking-other="{{ progress_count - (1 if dossier_done else 0) }}" data-tracking-total="{{ progress_total }}"><div class="progress-head"><div><p class="card-kicker">Suivi de votre inscription</p><h2 id="trackingTitle" class="card-title">Votre parcours</h2></div><div class="progress-percent">Dossier complété à {{ progress_percent }} %</div></div><div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:{{ progress_percent }}%;"></div></div><div class="steps-list">
+      {% if not is_dirigeant_vae %}<div class="step-item done"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><div class="step-title">Inscription</div></div><span class="pill green">Validée</span></div>{% endif %}
+      <div class="step-item {{ 'done' if convention_done else ('current' if convention_action_required or convention_state == 'signing' else 'blocked' if convention_state in ['refused','expired'] else 'current') }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span><div><div class="step-title">Convention de formation</div></div>{% if convention_done %}<span class="pill green">Signée</span>{% elif convention_action_required %}<span class="pill blue">À signer</span>{% elif convention_state == 'signing' %}<span class="pill blue">En attente</span>{% elif convention_state in ['refused','expired'] %}<span class="pill red">{{ 'Expirée' if convention_state == 'expired' else 'Refusée' }}</span>{% else %}<span class="pill gray">À venir</span>{% endif %}</div>
       {% if is_aps_or_a3p_training %}<div class="step-item {{ 'done' if test_fr_done else 'current' if trainee.test_fr_status in ['in_progress','relance'] else 'future' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"/></svg></span><div><div class="step-title">Test de français</div></div>{{ pill_for('test_fr', trainee.test_fr_status or 'soon') }}</div>
       <div class="step-item {{ 'done' if cnaps_done else 'current' if cnaps_up in ['INSTRUCTION','EN INSTRUCTION','EN_INSTRUCTION','TRANSMIS','ENREGISTRE','ENREGISTRÉ'] else 'blocked' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg></span><div><div class="step-title">CNAPS</div></div>{{ pill_for('cnaps', trainee.cnaps or 'INCONNU') }}</div>{% endif %}
       {% if show_hosting %}<div class="step-item {{ 'done' if hosting_done else 'blocked' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></svg></span><div><div class="step-title">Hébergement</div>{% if not hosting_done %}<div class="step-desc">Aucun hébergement réservé</div>{% endif %}</div><div class="step-actions">{{ pill_for('hosting', trainee.hosting_status or 'unknown') }}{% if not hosting_done %}<a class="btn outline small" target="_blank" rel="noopener" href="https://assistance-alw9.onrender.com/hebergement">Réserver</a>{% endif %}</div></div>{% endif %}
-{% if not session.afc_enabled %}      <div class="step-item {{ 'done' if financement_done else 'current' if trainee.financement_status == 'in_review' else 'future' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg></span><div><div class="step-title">Financement validé</div></div>{% if financement_done %}<span class="pill green">Validé</span>{% elif trainee.financement_status == 'in_review' %}<span class="pill blue">En cours</span>{% else %}<span class="pill gray">À venir</span>{% endif %}</div>{% endif %}
-      <div id="dossierTrackingStep" class="step-item {{ 'done' if dossier_done else 'blocked' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><div><div class="step-title">Dossier complet</div></div>{{ pill_for('dossier', 'complete' if dossier_done else 'incomplete') }}</div>
+{% if not session.afc_enabled %}      <div class="step-item {{ 'done' if financement_done else 'current' if trainee.financement_status == 'in_review' else 'future' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg></span><div><div class="step-title">Financement</div></div>{% if financement_done %}<span class="pill green">Validé</span>{% elif trainee.financement_status == 'in_review' %}<span class="pill blue">En cours</span>{% else %}<span class="pill gray">À venir</span>{% endif %}</div>{% endif %}
+      <div id="dossierTrackingStep" class="step-item {{ 'done' if dossier_done else 'blocked' }}"><span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><div><div class="step-title">Dossier administratif</div></div>{{ pill_for('dossier', 'complete' if dossier_done else 'incomplete') }}</div>
     </div></section>{% endif %}
-
-    {% if desp_paris_access %}
-    <section class="trainee-overview-card paris-venue" aria-labelledby="parisVenueTitle">
-      <div>
-        <p class="card-kicker">Présentiel et examen · DESP Paris</p>
-        <h2 id="parisVenueTitle" class="card-title">{{ desp_paris_access.street }}</h2>
-        <p class="paris-venue-address"><strong>{{ desp_paris_access.name }} · {{ desp_paris_access.city }}</strong><br>{{ desp_paris_access.landmark }}.</p>
-        <h3>Venir en métro</h3>
-        <p><strong>{{ desp_paris_access.metro }}</strong><br>{{ desp_paris_access.walk }}</p>
-        <details>
-          <summary>Autres métros, bus et parking</summary>
-          <ul>
-            <li>{{ desp_paris_access.other_metro }}</li>
-            <li>{{ desp_paris_access.sentier }}</li>
-            <li>Bus {{ desp_paris_access.bus }}</li>
-            <li>{{ desp_paris_access.parking }}</li>
-          </ul>
-        </details>
-        <a class="btn" href="{{ desp_paris_access.url }}" target="_blank" rel="noopener">Ouvrir l’itinéraire</a>
-      </div>
-      <figure>
-        <a href="{{ url_for('static', filename=desp_paris_access.map_file) }}" target="_blank" rel="noopener" aria-label="Agrandir le plan d’accès au centre">
-          <img src="{{ url_for('static', filename=desp_paris_access.map_file) }}" width="1000" height="531" loading="lazy" alt="Itinéraire à pied depuis la sortie 1 de Bonne Nouvelle, en passant devant le Grand Rex jusqu’au 34 rue Poissonnière.">
-        </a>
-        <figcaption>Plan d’accès · Sélectionnez le plan pour l’agrandir.</figcaption>
-      </figure>
-    </section>
-    {% endif %}
-
-    {% if convention_done or convention_pdf_token or convention_action_required or public_convocation_available or is_aps_training or ('SSIAP' in tt) %}<section class="trainee-overview-card documents-card" aria-labelledby="documentsTitle"><div><p class="card-kicker">Vos documents</p><h2 id="documentsTitle" class="card-title">Documents de formation</h2></div><div class="documents-list">
-      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><div class="document-title">Convention de formation</div><div class="document-subtitle">{% if convention_done %}Signée{% elif convention_action_required %}Prête à signer{% elif convention_pdf_token %}Disponible{% else %}En préparation{% endif %}</div></div>{% if convention_done %}<span class="pill green">Signée</span>{% elif convention_action_required %}<span class="pill blue">À signer</span>{% elif convention_pdf_token %}<span class="pill blue">Disponible</span>{% else %}<span class="pill gray">À venir</span>{% endif %}<div class="document-actions">{% if convention_done %}<a class="btn outline small" href="{{ url_for('public_signed_convention', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% elif convention_pdf_token %}<a class="btn outline small" href="{{ url_for('public_download_file', token=token_safe, file_token=convention_pdf_token) }}" target="_blank" rel="noopener">Consulter</a>{% endif %}{% if convention_action_required %}<a class="btn small" href="{{ url_for('public_convention_signature_redirect', token=token_safe) }}" target="_blank" rel="noopener">Signer</a>{% endif %}</div></div>
-      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 2v4M16 2v4M8 12h8M8 16h5"/></svg></span><div><div class="document-title">Convocation à la formation</div><div class="document-subtitle">{{ 'Disponible' if public_convocation_available else 'Disponible prochainement' }}</div></div>{% if public_convocation_available %}<span class="pill blue">Disponible</span><a class="btn outline small" href="{{ url_for('public_training_convocation', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
-    </div></section>{% endif %}
-
-    {% include 'aps_kickoff_card.html' %}
-    {% include 'desp_kickoff_card.html' %}
-
     {% if not trainee.public_hide_infos %}
 <!-- Encadré : infos à compléter (autosave) -->
 {% if show_vtc or is_security_training %}
@@ -1338,7 +1568,7 @@
   </summary>
   <div class="collapse-content">
 {% else %}
-<div class="saas-section-card info-completion-card" style="padding:20px 22px;">
+<div id="coordonnees" class="saas-section-card info-completion-card" style="padding:20px 22px;">
   <div class="saas-card-header"><div class="saas-title-row"><span class="saas-title-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></svg></span><div><p class="card-kicker">Informations obligatoires</p><h2 class="card-title">Infos à compléter</h2></div></div></div>
 {% endif %}
   <div class="saas-helper">
@@ -1444,12 +1674,10 @@
 </div>
 {% endif %}
 
-    </div>
   {% endif %}
-
   {% if show_vtc %}
   {% if vtc_individual_reduced %}
-  <section class="vtc-credentials-card" aria-label="Votre examen pratique VTC">
+  <section id="examen-vtc" class="vtc-credentials-card" aria-label="Votre examen pratique VTC">
     <h2 style="margin-top:0;">Votre prestation VTC</h2>
     <p>{% if vtc_individual_offer == 'practice' %}Vous bénéficiez de la formation pratique et du prêt du véhicule le jour de l'examen.{% else %}Vous bénéficiez uniquement du prêt du véhicule le jour de votre examen pratique.{% endif %}</p>
     <p>Les démarches et frais d'inscription à l'examen auprès de la Chambre de métiers et de l'artisanat restent à votre charge, sauf accord écrit distinct.</p>
@@ -1457,7 +1685,7 @@
     <p>La convention et les documents transmis par Intégrale Academy restent disponibles dans votre dossier.</p>
   </section>
   {% else %}
-  <section class="vtc-credentials-card" aria-labelledby="vtcChamberTitle">
+  <section id="examen-vtc" class="vtc-credentials-card" aria-labelledby="vtcChamberTitle">
     <div class="vtc-chamber-header">
       <span class="vtc-chamber-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 9 9-6 9 6M4 21h16M6 10v8M10 10v8M14 10v8M18 10v8M3 9h18"/></svg></span>
       <div><p class="card-kicker">Votre inscription à l’examen</p><h2 id="vtcChamberTitle">Chambre des métiers</h2><p class="vtc-chamber-subtitle">Préparez votre dossier et suivez la prise en charge de vos frais d’examen.</p></div>
@@ -1539,7 +1767,6 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
     </section>
   {% endif %}
 
-
   {% if not trainee.public_hide_docs and not show_vtc %}
   
 <!-- Encadré 3 : mes documents (upload) -->
@@ -1547,7 +1774,7 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
 <details id="documentsDetails" class="collapse-card saas-section-card documents-upload-card">
   <summary id="documentsSummary" class="collapse-summary">
     <span class="collapse-summary-main">
-      <span class="saas-title-row"><span class="saas-title-icon green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><span><span class="card-kicker">Documents à déposer</span>{% if not is_security_training %}<span class="card-title">Mes documents <span id="documentsLockIcon" hidden>🔒</span></span>{% else %}<span id="documentsLockIcon" hidden>🔒</span>{% endif %}</span></span>
+      <span class="saas-title-row"><span class="saas-title-icon green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><span><span class="card-kicker">Documents à déposer</span>{% if not is_security_training %}<span class="card-title">Mes pièces justificatives <span id="documentsLockIcon" hidden>🔒</span></span>{% else %}<span id="documentsLockIcon" hidden>🔒</span>{% endif %}</span></span>
       <span id="documentsAlert" class="infos-warning" role="status" aria-live="polite" hidden>
         ⚠️ Ouvrez cet onglet pour déposer vos documents
       </span>
@@ -1560,8 +1787,8 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
   </summary>
   <div class="collapse-content">
 {% else %}
-<div class="saas-section-card documents-upload-card" style="padding:20px 22px;">
-  <div class="saas-card-header"><div class="saas-title-row"><span class="saas-title-icon green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><p class="card-kicker">Documents à déposer</p><h2 class="card-title">Mes documents</h2></div></div></div>
+<div id="justificatifs" class="saas-section-card documents-upload-card" style="padding:20px 22px;">
+  <div class="saas-card-header"><div class="saas-title-row"><span class="saas-title-icon green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><p class="card-kicker">Documents à déposer</p><h2 class="card-title">Mes pièces justificatives</h2></div></div></div>
 {% endif %}
   <div id="documentsHint" class="saas-helper">⚠️ Ouvrez cet onglet pour déposer vos documents. Chaque ligne indique le format attendu, le statut et l’action disponible.</div>
 
@@ -1622,6 +1849,7 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
       {% endif %}
     {% endif %}
 
+    {% if complementary_documents_new_expected %}{% set row_cls = "missing" %}{% endif %}
     {% set accept = trainee_document_upload_accept(d.key) %}
     {% set hint = trainee_document_upload_hint(d.key) %}
     {% set format_examples = [] %}
@@ -1886,7 +2114,7 @@ id="upload_{{ d.key }}"
             <small>{% if trainee.professional_experience_sheet %}Votre fiche a bien été transmise. Elle ne peut plus être modifiée.{% else %}Complétez et transmettez votre parcours professionnel.{% endif %}</small>
             <span class="pro-sheet-launch-status {% if trainee.professional_experience_sheet %}sent{% else %}required{% endif %}">{% if trainee.professional_experience_sheet %}Fichier envoyé{% else %}À compléter{% endif %}</span>
           </span>
-          <span class="pro-sheet-launch-arrow" aria-hidden="true">{% if trainee.professional_experience_sheet %}✓{% else %}→{% endif %}</span>
+          {% if trainee.professional_experience_sheet %}<span class="pro-sheet-launch-arrow" aria-hidden="true">✓</span>{% endif %}
         </button>
       </div>
     </div>
@@ -1908,13 +2136,24 @@ id="upload_{{ d.key }}"
       <small>{% if trainee.professional_experience_sheet %}Votre fiche a bien été transmise. Elle ne peut plus être modifiée.{% else %}Complétez et transmettez votre parcours professionnel.{% endif %}</small>
       <span class="pro-sheet-launch-status {% if trainee.professional_experience_sheet %}sent{% else %}required{% endif %}">{% if trainee.professional_experience_sheet %}Fichier envoyé{% else %}À compléter{% endif %}</span>
     </span>
-    <span class="pro-sheet-launch-arrow" aria-hidden="true">{% if trainee.professional_experience_sheet %}✓{% else %}→{% endif %}</span>
+    {% if trainee.professional_experience_sheet %}<span class="pro-sheet-launch-arrow" aria-hidden="true">✓</span>{% endif %}
   </button>
   {% endif %}
   {% if show_professional_experience_sheet and not trainee.professional_experience_sheet %}
     {% include "_professional_experience_sheet_modal.html" %}
   {% endif %}
+  {% with desp_project_admin=false %}{% include 'partials/desp_jury_project.html' %}{% endwith %}
 
+  </div>
+  <div id="documents" data-space-panel>
+    {{ heading('Mes documents') }}
+    {% if upload_visible %}
+    <div class="ia-box ia-callout">{{ line('upload','Mes pièces justificatives','Déposez vos fichiers et suivez leur validation dans votre dossier.','Mon dossier','#justificatifs','blue') }}</div>
+    {% endif %}
+    {% if convention_done or convention_pdf_token or convention_action_required or public_convocation_available or is_aps_training or ('SSIAP' in tt) %}<section class="trainee-overview-card documents-card" aria-labelledby="documentsTitle"><div><p class="card-kicker">Vos documents</p><h2 id="documentsTitle" class="card-title">Documents de formation</h2></div><div class="documents-list">
+      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><div class="document-title">Convention de formation</div><div class="document-subtitle">{% if convention_done %}Signée{% elif convention_action_required %}Prête à signer{% elif convention_pdf_token %}Disponible{% else %}En préparation{% endif %}</div></div>{% if convention_done %}<span class="pill green">Signée</span>{% elif convention_action_required %}<span class="pill blue">À signer</span>{% elif convention_pdf_token %}<span class="pill blue">Disponible</span>{% else %}<span class="pill gray">À venir</span>{% endif %}<div class="document-actions">{% if convention_done %}<a class="btn outline small" href="{{ url_for('public_signed_convention', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% elif convention_pdf_token %}<a class="btn outline small" href="{{ url_for('public_download_file', token=token_safe, file_token=convention_pdf_token) }}" target="_blank" rel="noopener">Consulter</a>{% endif %}{% if convention_action_required %}<a class="btn small" href="{{ url_for('public_convention_signature_redirect', token=token_safe) }}" target="_blank" rel="noopener">Signer</a>{% endif %}</div></div>
+      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 2v4M16 2v4M8 12h8M8 16h5"/></svg></span><div><div class="document-title">Convocation à la formation</div><div class="document-subtitle">{{ 'Disponible' if public_convocation_available else 'Disponible prochainement' }}</div></div>{% if public_convocation_available %}<span class="pill blue">Disponible</span><a class="btn outline small" href="{{ url_for('public_training_convocation', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
+    </div></section>{% endif %}
   {% if public_invoices %}
   <section class="saas-section-card invoices-card" style="padding:20px 22px;">
     <div class="saas-card-header">
@@ -1967,256 +2206,107 @@ id="upload_{{ d.key }}"
     </section>
     {% endif %}
 
-  {% with desp_project_admin=false %}{% include 'partials/desp_jury_project.html' %}{% endwith %}
 
-  {% if is_dirigeant_vae %}
-  {% set vae_key = trainee.vae_status or 'livret_1_todo' %}
-  {% set vae_diploma_token = (trainee.deliverables or {}).get('parchemin') or (trainee.deliverables or {}).get('diplome') %}
-  {% set vae_step_index_map = {
-    'livret_1_todo': 0,
-    'livret_1_analysis': 1,
-    'complement_requested': 1,
-    'livret_1_validated': 2,
-    'financement_validated': 3,
-    'livret_2_todo': 3,
-    'livret_2_analysis': 4,
-    'livret_2_validated': 6,
-    'financement_l2_validated': 6,
-    'jury': 7,
-    'certified': 8
-  } %}
-  {% set vae_done_until = vae_step_index_map[vae_key] if vae_key in vae_step_index_map else 0 %}
-  {% if vae_diploma_token %}
-    {% set vae_done_until = [vae_done_until, 8]|max %}
-  {% endif %}
-  {% set vae_current_step_map = {
-    'livret_1_todo': 1,
-    'livret_1_analysis': 2,
-    'complement_requested': 2,
-    'livret_1_validated': 3,
-    'financement_validated': 4,
-    'livret_2_todo': 4,
-    'livret_2_analysis': 5,
-    'livret_2_validated': 6,
-    'financement_l2_validated': 7,
-    'jury': 8,
-    'certified': 8
-  } %}
-  {% set vae_current_step = vae_current_step_map[vae_key] if vae_key in vae_current_step_map else 1 %}
-  {% set vae_jury_date = trainee.vae_jury_date|frdate %}
-  {% set vae_step1_unlocked = vae_required_docs_deposited|default(false) %}
-  <div class="card" style="grid-column:1/-1;margin-top:14px;background:linear-gradient(135deg,#eef2ff,#fff7ed);border:1px solid #c7d2fe;">
-    <h2>✨ Les étapes de votre VAE</h2>
-    <div class="muted" style="margin-bottom:12px;">Suivez chaque étape. Chaque carte correspond à une phase clé de votre parcours.</div>
-
-    <div class="vae-steps-grid">
-      <div class="vae-step-card {% if vae_done_until >= 1 %}is-done{% endif %} {% if vae_current_step == 1 and vae_done_until < 1 %}is-current{% endif %}">
-        {% if vae_done_until >= 1 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">1</span><div class="vae-step-title">1ère étape <small>Rédaction du Livret 1</small></div></div>
-        {% if vae_current_step == 1 and vae_done_until < 1 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% if vae_done_until >= 1 %}
-          <p class="oktag">Étape terminée</p>
-        {% elif vae_step1_unlocked %}
-          <p><strong>👉 Commencez maintenant votre Livret 1.</strong></p>
-          <p class="vae-step-action"><a class="btn" href="/vae/nouveau/{{ token_safe }}" target="_blank" rel="noopener">Compléter mon Livret 1</a></p>
-        {% else %}
-          <div class="vae-step-lock" aria-hidden="true">🔒</div>
-          <p class="muted">⚠️ Vous devez compléter vos informations et déposer tous vos documents dans la rubrique Mes documents avant de commencer la rédaction de votre Livret 1 (dossier de faisabilité)</p>
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 2 %}is-done{% endif %} {% if vae_current_step == 2 and vae_done_until < 2 %}is-current{% endif %}">
-        {% if vae_done_until >= 2 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">2</span><div class="vae-step-title">2ème étape <small>Réception et analyse du Livret 1</small></div></div>
-        {% if vae_current_step == 2 and vae_done_until < 2 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% if vae_done_until >= 2 %}
-          <p class="oktag">Étape terminée</p>
-        {% elif vae_key == 'complement_requested' %}
-          <p class="muted">La commission demande des documents complémentaires pour poursuivre l'analyse de votre dossier.</p>
-          {% if trainee.scotia_comment %}
-            <div class="doc-format-box" style="border-color:#fed7aa;background:#fff7ed;color:#7c2d12;">
-              <div class="doc-format-title">Commentaire SCOTIA</div>
-              <p style="margin:6px 0 0;white-space:pre-wrap;">{{ trainee.scotia_comment }}</p>
-            </div>
-          {% endif %}
-        {% elif vae_current_step == 2 and vae_done_until < 2 %}
-          <p class="muted">Nous avons bien reçu votre Livret 1. Il est actuellement en cours d'analyse par la commission. Si tout est conforme, vous recevrez prochainement votre attestation de recevabilité.</p>
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 3 %}is-done{% endif %} {% if vae_current_step == 3 and vae_done_until < 3 %}is-current{% endif %}">
-        {% if vae_done_until >= 3 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">3</span><div class="vae-step-title">3ème étape <small>Livret 1 validé, attestation de recevabilité</small></div></div>
-        {% if vae_current_step == 3 and vae_done_until < 3 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% set receva = (trainee.deliverables or {}).get('attestation_recevabilite') %}
-        {% if vae_done_until >= 3 %}
-          <p class="oktag">Étape terminée</p>
-        {% endif %}
-        {% if receva %}
-          <p><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ receva }}">Consulter mon attestation de recevabilité</a></p>
-        {% endif %}
-        {% if vae_key in ['livret_1_validated','financement_validated'] %}
-          <p>🥳La commission a donné un Avis Favorable à votre demande de VAE. Pour passer à l'étape suivante, nous devons convenir d'un RDV téléphonique ensemble pour mettre en place le financement de votre VAE (versement de l'acompte) et signer votre convention de VAE.</p>
-          <p><a class="btn small" target="_blank" rel="noopener" href="https://calendly.com/integraleacademy/dirigeant">Réserver un RDV téléphonique</a></p>
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 4 %}is-done{% endif %} {% if vae_current_step == 4 and vae_done_until < 4 %}is-current{% endif %}">
-        {% if vae_done_until >= 4 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">4</span><div class="vae-step-title">4ème étape <small>Rédaction du Livret 2</small></div></div>
-        {% if vae_current_step == 4 and vae_done_until < 4 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% set livret_docs = trainee.documents or [] %}
-        {% set livret2_doc = (livret_docs | selectattr('key', 'equalto', 'livret_2') | list | first) %}
-        {% set ns_livret2 = namespace(tokens=[]) %}
-        {% if livret2_doc %}
-          {% if livret2_doc.files is defined and livret2_doc.files is sequence and livret2_doc.files is not string %}
-            {% for ft in livret2_doc.files %}
-              {% if ft %}
-                {% set _ = ns_livret2.tokens.append(ft) %}
-              {% endif %}
-            {% endfor %}
-          {% endif %}
-          {% if livret2_doc.file and livret2_doc.file not in ns_livret2.tokens %}
-            {% set _ = ns_livret2.tokens.insert(0, livret2_doc.file) %}
-          {% endif %}
-        {% endif %}
-        {% set livret2_count = ns_livret2.tokens|length %}
-        {% if vae_current_step == 4 and vae_done_until < 4 %}
-          <div style="margin:10px 0;padding:12px;border:1px solid #f59e0b;border-radius:10px;background:#fff7ed;">
-            <ol style="margin:0;padding-left:20px;line-height:1.6;">
-              <li>
-                <p style="margin:0 0 10px 0;">
-                  <a class="btn outline small" href="/static/L2remplissable.pdf" target="_blank" rel="noopener">Ouvrir le livret 2 à compléter</a>
-                </p>
-                <strong>Compléter le Livret 2 :</strong>
-                <p style="margin:8px 0 0 0;">Vous pouvez vous aider du modèle de Livret 2 :</p>
-                <p style="margin:8px 0 0 0;">
-                  <a class="btn outline small" href="/static/modele.pdf" target="_blank" rel="noopener">🧩 Ouvrir le modèle de Livret 2</a>
-                </p>
-                <p style="margin:10px 0 0 0;">
-                  <a class="btn small" href="/static/guide.pdf" target="_blank" rel="noopener">📘 Ouvrir le guide d’accompagnement VAE</a>
-                </p>
-                <p style="margin:8px 0 0 0;"><strong>Important :</strong> utilisez ce guide pour vous aider à compléter le dossier de faisabilité VAE.</p>
-              </li>
-              <li>
-                <strong>Renvoyer le Livret 2 :</strong> Par courrier postal, accompagné de toutes les pièces justificatives, à
-                <strong>Intégrale Academy - A l'attention de Cassandre MENARD - 54 chemin du Carreou - 83480 PUGET SUR ARGENS</strong>.
-                <div role="note" aria-label="Consigne importante pour l'envoi du Livret 2" style="margin-top:10px;padding:10px 12px;border-left:4px solid #dc2626;border-radius:8px;background:#fef2f2;color:#991b1b;font-weight:800;">
-                  ⚠️ Important : envoyez le Livret 2 et toutes ses pièces justificatives sans agrafes.
-                </div>
-              </li>
-            </ol>
-          </div>
-        {% endif %}
-        {% if vae_done_until >= 4 %}
-          <p class="oktag">Étape terminée</p>
-          {% if livret2_count %}
-            <p class="muted">{{ livret2_count }} fichier(s) Livret 2 déjà déposé(s).</p>
-            <ul style="margin:6px 0 0 18px;">
-              {% for ft in ns_livret2.tokens %}
-                <li>
-                  <a href="/espace/{{ token_safe }}/download/{{ ft }}" target="_blank" rel="noopener">
-                    Voir le fichier {{ loop.index }}
-                  </a>
-                </li>
-              {% endfor %}
-            </ul>
-          {% endif %}
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 5 %}is-done{% endif %} {% if vae_current_step == 5 and vae_done_until < 5 %}is-current{% endif %}">
-        {% if vae_done_until >= 5 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">5</span><div class="vae-step-title">5ème étape <small>Réception et analyse du Livret 2</small></div></div>
-        {% if vae_current_step == 5 and vae_done_until < 5 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% if vae_done_until >= 5 %}
-          <p class="oktag">Étape terminée</p>
-        {% elif vae_current_step == 5 and vae_done_until < 5 %}
-          <p class="muted">Nous avons bien reçu votre Livret 2, il est actuellement en cours d'analyse par la commission. Si tout est conforme, nous pourrons programmer une date de passage devant le jury de certification.</p>
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 6 %}is-done{% endif %} {% if vae_current_step == 6 and vae_done_until < 6 %}is-current{% endif %}">
-        {% if vae_done_until >= 6 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">6</span><div class="vae-step-title">6ème étape <small>Livret 2 validé</small></div></div>
-        {% if vae_current_step == 6 and vae_done_until < 6 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% if vae_done_until >= 6 %}
-          <p class="oktag">Étape terminée</p>
-        {% endif %}
-        {% if vae_key == 'livret_2_validated' %}
-          <p>La commission a jugé conforme votre Livret 2. Afin d'organiser votre passage devant le jury de certification et finaliser le financement de votre VAE, merci de bien vouloir réserver un RDV téléphonique en cliquant ici :</p>
-          <p><a class="btn small" target="_blank" rel="noopener" href="https://calendly.com/integraleacademy/dirigeant">Réserver un RDV téléphonique</a></p>
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 7 %}is-done{% endif %} {% if vae_current_step == 7 and vae_done_until < 7 %}is-current{% endif %}">
-        {% if vae_done_until >= 7 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">7</span><div class="vae-step-title">7ème étape <small>Passage devant le jury de certification</small></div></div>
-        {% if vae_current_step == 7 and vae_done_until < 7 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% if vae_done_until >= 7 %}
-          <p class="oktag">Étape terminée</p>
-        {% elif vae_current_step == 7 and vae_done_until < 7 %}
-          <p class="muted">
-            {% if vae_jury_date %}
-              Passage devant le jury de certification le {{ vae_jury_date }}.
-            {% else %}
-              Vous passez devant le jury de certification selon la date planifiée.
+    {% if is_dirigeant_vae %}
+    <div class="ia-box">{{ line('book','Mes documents VAE','Livrets et certification','Voir ma VAE','#etapes-vae','blue') }}</div>
+    {% elif show_vtc and not has_docs and not public_invoices %}
+    <p class="ia-box">Vos documents apparaîtront ici dès leur mise à disposition par le centre.</p>
+    {% endif %}
+  </div>
+  <div id="agenda" data-space-panel>
+    {{ heading('Mon agenda', course) }}
+    {% include 'partials/trainee_agenda.html' %}
+{% if ssiap_pathway %}<div class="card" style="margin:16px 0;padding:18px;"><strong>Votre parcours : {{ ssiap_pathway.label }}</strong><p>{% if ssiap_pathway.short %}{{ ssiap_pathway.dates|map('frdate')|join(', ') }} · {{ ssiap_pathway.total_hours }} h{% else %}SSIAP : du {{ ssiap_pathway.ssiap_start|frdate }} au {{ ssiap_pathway.ssiap_end|frdate }}{% endif %} · {{ ssiap_pathway.ssiap_schedule }}</p>{% if ssiap_pathway.with_sst %}<p>SST : {% for d in ssiap_pathway.sst_dates %}{{ d|frdate }}{% if not loop.last %}, {% endif %}{% endfor %} · {{ ssiap_pathway.sst_schedule }}</p>{% endif %}</div>{% endif %}
+    <section class="trainee-overview-card formation-card" aria-labelledby="formationTitle">
+      <div class="formation-hero"><div class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 10v6M2 10l10-5 10 5-10 5-10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/></svg></div><div><p class="card-kicker">Votre formation</p><h2 id="formationTitle" class="card-title">{{ (trainee.first_name or '')|capitalize }} {{ (trainee.last_name or '')|upper }}</h2><div class="formation-subtitle">{% if vtc_individual_offer == 'practice' %}Formation pratique VTC et prêt du véhicule · 600 € TTC{% elif vtc_individual_offer == 'vehicle' %}Prêt du véhicule le jour de l'examen pratique VTC · 150 € TTC{% else %}{{ formation_label }}{% if training_type_label and not session.afc_enabled %} — {{ training_type_label }}{% endif %}{% endif %}</div></div></div>
+      <div class="formation-info-grid">
+        <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></svg></span><div><div class="info-label">Parcours</div><div class="info-value">{{ 'Formation initiale' if 'initial' in (training_type_label or '')|lower else training_type_label }}</div></div></div>
+        {% if not is_dirigeant_vae %}
+          {% if show_vtc %}
+            {% if not vtc_individual_reduced %}
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Début</div><div class="info-value">{{ session.date_start|frdate }}</div></div></div>
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Fin</div><div class="info-value">{{ session.date_end|frdate }}</div></div></div>
             {% endif %}
-          </p>
-        {% endif %}
-      </div>
-
-      <div class="vae-step-card {% if vae_done_until >= 8 %}is-done{% endif %} {% if vae_current_step == 8 and vae_done_until < 8 %}is-current{% endif %}" style="grid-column:1/-1;">
-        {% if vae_done_until >= 8 %}<div class="vae-step-check">✓</div>{% endif %}
-        <div class="vae-step-head"><span class="vae-step-badge">8</span><div class="vae-step-title">8ème étape <small>Obtention de votre certification Dirigeant d'entreprise de sécurité privée (DESP)</small></div></div>
-        {% if vae_current_step == 8 and vae_done_until < 8 %}<div class="vae-step-current">Étape en cours</div>{% endif %}
-        {% if vae_done_until >= 8 %}
-          <p class="oktag">Étape terminée</p>
-          {% if vae_diploma_token %}
-            <p>
-              <a class="btn small" target="_blank" rel="noopener"
-                 href="/espace/{{ token_safe }}/download/{{ vae_diploma_token }}">
-                Consulter mon diplôme DESP
-              </a>
-            </p>
-          {% endif %}
-        {% elif vae_current_step == 8 and vae_done_until < 8 %}
-          <p class="muted">Félicitations ! Après validation finale, vous obtenez votre certification DESP.</p>
-        {% endif %}
-      </div>
-    </div>
-  </div>
-  {% endif %}
-
-  {% if is_dirigeant_vae %}
-  <div class="card" style="grid-column:1/-1;">
-    <div class="vtc-assistance" style="margin-top:0;">
-      <div class="assist-header">
-        <span class="assist-header-icon" aria-hidden="true">✨</span>
-        <div><p class="assist-kicker">À vos côtés</p><h3>Assistance express</h3>
-        <p class="assist-subtitle">Une question ? Retrouvez le bon interlocuteur en un clic.</p></div>
-      </div>
-      <ul>
-        <li class="assist-item">
-          <div class="assist-icon" aria-hidden="true">🎓</div>
-          <div>
-            <div class="assist-title">Formation & suivi</div>
-            <div>Besoin d'aide pour votre parcours VAE ? Nous sommes là pour vous.</div>
-            <div class="assist-actions">
-              <a class="assist-btn" href="tel:0422470768">📞 04 22 47 07 68</a>
-              <a class="assist-btn secondary" href="https://assistance-alw9.onrender.com/" target="_blank" rel="noopener">💬 Ouvrir l’assistance</a>
+            {% for key, label in [('theory_exam', 'Examen théorique'), ('practice_training', 'Formation pratique'), ('practice_exam', 'Examen pratique')] if not (vtc_individual_reduced and key == 'theory_exam') and not (vtc_individual_offer == 'vehicle' and key == 'practice_training') %}
+            <div class="info-chip vtc-date-chip{% if key == 'practice_exam' %} info-chip--wide{% endif %}" data-vtc-date="{{ key }}">
+              <span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span>
+              <div>
+                <div class="info-label">{{ label }}</div>
+                {% if key == 'practice_exam' %}
+                <div class="info-value">{{ vtc_dates[key] }}</div>
+                <div class="info-date-note">{{ vtc_exam_notice }}</div>
+                {% else %}
+                <div class="info-value">{{ vtc_dates.get(key)|frdate if vtc_dates.get(key) else 'Date à venir' }}{% if key == 'practice_training' and vtc_appointment and vtc_appointment.group %} · {{ vtc_appointment.start }} – {{ vtc_appointment.end }}{% endif %}</div>
+                <div class="info-date-note">Sous réserve de modifications</div>
+                {% endif %}
+              </div>
             </div>
-          </div>
-        </li>
-      </ul>
-    </div>
-  </div>
-  {% endif %}
+            {% endfor %}
+          {% elif session.afc_enabled %}
+            <div class="info-chip info-chip--wide"><div><div class="info-label">Votre période de formation AFC · APS + SSIAP 1</div><div class="info-value">{{ date_range(session.date_start, session.date_end) }}</div></div></div>
+            <div class="info-chip"><div><div class="info-label">Examen APS</div><div class="info-value">{{ session.exam_date|frdate or 'Date à venir' }}</div></div></div>
+            <div class="info-chip"><div><div class="info-label">Examen SSIAP 1</div><div class="info-value">{{ session.ssiap_exam_date|frdate or 'Date à venir' }}</div></div></div>
+          {% elif ssiap_pathway and ssiap_pathway.short %}
+            <div class="info-chip"><div><div class="info-label">{{ ssiap_pathway.label }}</div><div class="info-value">{{ ssiap_pathway.dates|map('frdate')|join(', ') }} · {{ ssiap_pathway.ssiap_schedule }}</div></div></div>
+          {% elif show_split_training_dates %}
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Examen</div><div class="info-value">{{ session.exam_date|frdate if session.exam_date else 'Date à venir' }}</div></div></div>
+            <div class="info-chip info-chip--wide"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Dates de formation</div><div class="info-value">{{ date_range(session.date_start, session.date_end) }}</div></div></div>
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><div><div class="info-label">Distanciel</div><div class="info-value">{{ date_range(remote_start, remote_end) }}</div></div></div>
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 21h18M6 21V7l6-4 6 4v14M9 10h1M14 10h1M9 14h1M14 14h1"/></svg></span><div><div class="info-label">Présentiel</div><div class="info-value">{{ date_range(in_person_start, in_person_end) }}</div></div></div>
+          {% else %}
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Début</div><div class="info-value">{{ session.date_start|frdate }}</div></div></div>
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Fin</div><div class="info-value">{{ session.date_end|frdate }}</div></div></div>
+            <div class="info-chip"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg></span><div><div class="info-label">Examen</div><div class="info-value">{{ session.exam_date|frdate if session.exam_date else 'Date à venir' }}</div></div></div>
+          {% endif %}
+        {% endif %}
+      </div>
+    </section>
 
-  </div>
-</div>
+    {% if desp_paris_access %}
+    <section class="trainee-overview-card paris-venue" aria-labelledby="parisVenueTitle">
+      <div>
+        <p class="card-kicker">Présentiel et examen · DESP Paris</p>
+        <h2 id="parisVenueTitle" class="card-title">{{ desp_paris_access.street }}</h2>
+        <p class="paris-venue-address"><strong>{{ desp_paris_access.name }} · {{ desp_paris_access.city }}</strong><br>{{ desp_paris_access.landmark }}.</p>
+        <h3>Venir en métro</h3>
+        <p><strong>{{ desp_paris_access.metro }}</strong><br>{{ desp_paris_access.walk }}</p>
+        <details>
+          <summary>Autres métros, bus et parking</summary>
+          <ul>
+            <li>{{ desp_paris_access.other_metro }}</li>
+            <li>{{ desp_paris_access.sentier }}</li>
+            <li>Bus {{ desp_paris_access.bus }}</li>
+            <li>{{ desp_paris_access.parking }}</li>
+          </ul>
+        </details>
+        <a class="btn" href="{{ desp_paris_access.url }}" target="_blank" rel="noopener">Ouvrir l’itinéraire</a>
+      </div>
+      <figure>
+        <a href="{{ url_for('static', filename=desp_paris_access.map_file) }}" target="_blank" rel="noopener" aria-label="Agrandir le plan d’accès au centre">
+          <img src="{{ url_for('static', filename=desp_paris_access.map_file) }}" width="1000" height="531" loading="lazy" alt="Itinéraire à pied depuis la sortie 1 de Bonne Nouvelle, en passant devant le Grand Rex jusqu’au 34 rue Poissonnière.">
+        </a>
+        <figcaption>Plan d’accès · Sélectionnez le plan pour l’agrandir.</figcaption>
+      </figure>
+    </section>
+    {% endif %}
 
-<!-- ✅ Welcome popup (plus joli, affiché une seule fois) -->
+
+    {% if exam_retakes %}<a class="ia-button" href="#rattrapage">Voir mon rattrapage</a>{% endif %}
+  </div>
+  <div id="aide" data-space-panel>
+    {{ heading('Besoin d’aide ?') }}
+    <section class="ia-box">
+      <h2>Contacter Intégrale Academy</h2>
+      {{ line('phone','Appeler le centre','04 22 47 07 68','Appeler','tel:0422470768','amber') }}
+      {{ line('help','Assistance en ligne','Une question sur vos cours ou sur votre dossier ?','Ouvrir','https://assistance-alw9.onrender.com/','blue','','external') }}
+      {% if show_vtc %}{{ line('clip','Contacter la Chambre de métiers et de l’artisanat','Retrouvez les numéros utiles dans votre dossier.','Contacts','#vtcAssistanceTitle','blue') }}{% endif %}
+    </section>
+    {% if not trainee.public_hide_welcome_popup and not vtc_individual_reduced %}
+    <div><button type="button" class="ia-button" data-welcome>Revoir les consignes de bienvenue</button></div>
+    {% endif %}
+  </div>
+</main>
+<!-- Consignes consultables depuis Aide -->
 <style>
   /* Backdrop */
 .ia-modal-backdrop{
@@ -2374,7 +2464,7 @@ id="upload_{{ d.key }}"
 
 </style>
 
-{% if not trainee.public_hide_welcome_popup %}
+{% if not trainee.public_hide_welcome_popup and not vtc_individual_reduced %}
 <div id="welcomeModal" class="ia-modal-backdrop">
   <div class="ia-modal" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
     <div class="ia-accent"></div>
@@ -2427,7 +2517,7 @@ id="upload_{{ d.key }}"
         </p>
 
         <p class="ia-p">
-          1️⃣ Vous devez tout d'abord télécharger vos documents (pièce d'identité, carte vitale, photo d'identité, CV, diplôme le plus élevé) dans la rubrique Mes documents.
+          Déposez les pièces demandées dans la rubrique « Mon dossier » pour commencer votre VAE.
         </p>
 
         <p class="ia-p">
@@ -2435,7 +2525,7 @@ id="upload_{{ d.key }}"
         </p>
 
         <p class="ia-p">
-          📌 Pensez à consulter régulièrement votre Espace Candidat : vous pourrez suivre pas à pas l'avancé de votre demande de VAE et déposer vos documents.
+          📌 Pensez à consulter régulièrement votre Espace Candidat : vous pourrez suivre pas à pas l’avancée de votre demande de VAE et déposer vos documents.
         </p>
 
         <p class="ia-p" style="margin-top:12px;">
@@ -2593,7 +2683,7 @@ function closeUploadSuccessModal(event) {
   const documentsSummary = document.getElementById("documentsSummary");
   const documentsLockIcon = document.getElementById("documentsLockIcon");
   const vtcCredentialsHint = document.getElementById("vtcCredentialsHint");
-  const documentsLockEnabled = {{ "false" if is_security_training else "true" }};
+  const documentsLockEnabled = {{ "false" if is_security_training or trainee.public_hide_infos else "true" }};
 
   const isVtcCredentialsSubmitted = () => {
     const statusEl = document.getElementById("vtcCredentialsStatus");
@@ -2684,13 +2774,13 @@ function closeUploadSuccessModal(event) {
 
   const updateDocumentsWarning = () => {
     const docRows = Array.from(document.querySelectorAll(".documents-upload-card .docs-stack .docrow[data-doc-required=\"true\"]"));
-    const submittedRows = docRows.filter((row) => row.dataset.docSubmitted === "true");
+    const submittedRows = docRows.filter((row) => row.dataset.docSubmitted === "true" && !row.classList.contains("missing"));
     const totalDocs = docRows.length;
     const submittedDocs = submittedRows.length;
-    const missingDocs = docRows.filter((row) => row.classList.contains("missing") && row.dataset.docSubmitted !== "true").length;
+    const missingDocs = totalDocs - submittedDocs;
     const pendingDocs = docRows.filter((row) => row.classList.contains("pending")).length;
     const progressPercent = totalDocs ? Math.round((submittedDocs / totalDocs) * 100) : 100;
-    const hasMissing = !!document.querySelector(".docs-stack .docrow.missing");
+    const hasMissing = missingDocs > 0;
     const infosComplete = infosAreComplete();
     const locked = documentsLockEnabled && !infosComplete;
 
@@ -2803,10 +2893,11 @@ function closeUploadSuccessModal(event) {
   }
 
   if (vtcImportantNotice && vtcImportantNoticeAckBtn) {
-    const wasAcknowledged = window.localStorage.getItem(vtcNoticeStorageKey) === "1";
+    let wasAcknowledged = false;
+    try { wasAcknowledged = window.localStorage.getItem(vtcNoticeStorageKey) === "1"; } catch {}
     syncVtcImportantNoticeState(wasAcknowledged);
     vtcImportantNoticeAckBtn.addEventListener("click", () => {
-      window.localStorage.setItem(vtcNoticeStorageKey, "1");
+      try { window.localStorage.setItem(vtcNoticeStorageKey, "1"); } catch {}
       syncVtcImportantNoticeState(true);
     });
   }
@@ -2886,38 +2977,11 @@ function closeUploadSuccessModal(event) {
   }
   updateInfosToCompleteWarning();
   updateDocumentsWarning();
-{% if not trainee.public_hide_welcome_popup %}
-// ✅ Welcome popup — une seule fois (on marque "vu" dès l'ouverture)
-(function(){
-  const seenKey = "ia_welcome_seen_" + token;
-
-  function markSeen(){
-    try { localStorage.setItem(seenKey, "1"); } catch(e){}
-  }
-
-  document.addEventListener("DOMContentLoaded", () => {
-    let seen = false;
-    try { seen = localStorage.getItem(seenKey) === "1"; } catch(e){}
-
-    if(!seen){
-      openModal("welcomeModal");
-      markSeen(); // ✅ important : on marque vu tout de suite
-    }
-
-    const modal = document.getElementById("welcomeModal");
-    if(!modal) return;
-
-    // ✅ fermeture via tes boutons data-close-modal
-    modal.querySelectorAll('[data-close-modal="welcomeModal"]').forEach(btn=>{
-      btn.addEventListener("click", ()=> closeModal("welcomeModal"));
-    });
-
-    // ✅ fermeture en cliquant hors de la modal
-    modal.addEventListener("click", (e)=>{
-      if(e.target === modal) closeModal("welcomeModal");
-    });
+{% if not trainee.public_hide_welcome_popup and not vtc_individual_reduced %}
+  document.querySelector("[data-welcome]")?.addEventListener("click", () => openModal("welcomeModal"));
+  document.getElementById("welcomeModal")?.addEventListener("click", (event) => {
+    if (event.target.id === "welcomeModal" || event.target.closest("[data-close-modal]")) closeModal("welcomeModal");
   });
-})();
 {% endif %}
 
 
@@ -3155,6 +3219,7 @@ function normalizePRE(s){
   if(uploaded){
     const row = document.getElementById("doc_" + uploaded);
     window.lastUploadedDocRow = row || null;
+    window.traineeUploadComplete = true;
 
     if (documentsDetails instanceof HTMLDetailsElement) {
       documentsDetails.open = true;
