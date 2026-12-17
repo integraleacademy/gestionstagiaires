@@ -36,10 +36,10 @@ def draw_loan(p, items, pictures, art):
         width = min(117, 65 * art.width / art.height)
         p.bitmap(art, R - width, 20, width)
 
-    p.rect(L, 101, BW, 36, p.ink)
-    p.icon("paper", L + 12, 109, 19, p.bright)
-    p.txt(L + 42, 123, "Présentez cette attestation aux examinateurs avec votre convocation officielle de la CMA.",
-          "BarB", 12, WHITE)
+    p.rect(L, 97, BW, 46, p.ink)
+    p.icon("paper", L + 12, 109, 21, p.bright)
+    p.txt(L + 46, 116, "Document à imprimer et à présenter aux examinateurs", "BarB", 14, WHITE)
+    p.txt(L + 46, 133, "Présentez aussi votre convocation officielle de la CMA le jour de l’épreuve.", "Bar", 11.6, WHITE)
 
     p.rect(L, 155, BW, 66, p.light)
     split = L + 351
@@ -66,6 +66,9 @@ def draw_loan(p, items, pictures, art):
 
 
 def make(ref, out):
+    # The standalone loan certificate inherits the generic school footer from Word.
+    if len(ref.legal) >= 3 and "CNAPS" in ref.legal[1]:
+        ref.legal[1] = "Prêt de véhicule à doubles commandes pour l’examen pratique VTC"
     p = Book(ref, out, "vtc")
     p.total += len(ref.agenda.groups) if ref.agenda else 0
     p.begin()

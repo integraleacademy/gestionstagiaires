@@ -1500,7 +1500,7 @@
               type="button"
               id="btnVtcPracticeConvocation"
               {% if trainee.vtc_practice_convocation_sent_at or is_read_only %}disabled{% endif %}>
-        Convocation à la formation pratique{% if vtc_practice_training_date %} le {{ vtc_practice_training_date|frdate }}{% endif %}{% if session.vtc_appointment and session.vtc_appointment.group %} à {{ session.vtc_appointment.start }}{% endif %}
+        Convocation en formation pratique{% if vtc_practice_training_date %} le {{ vtc_practice_training_date|frdate }}{% endif %}{% if session.vtc_appointment and session.vtc_appointment.group %} à {{ session.vtc_appointment.start }}{% endif %}
       </button>
 
       {% if not is_read_only %}

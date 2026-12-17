@@ -79,7 +79,7 @@ def test_generated_offer_uses_academy_model_and_signable_pdf(vtc, tmp_path, kind
     assert document.styles["Normal"].font.name == convention_design.FONT
     assert title in body and price in body and "Camille EXEMPLE" in body
     assert "Saint-Laurent-du-Var (06)" in body and "05/12/2026" not in body
-    assert "Date estimée · décembre 2026" in body and "convocation" in body
+    assert "Date estimée semaine du 30/11/2026" in body and "convocation" in body
     assert "105 heures" not in body and "1 500" not in body and "1500" not in body
     assert body.count("{{s1|signature|") == 1 and body.count("{{") == 1
     assert "Article 10" in body and "franchise" in body
@@ -130,13 +130,14 @@ def test_vehicle_examiner_pdf_is_only_vehicle_attestation(vtc, tmp_path):
     assert "Formation pratique" not in body
     assert "600 €" not in body
     assert "CMA" in body
-    assert "05/12/2026" not in body and "Date estimée · décembre 2026" in body
+    assert "05/12/2026" not in body and "Date estimée semaine du 30/11/2026" in body
     _, pdf = offers.examiner_document(app, training, trainee, tmp_path, "pret")
     with fitz.open(pdf) as book:
         assert len(book) == 1
         text = " ".join(book[0].get_text().split())
-        assert "05/12/2026" not in text and "décembre 2026" in text
+        assert "05/12/2026" not in text and "Date estimée semaine du 30/11/2026" in text
         assert "Chambre de métiers et de l’artisanat" in text
+        assert "Imprimez cette attestation" in text and "CNAPS" not in text
 
 
 def test_non_vtc_records_cannot_choose_these_offers(vtc, monkeypatch):

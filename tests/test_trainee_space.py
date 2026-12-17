@@ -5,6 +5,7 @@ import unittest
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from lxml import html
+import vtc_practice
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +44,8 @@ def render(training, trainee=None, session=None, **context):
                   document_upload_max_bytes=8000000, show_vtc=training == "VTC", show_hosting=training=="A3P",
                   show_vae="VAE" in training, is_aps_training=training.startswith("APS"),
                   public_invoices=[], exam_retakes=[], public_qcus=[], a3p_attestations=[], aps_elearning_progress=None,
-                  vtc_dates=dict(theory_exam="2027-01-26",practice_training="2027-02-17",practice_exam="Date estimée · février 2027"),
+                  vtc_dates=dict(theory_exam="2027-01-26",practice_training="2027-02-17",
+                                 practice_exam=vtc_practice.exam_label(vtc_practice.exam_reference(period, profile))),
                   vtc_appointment={}, ssiap_pathway=None, aps_elearning_available=False,
                   aps_elearning_enabled=False, dossier_ok=False, ssiap_initial_label=training)
     values.update(context)
@@ -76,7 +78,9 @@ class TraineeSpaceTests(unittest.TestCase):
                                          dict(aps_native_course_id="test",exam_practice_date="2027-02-22"),
                                          aps_elearning_enabled=True,aps_elearning_available=True))
             self.assertFalse(page.xpath('//*[@data-course-link or @id="vtcCredentialsForm" or @data-progress-url]'))
-            self.assertNotIn("22/02/2027",page.text_content())
+            expected = "Date estimée semaine du 22/02/2027"
+            self.assertEqual(page.xpath('//*[@id="accueil"]//*[@data-vtc-estimate]//strong/text()'),[expected])
+            self.assertNotIn("22/02/2027",page.text_content().replace(expected,""))
             self.assertNotIn("Examen théorique",page.text_content())
             self.assertEqual(bool(page.xpath('//*[@data-vtc-date="practice_training"]')),offer=="practice")
             self.assertEqual(page.xpath('//*[@data-events]/li[last()]/@data-day'),[""])

@@ -8072,11 +8072,11 @@ def build_vtc_practice_convocation_email(first_name: str, practice_training_date
         "et de l’établissement qui fournit le véhicule, indiquez <strong>Intégrale Sécurité Formations</strong>.</p>"
         if theory_passed else ""
     )
-    subject = "Convocation à la formation pratique Chauffeur VTC – Intégrale Academy"
+    subject = "Convocation en formation pratique Chauffeur VTC – Intégrale Academy"
     body = render_academy_email(f"""
         <p>Bonjour{(' ' + name) if name else ''},</p>
         {congratulations}
-        <p>Merci de <strong>confirmer votre présence</strong> à la formation pratique VTC ou de nous signaler votre absence.</p>
+        <p>Merci de <strong>confirmer votre présence</strong> en formation pratique VTC ou de nous signaler votre absence.</p>
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f0f5ff;border:1px solid #dce7fa;border-radius:14px;margin:0 0 24px">
           <tr><td style="padding:20px">
             <p style="font-size:20px;font-weight:700;color:#102c5c;margin:0;line-height:1.35">{day}{group_label}</p>
@@ -8090,7 +8090,7 @@ def build_vtc_practice_convocation_email(first_name: str, practice_training_date
         <p>Nous vous présenterons le déroulement de l’épreuve. Vous prendrez en main le véhicule à doubles commandes, puis vous vous entraînerez lors d’une mise en situation professionnelle et d’un examen blanc. Le formateur vous donnera ses conseils pour le passage devant le jury.</p>
         <h2>Documents à conserver</h2>
         <p>{vtc_practice.EXAM_NOTICE}</p>
-        <p>Vous trouverez en pièce jointe votre convocation à la formation pratique et l’attestation de prêt du véhicule à doubles commandes. <strong>Présentez cette attestation au jury le jour de l’examen.</strong> Sans elle, le jury peut prononcer un ajournement.</p>
+        <p>Vous trouverez en pièce jointe votre convocation en formation pratique et l’attestation de prêt du véhicule à doubles commandes. <strong>Présentez cette attestation au jury le jour de l’examen.</strong> Sans elle, le jury peut prononcer un ajournement.</p>
         {cma_note}
         <p><a href="{training_convocations.PORTAL_URL}">Ouvrir mon espace stagiaire</a></p>
     """, title="Votre formation pratique VTC", eyebrow="CONVOCATION · PRÉSENCE À CONFIRMER",
@@ -8809,9 +8809,15 @@ def _send_vtc_theory_exam_notification(session_obj: Dict[str, Any], trainee: Dic
     subject, html, invitation = _prepare_convocation_mail(session_obj, trainee, theory_passed=True)
     sms = build_vtc_practice_convocation_sms(first_name, slot["date"], slot["start"], slot["end"], slot["group"])
 
+    # This attachment is built before the success notification timestamp is saved.
+    # Render the result for this candidate without marking the notification as sent.
+    recipient = {**trainee, "vtc_theory_status_manual": "success"}
     docx_path, pdf_path = _generate_aps_convocation_files(
-        session_obj, trainee, str(session_obj.get("id") or ""), str(trainee.get("id") or "")
+        session_obj, recipient, str(session_obj.get("id") or ""), str(trainee.get("id") or "")
     )
+    for key in ("convocation_aps_previous_pdf_tokens", "convocation_aps_source_hash", "convocation_aps_source_pdf_path"):
+        if key in recipient:
+            trainee[key] = recipient[key]
     with open(pdf_path, "rb") as fh:
         attachment = {"name": os.path.basename(pdf_path), "content": base64.b64encode(fh.read()).decode("ascii")}
     email_ok = brevo_send_email(email, subject, html, trainee=trainee, attachments=[attachment]) if (send_notifications and email) else False
@@ -41065,6 +41071,21 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
     course = ssiap_qualifications.COURSES.get(context.get("convocation_ssiap_niveau"), {})
     context["convocation_organisation"] = {"title": context.get("nom_pedagogique") or context["formation_nom"],
                                           "programme": context.get("programme_parcours") or course.get("programme", "")}
+    if config.get("slug") == "vtc":
+        from academy_convocations.vtc import student_details
+        # Use the individual contract start, not the group calendar or the CMA estimate.
+        if vtc_individual_offers.offer(trainee) == "practice":
+            entry = slot["date"]
+        else:
+            try:
+                entry = _convention_training_session(session_obj, trainee).get("date_start")
+            except ValueError:
+                entry = ""
+        context["convocation_organisation"]["vtc"] = student_details(
+            trainee, slot, entry, issued=context["date_jour"], signed=_trainee_convention_is_signed(trainee),
+            complete=dossier_is_complete_total(trainee, _session_get(session_obj, "training_type", "VTC"), date_start),
+            presence=(vtc_presence.status(session_obj, trainee, slot) or {}).get("code"),
+        )
     if course:
         context["convocation_organisation"]["title"] = context["formation_nom"]
     from academy_convocations.exams import invitations

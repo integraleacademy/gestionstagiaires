@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from training_days import is_aps_working_day
-from vtc_practice import EXAM_NOTICE, estimated_label
+from vtc_practice import EXAM_NOTICE, estimated_label, theory_pending
 
 from . import aps_calendar as grid
 from .dates import display_hours, selected_days_label
@@ -61,7 +61,7 @@ def entries(training, trainee, context, slug):
     first, last = context.get("date_debut_formation"), context.get("date_fin_formation")
     exam = context.get("date_examen")
     if slug == "vtc":
-        if trainee.get("vtc_offer") != "practice":
+        if theory_pending(trainee):
             period(
                 "remote",
                 "Formation à distance",
@@ -153,6 +153,8 @@ def entries(training, trainee, context, slug):
             elif letter["kind"] != "cma":
                 label = "Examen " + label
             days("exam", label, [letter["day"]], letter["time"])
+    if slug == "vtc":
+        rows.sort(key=lambda event: event.get("start") or event["days"][0])
     return rows
 
 

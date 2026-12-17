@@ -17,18 +17,18 @@ def exam_reference(session, trainee):
 
 
 def exam_estimate(value):
-    """A scheduling hint for candidates, never a bookable day on the calendar."""
-    from academy_convocations.aps_calendar import MONTHS
+    """Identify the estimated week by its Monday, without booking an exam day."""
     raw = str(value or "").strip()
     try:
         day = dt.datetime.strptime(raw, "%d/%m/%Y").date() if "/" in raw else dt.date.fromisoformat(raw)
     except ValueError:
         return ""
-    return f"{MONTHS[day.month]} {day.year}"
+    monday = day - dt.timedelta(days=day.weekday())
+    return f"semaine du {monday:%d/%m/%Y}"
 
 
 def estimated_label(estimate):
-    return "Date estimée · " + estimate if estimate else "Date à confirmer par la CMA"
+    return "Date estimée " + estimate if estimate else "Date à confirmer par la CMA"
 
 
 def exam_label(value):
@@ -39,6 +39,21 @@ def theory_day(session):
     theory = session.get("exam_theory_date") or session.get("date_examen_theorique")
     legacy = session.get("exam_date") or session.get("date_examen")
     return theory or (legacy if legacy != exam_reference(session, {}) else "") or ""
+
+
+def theory_passed(trainee):
+    """Manual corrections override imported results and older notifications."""
+    manual = trainee.get("vtc_theory_status_manual")
+    if manual:
+        return manual == "success"
+    outcome = trainee.get("vtc_theory_result")
+    if outcome in ("failed", "non_admissible"):
+        return False
+    return outcome in ("admissible", "success") or bool(trainee.get("vtc_theory_exam_sent_at"))
+
+
+def theory_pending(trainee):
+    return (trainee.get("vtc_offer") or "").strip().lower() not in ("practice", "vehicle") and not theory_passed(trainee)
 
 
 def supported(session):

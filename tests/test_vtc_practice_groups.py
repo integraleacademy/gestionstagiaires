@@ -126,7 +126,7 @@ def test_two_individual_documents_messages_and_views(case, tmp_path, monkeypatch
         assert start in public.xpath('//*[@data-vtc-date="practice_training"]')[0].text_content()
         row = roster.xpath(f'//tr[@data-trainee-id="{trainee["id"]}"]')[0]
         assert f"Groupe {group}" in row.text_content() and start in row.text_content()
-        assert context["date_examen_pratique"] == "Date estimée · novembre 2026"
+        assert context["date_examen_pratique"] == "Date estimée semaine du 09/11/2026"
 
 
 def test_changing_one_slot_refreshes_only_affected_documents(case):
@@ -250,3 +250,14 @@ def test_individual_manual_vtc_convocation_before_theory_sends_the_pdf_without_c
     assert client.post(url, json={}).status_code == 400 and sender.call_count == 1
     session["training_type"], session["name"] = "APS", "Session APS"
     assert client.post(url, json={}).status_code == 400 and sender.call_count == 1
+
+
+@pytest.mark.parametrize("day,expected", [
+    ("2027-02-22", "Date estimée semaine du 22/02/2027"),
+    ("28/02/2027", "Date estimée semaine du 22/02/2027"),
+    ("2027-01-01", "Date estimée semaine du 28/12/2026"),
+    ("2027-02-29", "Date à confirmer par la CMA"),
+    ("", "Date à confirmer par la CMA"),
+])
+def test_practical_exam_week_always_starts_on_monday(day, expected):
+    assert vtc_practice.exam_label(day) == expected

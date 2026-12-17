@@ -52,6 +52,11 @@ def publish(
     ).get(group, "FORMATION PROFESSIONNELLE")
     if template_name != "convocationaps.docx":
         use_puget_plan(source, template_name, site)
+    if template_name == "convocationvtc.docx" and group == "vtc" and (overview or {}).get("vtc"):
+        from . import vtc
+        if vtc.render(source, pdf_path, overview["vtc"]):
+            editable.write(pdf_path, docx_path)
+            return
     if template_name == "convocationformation.docx":
         include_training_rules(source, group)
     if template_name not in ("convocationaps.docx", "vtc-vehicule"):

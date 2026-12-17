@@ -1,7 +1,7 @@
 {# On n’expose jamais le jour prévisionnel de l’examen pratique VTC. #}
-{% macro event(day, title, note='', tentative=false) -%}
+{% macro event(day, title, note='', tentative=false, pinned=false) -%}
   {% if day or tentative %}
-    <li data-day="{{ day|frdate if day else '' }}" data-note="{{ note or '' }}">{{ title }}</li>
+    <li data-day="{{ day|frdate if day else '' }}" data-note="{{ note or '' }}"{% if pinned %} data-pinned{% endif %}>{{ title }}</li>
   {% endif %}
 {%- endmacro %}
 <ul hidden data-events>
@@ -14,7 +14,7 @@
   {% if vtc_individual_offer != 'vehicle' %}
     {{ event(vtc_dates.get('practice_training'), 'Formation pratique', vtc_appointment.start ~ ' – ' ~ vtc_appointment.end if vtc_appointment and vtc_appointment.group else 'Sous réserve de modifications',true) }}
   {% endif %}
-  {{ event('', 'Examen pratique', vtc_dates.get('practice_exam'),true) }}
+  {{ event('', 'Examen pratique', vtc_dates.get('practice_exam'), tentative=true, pinned=true) }}
 {% elif is_dirigeant_vae %}
   {{ event(trainee.vae_jury_date, 'Jury de certification', 'VAE Dirigeant') }}
 {% elif session.afc_enabled %}

@@ -207,7 +207,7 @@ class DailyRecapTests(unittest.TestCase):
         ]
         report = app.build_daily_recap_data(self.data, datetime.date(2026, 7, 27))
         reminder, = report["key_dates"]
-        self.assertIn("Date estimée · août 2026", reminder["name"])
+        self.assertIn("Date estimée semaine du 03/08/2026", reminder["name"])
         self.assertIn("CMA", reminder["detail"])
         self.assertNotIn("04/08/2026", reminder["detail"])
 

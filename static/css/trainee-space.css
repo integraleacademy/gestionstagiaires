@@ -97,6 +97,9 @@ body.endpoint-public-trainee-space{
 .ia-support{gap:15px;background:#e8eef5;border-color:#e4ebf2}
 .ia-support .ia-tile{background:white}
 .ia-next [data-next]{display:flex;flex-direction:column;flex:1}
+.ia-next [data-next]:empty{display:none}
+.ia-next [data-next]:not(:empty)+[data-vtc-estimate]{border-top:1px solid #e9edf1;margin-top:15px}
+.ia-next [data-vtc-estimate] strong{display:block;color:#355d9b;line-height:1.4;margin-top:4px}
 .ia-next .ia-event{flex:1}
 .ia-next a:hover .ia-copy b{color:#365e94;text-decoration:underline}
 .ia-event{padding:15px 0}

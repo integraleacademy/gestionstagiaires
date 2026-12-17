@@ -62,6 +62,9 @@ def test_manual_invitation_get_is_read_only_post_is_personal_and_editable(case):
     one, two, old = case.people
     old["vtc_practice_convocation_sent_at"] = "2026-03-01T10:00:00Z"
     assert case.admin.post(SEND, json={}).status_code == 200
+    subject, body = case.mailer.call_args.args[1:3]
+    assert "Convocation en formation pratique" in subject
+    assert "à la formation" not in html.fromstring(body).text_content().casefold()
     url, key = link(case)
     before = deepcopy(one)
     for suffix in ("", "&choix=present", "&choix=absent"):

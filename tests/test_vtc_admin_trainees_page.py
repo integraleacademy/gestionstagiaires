@@ -323,11 +323,11 @@ class AdminTraineesVtcPageTests(unittest.TestCase):
                      "/admin/sessions/S-VTC/trainees", "/admin/trainees/vtc"):
             with self.subTest(path=path):
                 page = self.client.get(path).get_data(as_text=True)
-                self.assertIn("Date estimée · juillet 2026", page)
+                self.assertIn("Date estimée semaine du 13/07/2026", page)
                 self.assertNotIn("14/07/2026", page)
                 self.assertNotIn("20/06/2026", page)
                 if "stagiaires" not in path:
-                    self.assertIn("Date estimée · juin 2026", page)
+                    self.assertIn("Date estimée semaine du 15/06/2026", page)
 
     def test_vtc_admin_trainee_sheet_uses_compact_profile_layout(self):
         trainee = self.data["sessions"][0]["trainees"][1]

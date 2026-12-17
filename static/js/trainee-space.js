@@ -168,7 +168,8 @@
   const longDay = date => dateFR(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
   one('[data-today]').textContent = capitalize(longDay(today));
   const events = all('[data-events] li').map(el => ({
-    day:parseDate(el.dataset.day), title:el.textContent.trim(), detail:el.dataset.note
+    day:parseDate(el.dataset.day), title:el.textContent.trim(), detail:el.dataset.note,
+    pinned:el.hasAttribute('data-pinned')
   })).sort((a,b) => (a.day?.getTime() ?? Infinity) - (b.day?.getTime() ?? Infinity));
   const upcoming = events.filter(event => !event.day || event.day >= today);
   const first = upcoming.find(event => event.day)?.day || events.filter(event => event.day).at(-1)?.day || today;
@@ -205,7 +206,7 @@
   if (!upcoming.length) {
     one('.ia-next h2').textContent = 'Dates de la session';
     next.replaceChildren(...(events.length ? events.slice(-3).map(e => row(e,true)) : [empty('Aucune date n’est encore programmée.')]));
-  } else next.replaceChildren(...upcoming.slice(0,4).map(e => row(e,true)));
+  } else next.replaceChildren(...upcoming.filter(e => !e.pinned).slice(0,4).map(e => row(e,true)));
 
   const days = one('[data-days]');
   const list = one('[data-month-events]');

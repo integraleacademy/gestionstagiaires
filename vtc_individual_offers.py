@@ -160,7 +160,7 @@ def _examiner_document(training, trainee):
     _add(doc, "Intégrale Sécurité Formations atteste mettre à la disposition du candidat "
          + full_name + " un véhicule à doubles commandes pour son passage à l’épreuve "
          "pratique de l’examen de chauffeur VTC, dans le cadre de la prestation convenue.")
-    _add(doc, vtc_practice.EXAM_NOTICE + " Présentez-la aux examinateurs avec cette attestation.")
+    _add(doc, vtc_practice.EXAM_NOTICE + " Imprimez cette attestation et présentez-la aux examinateurs avec votre convocation.")
     _add(doc, "Pour organiser la présentation du véhicule et confirmer les informations "
          "utiles à l’examen, contactez directement l’établissement.")
     _add(doc, "Fait à Puget-sur-Argens, le " + dt.date.today().strftime("%d/%m/%Y") + ".")
@@ -229,7 +229,7 @@ def convention(host, training, trainee, session_id="", trainee_id="", *, output_
 
 def vehicle_hash(training, trainee):
     fields = {
-        "version": academy_convocations.VERSION, "offer": offer(trainee),
+        "version": academy_convocations.VERSION + "-pret-vtc-2", "offer": offer(trainee),
         "identity": [trainee.get(k) for k in ("id", "first_name", "last_name", "vtc_exam_center", "vtc_practice_exam_date")],
         "exam_dates": _exam_details(training, trainee),
     }

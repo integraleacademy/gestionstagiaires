@@ -34,14 +34,24 @@
       </section>
       <section class="ia-box ia-next">
         <div class="ia-card-heading"><h2>Prochaines dates</h2><a href="#agenda">Voir l’agenda</a></div>
-        <div data-next><p class="ia-muted">{{ period }}</p></div>
+        <div data-next>{% if not show_vtc %}<p class="ia-muted">{{ period }}</p>{% endif %}</div>
+        {% if show_vtc %}
+          <a class="ia-line ia-event" href="#agenda" data-vtc-estimate>
+            <span class="ia-square ia-blue" aria-hidden="true">{{ icon('clock') }}</span>
+            <span class="ia-copy">
+              <b>Examen pratique VTC</b>
+              <strong>{{ vtc_dates.get('practice_exam') }}</strong>
+              <small>{{ vtc_exam_notice }}</small>
+            </span>
+          </a>
+        {% endif %}
       </section>
       <section class="ia-box ia-documents">
         <div class="ia-card-heading"><h2>Mes documents</h2><a href="#documents">Tout voir</a></div>
         {% if has_docs %}
           {% set conv_url = url_for('public_signed_convention',token=token_safe) if convention_done else url_for('public_download_file',token=token_safe,file_token=convention_pdf_token) if convention_pdf_token else '' %}
           {{ doc('Convention de formation','Signée' if convention_done else 'À signer' if convention_action_required else 'Disponible' if convention_pdf_token else 'À venir',conv_url,convention_done) }}
-          {{ doc('Convocation à la formation','Disponible' if public_convocation_available else 'À venir',url_for('public_training_convocation',token=token_safe) if public_convocation_available else '') }}
+          {{ doc(convocation_label,'Disponible' if public_convocation_available else 'À venir',url_for('public_training_convocation',token=token_safe) if public_convocation_available else '') }}
         {% elif public_invoices %}
           {{ line('file','Mes factures','Consultez les factures disponibles.','Ouvrir','#documents','blue') }}
         {% elif is_dirigeant_vae %}

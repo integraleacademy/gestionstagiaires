@@ -51,7 +51,7 @@ def invitations(training, trainee, context, config, fr_date):
         add("SSIAP 1", ssiap_day, settings="ssiap_exam", site=place,
             instructions="Prévoyez un pantalon et des chaussures fermées adaptés aux épreuves pratiques.")
     elif family == "vtc":
-        if trainee.get("vtc_offer") != "practice":
+        if vtc_practice.theory_pending(trainee):
             add("Examen théorique VTC", training.get("exam_theory_date") or training.get("date_examen_theorique"), kind="cma")
         # A CMA estimate must never become a dated event, including for practice-only offers.
         rows.append(dict(label="Examen pratique VTC", kind="cma", day="", time="", place="", duration="",

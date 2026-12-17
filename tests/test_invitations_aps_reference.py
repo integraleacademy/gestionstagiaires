@@ -26,7 +26,6 @@ def body_text(page):
     [
         ("A3P", "A3P"),
         ("DIRIGEANT initial", "DESP Paris"),
-        ("VTC", "VTC"),
         ("SSIAP 1", "SSIAP 1"),
         ("MAC APS", "MAC APS"),
         ("DIRIGEANT VAE", "VAE"),
@@ -109,3 +108,28 @@ def test_all_training_rules_follow_aps_geometry_and_keep_local_wording(
     editable = " ".join(Document(docx).element.xpath(".//w:t/text()"))
     assert "Les journées de présence figurent" not in editable
     assert all(label in editable for label in labels)
+
+
+def test_vtc_full_training_rules_and_preparation_are_easy_to_find(tmp_path, monkeypatch):
+    session = dict(training_type="VTC", name="VTC", date_start="2027-03-08", date_end="2027-05-06", practice_training_date="2027-04-05")
+    student = dict(id="specimen", first_name="Claire", last_name="Exemple", email="test@example.invalid")
+    monkeypatch.setattr(app, "APS_CONVOCATION_DIR", str(tmp_path))
+    with app.app.test_request_context("/"):
+        docx, pdf = app._generate_aps_convocation_files(session, student)
+    with pymupdf.open(pdf) as book:
+        assert len(book) == 8
+        assert book.get_toc()[-2][1:] == ["Règles de vie en formation", 7]
+        links = [link for link in book[0].get_links() if book[0].search_for("Règles de vie")[0].intersects(link["from"])]
+        assert len(links) == 1
+        assert int(links[0]["page"]) == (7 if isinstance(links[0]["page"], str) else 6)
+        invitation = " ".join(body_text(book[1]).split())
+        rules = " ".join(body_text(book[-2]).split())
+        assert "à la formation" not in " ".join(" ".join(page.get_text().split()) for page in book).casefold()
+        assert all(label in body_text(book[-1]) for label in ("P1", "P2", "P3", "P4"))
+    editable = " ".join(Document(docx).element.xpath(".//w:t/text()"))
+    for label in ("permis de conduire", "pièce d’identité", "présence en formation", "Nous avons le plaisir de vous informer"):
+        assert label in invitation and label in editable
+    for label in ("ATTITUDE & RESPECT", "TENUE ADAPTÉE EN COURS", "LOCAUX & MATÉRIEL", "Règles complémentaires",
+                  "chaussures fermées", "téléphone", "véhicule", "rappel à l’ordre", "exclusion temporaire ou définitive"):
+        assert label in rules and label in editable
+    assert "à la formation" not in editable.casefold() and "dortoir collectif" not in editable

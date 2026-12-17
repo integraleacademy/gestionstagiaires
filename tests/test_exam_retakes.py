@@ -661,7 +661,7 @@ def test_refresh_without_existing_draft_never_creates_a_dossier(host,client):
     assert response.status_code==400 and retakes.Store(host).query()==[]
 
 
-def test_vtc_practical_retake_keeps_internal_date_out_of_public_materials(host, client, tmp_path):
+def test_vtc_practical_retake_uses_estimated_week_in_public_materials(host, client, tmp_path):
     import pymupdf
     from exam_retakes_documents import build_convocation, email_content
 
@@ -670,7 +670,8 @@ def test_vtc_practical_retake_keeps_internal_date_out_of_public_materials(host, 
     with host.app.test_request_context("/"):
         public = retakes.view(row, public=True, token="token-t1")
         assert public["exam_date"] == public["exam_time"] == ""
-        assert "février 2027" in public["exam_date_label"]
+        estimate = "Date estimée semaine du 22/02/2027"
+        assert public["exam_date_label"] == estimate
         assert retakes.view(row)["exam_date"] == "2027-02-22"
     convention = tmp_path / "convention.pdf"
     build_convention(row, convention)
@@ -682,5 +683,5 @@ def test_vtc_practical_retake_keeps_internal_date_out_of_public_materials(host, 
         subject, html, body = email_content(host, row, kind, "https://example.test")
         materials.extend((subject + " " + html, body))
     for text in materials:
-        assert "février 2027" in text and "Chambre de métiers et de l’artisanat" in text
-        assert "22/02/2027" not in text and "14:15" not in text
+        assert estimate in text and "Chambre de métiers et de l’artisanat" in text
+        assert "22/02/2027" not in text.replace(estimate, "") and "14:15" not in text

@@ -225,7 +225,7 @@ def test_fixed_exam_date_explains_availability_before_payment(host):
     assert store.get(oid)["stage"] == "availability"
     body = client.get(path).get_data(as_text=True)
     assert 'vérifie la disponibilité' in body
-    assert 'Date estimée · décembre 2026' in body and 'Chambre de métiers et de l’artisanat' in body
+    assert 'Date estimée semaine du 07/12/2026' in body and 'Chambre de métiers et de l’artisanat' in body
     assert '10/12/2026' not in body
     assert store.get(oid)['exam_date'] == '2026-12-10'
     assert client.get(path + "/payer").location == path

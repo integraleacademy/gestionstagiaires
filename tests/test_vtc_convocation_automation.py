@@ -32,7 +32,7 @@ class VtcConvocationAutomationTests(unittest.TestCase):
         self.assertEqual(context["date_formation_pratique"], "12/10/2026")
         self.assertEqual(context["date_formation_pratique_vtc"], "12/10/2026")
         self.assertEqual(context["date_examen_theorique"], "02/10/2026")
-        self.assertEqual(context["date_examen_pratique"], "Date estimée · octobre 2026")
+        self.assertEqual(context["date_examen_pratique"], "Date estimée semaine du 19/10/2026")
 
     def test_theory_success_generates_and_attaches_vtc_convocation(self):
         with tempfile.TemporaryDirectory() as directory:
