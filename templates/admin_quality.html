@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Contrôle qualité · Intégrale Academy</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/quality.css', v=2) }}">
-  <script defer src="{{ url_for('static', filename='js/quality.js', v=2) }}"></script>
+  <script defer src="{{ url_for('static', filename='js/quality.js', v=3) }}"></script>
 </head>
 <body>
 <nav><div class="frame bar">
@@ -31,6 +31,7 @@
     </div>
     <div class="bar review">
       <div><strong id="levels"></strong><p id="orders"></p></div>
+      <button data-tab="attachment" aria-pressed="false" id="attachments">Fichiers à vérifier</button>
       <button data-tab="explained" aria-pressed="false" id="explained" hidden>Écarts expliqués</button>
     </div>
     <p class="explain"><strong>Les deux montants sont des écarts potentiels hors CPF.</strong> Ils comparent le prix attendu aux pièces liées des périodes terminées. Une trace d’activité ne prouve pas que le prix total est dû. Vérifier la réalisation, le financeur et les pièces externes avant de facturer.</p>

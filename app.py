@@ -20,6 +20,7 @@ import billing_review
 import quality_dashboard
 import billing_persistence
 import roster_persistence
+import trainee_attachments as attachments
 import sessions_dashboard
 import billing_debit_scheduling
 import re
@@ -13587,6 +13588,10 @@ def ensure_documents_schema_for_trainee(t: Dict[str, Any], training_type: str, s
                 **({"template_url_endpoint": rd.get("template_url_endpoint")} if rd.get("template_url_endpoint") else {}),
             })
             changed = True
+
+    # This technical entry is separate from required_docs_for_training.
+    if (training_type or "").strip().upper() == "DIRIGEANT VAE" and by_key.get("livret_2") and by_key["livret_2"] not in out:
+        out.append(by_key["livret_2"])
 
     complement_doc = by_key.get("complementary_documents")
     if complement_doc:
@@ -32485,6 +32490,49 @@ def public_trainee_login_post(token: str):
 
 
 
+def _record_vae_deposit(data, s, t, doc, public):
+    """Update VAE state in the same commit, deferring external work until it succeeds."""
+    if not isinstance(t.get("vae_action_dates"), dict):
+        t["vae_action_dates"] = {}
+    name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
+    notify = False
+    if doc["key"] == "complementary_documents":
+        t["vae_action_dates"]["complementary_documents_received"] = _now_paris_label()
+        _mark_complementary_documents_to_control(t)
+        _sync_complementary_document_tokens_from_document(t, doc)
+        kind = "vae_complementary_documents_upload"
+        label = f"VAE complément déposé par {name}"
+    else:
+        t["vae_action_dates"]["livret_2_received"] = datetime.date.today().strftime("%d/%m/%Y")
+        view = vae_status_view("livret_2_analysis")
+        notify = public or t.get("vae_status") != view["key"]
+        t.update(vae_status=view["key"], vae_status_label=view["label"])
+        kind = "vae_livret_2_upload" if public else "vae_livret_2_upload_admin"
+        label = f"VAE Livret 2️⃣ Déposé par {name}" if public else f"VAE Livret 2️⃣ Importé pour {name}"
+    entry = add_notification(data, "notifications_admin", label, meta={
+        "type": kind, "session_id": s["id"], "trainee_id": t["id"],
+    })
+    return entry, notify, data.get("admin_push_subscriptions", [])
+
+
+def _after_deposit(result, key, count, public):
+    if not result:
+        return
+    entry, notify, subscriptions = result["event"]
+    try:
+        _send_admin_push_notifications({"admin_push_subscriptions": subscriptions}, entry)
+    except Exception:
+        app.logger.warning("vae_deposit_push_failed")
+    try:
+        if key == "complementary_documents":
+            _notify_scotia_complementary_documents(result["trainee"], result["session"], count,
+                                                   "l'espace candidat" if public else "l'espace administrateur")
+        elif notify:
+            _notify_vae_status_change(result["trainee"], "livret_2_analysis")
+    except Exception:
+        app.logger.warning("vae_deposit_notification_failed")
+
+
 @app.post("/admin/sessions/<session_id>/stagiaires/<trainee_id>/documents/<doc_key>/upload")
 @admin_login_required
 @admin_write_required
@@ -32517,103 +32565,16 @@ def admin_upload_doc_file(session_id: str, trainee_id: str, doc_key: str):
 
     try:
         prepared = trainee_checks.prepare_upload(f, doc_key, MAX_UPLOAD_BYTES)
-        stored = _store_file(session_id, trainee_id, "documents", prepared)
+        result = attachments.store(sys.modules[__name__], s, t, doc_key, [prepared])
     except trainee_checks.ConversionError as error:
         flash(str(error), "document_conversion_error")
-        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
+    except attachments.Changed:
+        flash(attachments.RELOAD, "document_conversion_error")
     except Exception:
-        flash("Le document n’a pas pu être enregistré. Réessayez dans quelques instants.", "document_conversion_error")
-        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
-
-    token = _tokenize_path(stored)
-
-    docs = t.get("documents") or []
-    target_doc = next((d for d in docs if isinstance(d, dict) and d.get("key") == doc_key), None)
-    if target_doc is None:
-        target_doc = {
-            "key": doc_key,
-            "label": doc_key.replace("_", " ").title(),
-            "accept": "",
-            "status": "NON DÉPOSÉ",
-            "comment": "",
-            "file": "",
-            "files": [],
-        }
-        docs.append(target_doc)
-
-    cur_files = target_doc.get("files")
-    if not isinstance(cur_files, list):
-        cur_files = []
-
-    old = (target_doc.get("file") or "").strip()
-    if old and old not in cur_files:
-        cur_files.append(old)
-
-    cur_files.append(token)
-
-    target_doc["files"] = [x for x in cur_files if x]
-    target_doc["file"] = target_doc["files"][0] if target_doc["files"] else ""
-
-    cur = (target_doc.get("status") or "").strip().upper()
-    if cur in ("", "NON DÉPOSÉ", "NON DEPOSE", "NON_DEPOSE"):
-        target_doc["status"] = "A CONTRÔLER"
-    if target_doc.get("status") == "A CONTROLER":
-        target_doc["status"] = "A CONTRÔLER"
-
-    t["updated_at"] = _now_iso()
-    append_trainee_history_event(t, "Document ajouté", f"{doc_key} · fichier ajouté", "action")
-
-    if doc_key == "complementary_documents":
-        if not isinstance(t.get("vae_action_dates"), dict):
-            t["vae_action_dates"] = {}
-        t["vae_action_dates"]["complementary_documents_received"] = _now_paris_label()
-        _mark_complementary_documents_to_control(t)
-        target_doc["status"] = "A CONTRÔLER"
-        _sync_complementary_document_tokens_from_document(t, target_doc)
-        trainee_display_name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
-        add_admin_notification(
-            data,
-            f"VAE complément déposé par {trainee_display_name}",
-            meta={
-                "type": "vae_complementary_documents_upload",
-                "session_id": s.get("id"),
-                "trainee_id": t.get("id"),
-            },
-        )
-        _notify_scotia_complementary_documents(t, s, 1, "l'espace administrateur")
-        save_data(data)
-
-    if doc_key == "livret_2":
-        if not isinstance(t.get("vae_action_dates"), dict):
-            t["vae_action_dates"] = {}
-        t["vae_action_dates"]["livret_2_received"] = datetime.date.today().strftime("%d/%m/%Y")
-
-        view = vae_status_view("livret_2_analysis")
-        previous_status = (t.get("vae_status") or "").strip()
-        t["vae_status"] = view["key"]
-        t["vae_status_label"] = view["label"]
-
-        if previous_status != view["key"]:
-            _notify_vae_status_change(t, "livret_2_analysis")
-
-        trainee_display_name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
-        add_admin_notification(
-            data,
-            f"VAE Livret 2️⃣ Importé pour {trainee_display_name}",
-            meta={
-                "type": "vae_livret_2_upload_admin",
-                "session_id": s.get("id"),
-                "trainee_id": t.get("id"),
-            },
-        )
-
-    # ✅ recalcul dossier_status
-    t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
-
-    s["trainees"] = trainees
-    s.pop("stagiaires", None)
-    save_data(data)
-
+        app.logger.warning("admin_attachment_commit_failed")
+        flash(attachments.FAILED, "document_conversion_error")
+    else:
+        _after_deposit(result, doc_key, 1, False)
     return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
 
 
@@ -32673,58 +32634,15 @@ def admin_delete_doc_file(session_id: str, trainee_id: str, doc_key: str):
     if not t:
         abort(404)
 
-    training_type = _session_get(s, "training_type", "")
-    ensure_documents_schema_for_trainee(t, training_type, s)
-
-    # sécurité: n'accepte que les doc_key requis
-    if doc_key not in allowed_doc_keys_for_training(training_type, t):
-        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
-
-    docs = t.get("documents") or []
-    target = next((d for d in docs if d.get("key") == doc_key), None)
-    if not target:
-        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
-
-    file_token = (request.args.get("file_token") or "").strip()
-    existing_files = [x for x in (target.get("files") or []) if x]
-    if not existing_files:
-        tok = (target.get("file") or "").strip()
-        existing_files = [tok] if tok else []
-
-    if file_token:
-        tokens = [file_token] if file_token in existing_files else []
-    else:
-        tokens = list(existing_files)
-
-    # suppression fichiers sur disque
-    for tok in tokens:
-        try:
-            fp = _detokenize_path(tok)
-            if os.path.exists(fp):
-                _safe_remove_file(fp)
-        except Exception:
-            pass
-
-    # reset du doc
-    remaining = [x for x in existing_files if x not in tokens]
-    target["files"] = remaining
-    target["file"] = remaining[0] if remaining else ""
-    if not remaining:
-        target["status"] = "NON DÉPOSÉ"
-    # on garde le commentaire (pratique), ou tu peux le vider si tu préfères
-
-    t["updated_at"] = _now_iso()
-    append_trainee_history_event(t, "Document supprimé", f"{doc_key} · {len(tokens)} fichier(s) supprimé(s)", "action")
-
-    # recalcul dossier_status
-    t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
-
-    s["trainees"] = trainees
-    s.pop("stagiaires", None)
-    save_data(data)
-
+    try:
+        attachments.remove(sys.modules[__name__], s, t, doc_key, (request.args.get("file_token") or "").strip(),
+                           request.form.get("attachment_revision"))
+    except attachments.Changed:
+        flash(attachments.RELOAD, "document_conversion_error")
+    except Exception:
+        app.logger.warning("attachment_removal_unconfirmed")
+        flash("Suppression non confirmée. Rechargez la fiche avant de réessayer.", "document_conversion_error")
     return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
-
 
 
 
@@ -34543,38 +34461,36 @@ def api_docs_update(session_id: str, trainee_id: str):
     if field not in ("status", "comment"):
         return jsonify({"ok": False, "error": "invalid_field"}), 400
 
-    docs = t.get("documents") or []
-    for d in docs:
-        if d.get("key") == doc_key:
-            d[field] = value
-            break
+    expected = payload.get("attachment_revision")
+    if not isinstance(value, str) or not isinstance(doc_key, str):
+        return jsonify(ok=False, error="invalid_field"), 400
 
-    t["updated_at"] = _now_iso()
-    if field == "status":
-        append_trainee_history_event(t, "Statut document modifié", f"{doc_key} → {value}", "action")
-    elif field == "comment":
-        append_trainee_history_event(t, "Commentaire document modifié", f"{doc_key}", "action")
+    def review(current):
+        training, trainee = attachments.current(sys.modules[__name__], current, s, trainee_id)
+        doc = attachments.target(sys.modules[__name__], training, trainee, doc_key)
+        if expected != attachments.revision(doc):
+            raise attachments.Changed()
+        if field == "status" and value.strip().upper() == "CONFORME":
+            if any(not attachments.available(sys.modules[__name__], token) for token in attachments.tokens(doc)):
+                raise FileNotFoundError()
+        doc[field] = value
+        label = "Statut document modifié" if field == "status" else "Commentaire document modifié"
+        details = f"{doc_key} → {value}" if field == "status" else doc_key
+        attachments.finish(sys.modules[__name__], training, trainee, label, details)
+        complete = trainee["dossier_status"] == "complete"
+        planned = _docs_relance_planned_date(training, trainee, activated_on=(current.get("document_reminders_scheduler") or {}).get("activated_on"))
+        trainee["docs_relance_auto_planned_date"] = "" if complete or not planned else planned.isoformat()
+        if complete:
+            trainee["docs_relance_auto_sent_at"] = ""
+        return dict(ok=True, dossier_is_complete=complete, dossier_status=trainee["dossier_status"],
+                    docs_relance_auto_planned_date=trainee["docs_relance_auto_planned_date"])
 
-    # ✅ Synchronisation automatique du statut dossier
-    training_type = _session_get(s, "training_type", "")
-    dossier_complete = dossier_is_complete_total(t, training_type, _session_get(s, "date_start", ""))
-    t["dossier_status"] = "complete" if dossier_complete else "incomplete"
-    planned = _docs_relance_planned_date(s, t, activated_on=(data.get("document_reminders_scheduler") or {}).get("activated_on"))
-    t["docs_relance_auto_planned_date"] = "" if dossier_complete else (planned.isoformat() if planned else "")
-    if dossier_complete:
-        t["docs_relance_auto_sent_at"] = ""
-
-    # ✅ PERSISTENCE (sinon ça se perd au refresh)
-    s["trainees"] = trainees
-    s.pop("stagiaires", None)
-    save_data(data)
-
-    return jsonify({
-        "ok": True,
-        "dossier_is_complete": dossier_complete,
-        "dossier_status": t["dossier_status"],
-        "docs_relance_auto_planned_date": t.get("docs_relance_auto_planned_date") or "",
-    })
+    try:
+        return jsonify(_atomic_update_data(review))
+    except attachments.Changed:
+        return jsonify(ok=False, error=attachments.RELOAD), 409
+    except FileNotFoundError:
+        return jsonify(ok=False, error="Un fichier est vide ou introuvable. Contrôlez la pièce avant de la valider."), 409
 
 # =========================
 # Deliverables required (fin de formation)
@@ -35520,12 +35436,8 @@ def _prepare_public_space_record(s, t, first_login_at):
 
     # Livret 2 is a technical upload separate from the standard required documents.
     is_vae = (training_type or "").strip().upper() == "DIRIGEANT VAE"
-    livret = next((doc for doc in (t.get("documents") or [])
-                   if isinstance(doc, dict) and doc.get("key") == "livret_2"), None) if is_vae else None
     ensure_documents_schema_for_trainee(t, training_type, s)
     if is_vae:
-        if livret is not None:
-            t["documents"].append(livret)
         _ensure_livret2_document_entry(t)
         _ensure_complementary_documents_entry(t)
         _ensure_public_complementary_documents_upload_entry(t)
@@ -36145,22 +36057,13 @@ def admin_upload_identity_photo(session_id: str, trainee_id: str):
         return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
 
     try:
-        stored = _store_file(session_id, trainee_id, "identity_photo", f)
+        identity_photos.save_portrait(sys.modules[__name__], s, trainee_id, identity_photos.revision(t),
+                                      identity_photos.prepare_portrait(f), "upload")
+    except (attachments.Changed, identity_photos.PhotoConflict):
+        flash(attachments.RELOAD, "document_conversion_error")
     except Exception:
-        return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
-
-    token = _tokenize_path(stored)
-
-    # ✅ on sauvegarde le token dans le stagiaire
-    t["identity_photo"] = token
-    t.pop("identity_photo_original", None)
-    t.pop("identity_photo_crop", None)
-    t["updated_at"] = _now_iso()
-
-    s["trainees"] = trainees
-    s.pop("stagiaires", None)
-    save_data(data)
-
+        app.logger.warning("portrait_commit_unconfirmed")
+        flash(attachments.FAILED, "document_conversion_error")
     return redirect(url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id))
 
 
@@ -36417,112 +36320,19 @@ def public_doc_upload(token: str, doc_key: str):
         checked = trainee_checks.check_documents(file_bytes, doc_key, target.get("label", ""),
                                                  os.path.join(PERSIST_DIR, "document_checks.sqlite3"), token, previous_files)
 
-    # ✅ stockage du fichier
-    session_id = s.get("id")
-    trainee_id = t.get("id")
-
-    # ✅ MAJ du doc: on APPEND dans files (sans écraser)
-    original_name = ""
-    for d in docs:
-        if d.get("key") == doc_key:
-            cur_files = d.get("files")
-            if not isinstance(cur_files, list):
-                cur_files = []
-
-            # compat: si un ancien "file" existe mais pas dans files, on le garde
-            old = (d.get("file") or "").strip()
-            if old and old not in cur_files:
-                cur_files.append(old)
-
-            cur_status = (d.get("status") or "").strip().upper()
-            if cur_status in ("NON CONFORME", "NON_CONFORME"):
-                cur_files = []
-            max_files = 2 if doc_key == "id" else (-1 if doc_key in {"livret_2", "complementary_documents"} else 1)
-            if max_files < 0:
-                files_to_store = prepared_files
-            else:
-                remaining_slots = max(max_files - len(cur_files), 0)
-                files_to_store = prepared_files[:remaining_slots] if remaining_slots else []
-            if not files_to_store:
-                return redirect(url_for("public_trainee_space", token=token))
-
-            analyses = {key: value for key, value in (d.get("auto_checks") or {}).items() if key in cur_files}
-            for index, f in enumerate(files_to_store):
-                if not original_name:
-                    original_name = secure_filename(f.filename or "document")
-                stored = _store_file(session_id, trainee_id, "public_documents", f)
-                new_token = _tokenize_path(stored)
-                cur_files.append(new_token)
-                analyses[new_token] = {**checked["results"][index], "checked_at": checked["checked_at"]}
-
-            # on garde le premier fichier dans "file" (pour compat template/admin)
-            d["files"] = cur_files
-            d["file"] = cur_files[0] if cur_files else ""
-            d["auto_checks"] = analyses
-            d["auto_check_summary"] = {**checked["summary"], "checked_at": checked["checked_at"], "files": list(cur_files)}
-
-            cur = (d.get("status") or "").strip().upper()
-            if cur in ("", "NON DÉPOSÉ", "NON DEPOSE", "NON_DEPOSE") or cur_status in ("NON CONFORME", "NON_CONFORME"):
-                d["status"] = "A CONTRÔLER"
-            if d.get("status") == "A CONTROLER":
-                d["status"] = "A CONTRÔLER"
-            break
-
-    t["updated_at"] = _now_iso()
-    t["dossier_status"] = "complete" if dossier_is_complete_total(t, training_type, _session_get(s, "date_start", "")) else "incomplete"
-
-    # ✅ persistance
-    s["trainees"] = _session_trainees_list(s)
-    s.pop("stagiaires", None)
-    save_data(data)
-
-    if doc_key == "complementary_documents":
-        if not isinstance(t.get("vae_action_dates"), dict):
-            t["vae_action_dates"] = {}
-        t["vae_action_dates"]["complementary_documents_received"] = _now_paris_label()
-        _mark_complementary_documents_to_control(t)
-        target["status"] = "A CONTRÔLER"
-        _sync_complementary_document_tokens_from_document(t, target)
-        trainee_display_name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
-        add_admin_notification(
-            data,
-            f"VAE complément déposé par {trainee_display_name}",
-            meta={
-                "type": "vae_complementary_documents_upload",
-                "session_id": s.get("id"),
-                "trainee_id": t.get("id"),
-            },
-        )
-        _notify_scotia_complementary_documents(t, s, len(files_to_store), "l'espace candidat")
-        save_data(data)
-
-    if doc_key == "livret_2":
-        if not isinstance(t.get("vae_action_dates"), dict):
-            t["vae_action_dates"] = {}
-        t["vae_action_dates"]["livret_2_received"] = datetime.date.today().strftime("%d/%m/%Y")
-        view = vae_status_view("livret_2_analysis")
-        t["vae_status"] = view["key"]
-        t["vae_status_label"] = view["label"]
-        _notify_vae_status_change(t, "livret_2_analysis")
-        trainee_display_name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
-        add_admin_notification(
-            data,
-            f"VAE Livret 2️⃣ Déposé par {trainee_display_name}",
-            meta={
-                "type": "vae_livret_2_upload",
-                "session_id": s.get("id"),
-                "trainee_id": t.get("id"),
-            },
-        )
-        save_data(data)
-
-    # ✅ IMPORTANT: on renvoie l’info au GET (pour popup + scroll ensuite)
-    return redirect(url_for(
-        "public_trainee_space",
-        token=token,
-        uploaded=doc_key,
-        fname=original_name
-    ))
+    try:
+        result = attachments.store(sys.modules[__name__], s, t, doc_key, prepared_files, public=token, checked=checked)
+    except attachments.Changed:
+        failure = trainee_checks.invalid_file(attachments.RELOAD)
+    except Exception:
+        app.logger.warning("public_attachment_commit_failed")
+        failure = trainee_checks.invalid_file(attachments.FAILED)
+    else:
+        _after_deposit(result, doc_key, len(prepared_files), True)
+        return redirect(url_for("public_trainee_space", token=token, uploaded=doc_key,
+                                fname=secure_filename(prepared_files[0].filename or "document")))
+    session["document_upload_error"] = {**failure, "doc_key": doc_key}
+    return redirect(url_for("public_trainee_space", token=token) + "#doc_" + doc_key)
 
 
 @app.post("/espace/<token>/documents/candidate_info_sheet/validate")
@@ -42186,6 +41996,7 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         if token and token not in file_tokens:
             file_tokens.insert(0, token)
         d["file_tokens"] = file_tokens
+        d["attachment_revision"] = attachments.revision(d)
 
     # deliverables view
     deliverables_view = []

@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
+import attachment_audit
 import billing_review
 import quality_sepa
 from digiforma_duration import duration_seconds
@@ -757,6 +758,13 @@ def analyze(host, data, now, bank, chorus, backup_hours, *, sepa=None, bank_at=N
         if capacity and count > capacity:
             note((sid,), GROUP, "Capacité dépassée", f"{count} inscriptions pour {capacity} places. Vérifier les changements de session.", 1)
         subset["sessions"].append(dict(s, trainees=people, stagiaires=[]))
+    if getattr(host, "PERSIST_DIR", None):
+        try:
+            attachment_audit.audit(host.PERSIST_DIR, tenant, registrations, active_keys - ambiguous, note, metrics)
+        except (OSError, RuntimeError, *DATA_ERRORS):
+            metrics["unreadable"] += 1
+            note((), DOC, "Contrôle des pièces incomplet", "Vérifier la lecture des fichiers.", 1, kind="attachment")
+
     for keys in seen_contacts.values():
         if len(keys) > 1:
             for key in keys:

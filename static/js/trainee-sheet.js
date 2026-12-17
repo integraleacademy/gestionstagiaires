@@ -994,14 +994,16 @@ function updateDocsRelanceState(status, plannedDateIso){
       const traineeId = docsTable.getAttribute("data-trainee-id");
 
       async function saveDoc(key, field, value){
+        const row = Array.from(docsTable.querySelectorAll("tr[data-doc-key]")).find(el => el.dataset.docKey === key);
+        const attachment_revision = row?.dataset.attachmentRevision;
         const res = await fetch(`/api/sessions/${sessionId}/stagiaires/${traineeId}/documents/update`, {
           method:"POST",
           headers: {"Content-Type":"application/json"},
-          body: JSON.stringify({ key, field, value })
+          body: JSON.stringify({ key, field, value, attachment_revision })
         });
         const data = await res.json().catch(()=> ({}));
         if(!res.ok || data.ok === false){
-          throw new Error(data.error || "save_doc_failed");
+          throw new Error(res.status === 409 && data.error || "Enregistrement non confirmé. Rechargez la fiche.");
         }
         if(data?.dossier_status){
           setDossierPill(data.dossier_status);
@@ -1082,7 +1084,7 @@ function updateDocsRelanceState(status, plannedDateIso){
               sel.value = previousValue;
               updateDocPill(tr, previousValue);
               updateDocumentsHeaderButtonState();
-              alert("Erreur sauvegarde document");
+              alert(e.message);
             }
           });
           sel.setAttribute("data-prev-value", sel.value || "");
@@ -1147,7 +1149,12 @@ function updateDocsRelanceState(status, plannedDateIso){
         docCommentSave.addEventListener("click", async ()=>{
           if(!activeDocKey) return;
           const value = (docCommentInput?.value || "").toString();
-          await saveDoc(activeDocKey, "comment", value);
+          try {
+            await saveDoc(activeDocKey, "comment", value);
+          } catch (error) {
+            alert(error.message);
+            return;
+          }
           if(activeDocButton) activeDocButton.setAttribute("data-comment", value);
           if(activeDocRow){
             const preview = activeDocRow.querySelector(".doc-comment-preview");

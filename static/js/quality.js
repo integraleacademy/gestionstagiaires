@@ -138,7 +138,7 @@ if (typeof document !== 'undefined') {
     for(const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
     $('priority').disabled=tab==='priority'||tab==='explained';
     $('priority').value=tab==='priority'?'1':tab==='explained'?'4':'';
-    $('heading').textContent=({activity:'Écarts avec activité',calendar:'Présence à confirmer',priority:'Priorité haute',all:'Dossiers à vérifier',crm:'Comparaison CRM',explained:'Écarts expliqués · hors alertes'})[tab];
+    $('heading').textContent=({attachment:'Portraits et documents à vérifier',activity:'Écarts avec activité',calendar:'Présence à confirmer',priority:'Priorité haute',all:'Dossiers à vérifier',crm:'Comparaison CRM',explained:'Écarts expliqués · hors alertes'})[tab];
     filter();
   }
   function update() {
@@ -148,6 +148,7 @@ if (typeof document !== 'undefined') {
     $('qPriority').textContent=report.priority;
     $('levels').textContent=report.priority+' en priorité · '+rows.filter(r=>r.priority===2).length+' à vérifier · '+rows.filter(r=>r.priority===3).length+' en suivi';
     const resolved=(report.explained || []).length;
+    $('attachments').textContent='Fichiers à vérifier ('+rows.filter(r=>r.kind==='attachment').length+' signalements)';
     $('explained').hidden=!resolved;
     $('explained').textContent='Écarts expliqués ('+resolved+')';
     $('orders').textContent=report.sepa==='lu' ?
@@ -165,6 +166,7 @@ if (typeof document !== 'undefined') {
     $('subtitle').textContent=count(s.sessions,'session')+' · '+count(s.enrolled,'inscription')+' · '+s.ended+' période'+(s.ended>1?'s terminées':' terminée');
     $('asof').textContent='Dernier contrôle le '+time(report.generated);
     const bullets=[
+      'Portraits et documents · '+(s.attachment_checked||0)+' fichiers liés contrôlés, '+(s.attachment_broken||0)+' vides ou indisponibles. '+(s.attachment_candidates||0)+' fichiers à rapprocher sur '+(s.attachment_cases||0)+' dossiers actifs. Les anciennes versions sont possibles. Aucun rattachement automatique.',
       s.archived+' inscriptions en archives incluses. '+s.cancelled+' annulations et '+s.withdrawn+' interruptions hors cumul. '+s.unreadable+' contrôle(s) incomplet(s).',
       'Facturation suivie à partir du '+date(report.start)+'. '+s.legacy+' inscriptions terminées antérieures à cette date. Hors VAE, ces dossiers sont à reconstituer séparément.',
       'Qonto · '+report.bank+' le '+time(report.bank_at)+' · '+report.bank_size+' pièces lues, '+s.matched+' références rapprochées, '+s.unmatched+' non retrouvées. Comparaison des statuts et paiements de factures, hors rapprochement du relevé bancaire.',

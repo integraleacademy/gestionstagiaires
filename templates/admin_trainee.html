@@ -2304,7 +2304,7 @@
           {% set has_status_source = has_file or candidate_sheet_saved %}
           {% set cur = (d.status or ("A CONTRÔLER" if has_status_source else "NON DÉPOSÉ")) %}
 
-          <tr data-doc-key="{{ d.key }}">
+          <tr data-doc-key="{{ d.key }}" data-attachment-revision="{{ d.attachment_revision }}">
             <td style="font-weight:800;">
               {{ d.label }}{% if d.optional|default(false) and not d.key.startswith("ssiap3_") %} <span class="badge" style="margin-left:8px;">Facultatif</span>{% endif %}
               {% if d.key in ["certificat_medical_ssiap", "certificat_medical_ssiap_afc"] %}
@@ -2383,6 +2383,7 @@
           <form method="post"
                 action="{{ url_for('admin_delete_doc_file', session_id=session.id, trainee_id=trainee.id, doc_key=d.key, file_token=ft) }}"
                 onsubmit="return confirm('Supprimer ce fichier ?');">
+            <input type="hidden" name="attachment_revision" value="{{ d.attachment_revision }}">
             <button class="btn btn-danger document-file-action" type="submit">🗑️ Supprimer</button>
           </form>
         {% endif %}
@@ -2747,7 +2748,7 @@
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261217-parcours') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261217-documents-v2') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 
