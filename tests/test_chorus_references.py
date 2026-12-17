@@ -101,14 +101,20 @@ class ReferenceTests(unittest.TestCase):
                 self.assertNotIn('portal', row)
                 self.assertFalse(any(i.get('trackingId') for i in items))
 
-    def test_reissue_on_deposit_day_requires_validated_original_and_siret(self):
+    def test_redeposit_date_cannot_replace_the_invoice_date(self):
         self.publish(deposit(), deposit(2, issued='2026-03-02', status='Déposée'))
         row = local()
         portal.annotate(self.db, [row])
-        self.assertEqual(row['portal']['id'], '2')
-        self.assertEqual(row['issued'], '2026-02-20')
-        for other in (local(number='OTHER'), local(siret='', commitment='BC-10'),
-                      local(state='draft'), local(qontoId=None)):
+        self.assertEqual(row['portal']['id'], '1')
+        self.assertIn('Date de facture', row['portalConflict'])
+        row['reference'] = 'EX-07_V2'
+        portal.annotate(self.db, [row])
+        self.assertNotIn('portal', row)
+        self.assertIn('Date de facture', row['portalConflict'])
+
+    def test_reference_still_requires_final_invoice_and_recipient(self):
+        self.publish(deposit(), deposit(2, status='Déposée'))
+        for other in (local(siret=''), local(state='draft'), local(qontoId=None)):
             other['reference'] = 'EX-07_V2'
             portal.annotate(self.db, [other])
             self.assertNotIn('portal', other)

@@ -136,6 +136,9 @@ def compare(local, item, rejected=None):
         return 'Facture non définitive'
     if local.get('total') != item['total']:
         return 'Montant TTC différent'
+    # A redépôt changes the submission date, not the original invoice date.
+    if local.get('issued') != item['issued']:
+        return 'Date de facture différente ou absente'
     siret = re.sub(r'[.\s-]', '', str(local.get('siret') or ''))
     if siret and siret != item['siret']:
         return 'SIRET différent'
@@ -152,11 +155,6 @@ def compare(local, item, rejected=None):
         if (item['commitment'] and rejected['commitment']
                 and item['commitment'].casefold() != rejected['commitment'].casefold()):
             return 'Engagement différent du dépôt précédent'
-    if local.get('issued') != item['issued']:
-        # Some resubmissions carry the new deposit day as supplier date.
-        # Allow that only after a verified rejection, with the exact SIRET.
-        if not (rejected and siret and item['issued'] == item['deposited']):
-            return 'Date de facture différente ou absente'
     return ''
 
 
