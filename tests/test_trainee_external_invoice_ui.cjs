@@ -38,7 +38,8 @@ function setup() {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/payment-balance.js'), 'utf8'), context);
   for (const name of ['statusFromRatio', 'paymentBadge', 'canonicalInvoiceEntry', 'lineHasExternalInvoice', 'lineHasGeneratedInvoice',
     'lineAmount', 'linePaid', 'lineRemaining', 'linePaymentStatus', 'invoiceStatusLabel',
-    'invoiceBadge', 'badge', 'renderInvoiceModalContent', 'openGenerateInvoiceModal',
+    'invoiceBadge', 'badge', 'canCreateInvoice', 'invoiceActionText', 'lineCountsAsInvoiced',
+    'firstInvoiceToGenerate', 'updateQuickInvoiceAction', 'renderInvoiceModalContent', 'openGenerateInvoiceModal',
     'createCurrentInvoice', 'financePaymentRows', 'chorusToggle', 'renderChorusControls', 'render']) {
     vm.runInContext(source(name), context);
   }
@@ -182,7 +183,7 @@ test('the trainee sheet issues the chosen company invoice and reloads the billab
   const ui = setup();
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/invoice-amount.js'), 'utf8'), ui);
   for (const name of ['isOtherFinancingLine', 'invoiceRecipientFields', 'getInvoiceRecipientPayload',
-    'renderQontoSuccess', 'firstInvoiceToGenerate', 'updateQuickInvoiceAction']) {
+    'renderQontoSuccess']) {
     vm.runInContext(source(name), ui);
   }
 
@@ -241,4 +242,49 @@ test('drafts block duplicate generation without inflating issued totals', () => 
   assert.equal(ui.lineCountsAsInvoiced({qontoDraftId:'A'}), false);
   assert.equal(ui.lineCountsAsInvoiced({...draft, invoiceStatus:'finalized'}), true);
   assert.equal(ui.lineCountsAsInvoiced({invoiceStatus:'external_generated'}), true);
+});
+
+test('personal supplement is an independent action for the unbilled cents only', () => {
+  const ui = setup();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/invoice-amount.js'), 'utf8'), ui);
+  const original = {id:'base', financingType:'PERSONNEL', financingRef:'legacy', amount:3605.20,
+    invoiceStatus:'sent', qontoInvoiceId:'invoice', qontoInvoiceNumber:'TEST-1',
+    qonto_invoice:{total_amount_cents:360520, paid_amount_cents:20000}};
+  const remainder = {id:'base_p2', financingType:'PERSONNEL', financingRef:'legacy', amount:194.80,
+    invoicePartIndex:2, fundingTotalCents:380000, invoiceStatus:'not_invoiced'};
+  Object.assign(ui, {
+    currentLine:remainder, currentLines:[original, remainder], quickGenerateBtn:{},
+    qontoInfoCompletionUrl:()=>'', defaultFirstDebitDate:()=>'', debitCutoffDate:()=>'',
+    label:status=>status, invoiceRecipientFields:()=>'', computeFinance:()=>({resteAFacturer:194.80}),
+  });
+  ui.document.querySelector = () => null;
+  ui.updateQuickInvoiceAction();
+  assert.equal(ui.quickGenerateBtn.disabled, false);
+  assert.match(ui.quickGenerateBtn.textContent, /Facture complémentaire \(194\.80\)/);
+  assert.equal(ui.firstInvoiceToGenerate().id, 'base_p2');
+  ui.render(ui.currentLines);
+  assert.match(ui.box.innerHTML, /data-create="base_p2"/);
+  assert.doesNotMatch(ui.box.innerHTML, /data-create="base"/);
+  const modal = ui.renderInvoiceModalContent(remainder);
+  assert.match(modal, /TEST-1 \(3605\.20\)/);
+  assert.match(modal, /Facturer le solde \(194,80/);
+  assert.match(modal, /max="194\.80"/);
+  assert.equal(vm.runInContext('InvoiceAmount.selectedCents(currentLine)', ui), 19480);
+  const review = vm.runInContext('InvoiceAmount.confirmation(currentLine)', ui);
+  assert.match(review.question, /facture complémentaire de 194,80/);
+  for (const blocked of [{generationInProgress:true}, {registrationCancelled:true}, {fundingConflict:true}]) {
+    ui.currentLines = [original, {...remainder, ...blocked}];
+    assert.equal(ui.firstInvoiceToGenerate(), undefined);
+    ui.render(ui.currentLines);
+    assert.doesNotMatch(ui.box.innerHTML, /data-create=/);
+  }
+  ui.currentLines = [original, {...remainder, qontoInvoiceId:'new', invoiceStatus:'draft'}];
+  ui.updateQuickInvoiceAction();
+  assert.equal(ui.quickGenerateBtn.textContent, 'Voir le brouillon Qonto');
+  assert.equal(ui.firstInvoiceToGenerate(), undefined);
+  ui.currentLines[1].invoiceStatus = 'finalized';
+  ui.computeFinance = () => ({resteAFacturer:0});
+  ui.updateQuickInvoiceAction();
+  assert.equal(ui.quickGenerateBtn.disabled, true);
+  assert.match(ui.quickGenerateBtn.textContent, /Toutes les factures/);
 });

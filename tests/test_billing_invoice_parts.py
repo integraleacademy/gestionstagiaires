@@ -229,3 +229,97 @@ def test_split_draft_with_wrong_remote_total_cannot_be_finalized(billing):
     provider['test-1']['total_amount']['value'] = '1254.00'
     assert client.post('/api/billing/finalize', json={'lineId': line['id']}).status_code == 200
     assert len(provider) == 1
+
+
+def personal_invoice_then_funding_increase(client):
+    data = app.load_data()
+    session = data['sessions'][0]
+    session.update(training_type='DIRIGEANT VAE', date_start='2026-01-01', date_end='2026-12-31')
+    session['trainees'][0].update(training_price=3800, other_amount=0, personal_amount=3605.20, cpf_amount=194.80)
+    app.save_data(data)
+    original, = rows(client)
+    assert draft(client, original).status_code == 200
+    assert client.post('/api/billing/finalize', json={'lineId': original['id']}).status_code == 200
+    data = app.load_data()
+    base, = data['billing_lines']
+    assert not base.get('invoicePartIndex')
+    base.update(qonto_amount_paid_cents=20000, paymentStatus='partially_paid',
+                qontoBankTransfers=[{'id': 'transfer', 'status': 'completed', 'amount_cents': 20000}])
+    data['sessions'][0]['trainees'][0].update(personal_amount=3800, cpf_amount=0)
+    app.save_data(data)
+    return app.load_data()['billing_lines'][0]
+
+
+def test_personal_funding_increase_after_full_invoice(billing):
+    client, provider = billing
+    base = personal_invoice_then_funding_increase(client)
+    url = '/api/billing/trainee/T/session/S?local=1'
+    sheet = client.get(url).get_json()
+    original, balance = sheet['lines']
+    assert [row['id'] for row in rows(client)] == [base['id'], base['id'] + '_p2']
+    assert original['id'] == base['id'] and original['amount'] == 3605.20
+    assert original['qontoInvoiceNumber'] == 'TEST-1'
+    assert balance['invoicePartIndex'] == 2 and balance['amountTTC'] == 194.80
+    assert balance['fundingTotalCents'] == 380000 and balance['mandateAvailableCents'] == 19480
+    assert not balance['qontoInvoiceId'] and not balance['qontoBankTransfers']
+    assert not balance['directDebitInstallments'] and not balance['paymentPlan']
+    assert sheet['financial_summary']['invoiced_total_cents'] == 360520
+    assert sheet['financial_summary']['paid_total_cents'] == 20000
+    assert sheet['financial_summary']['remaining_total_cents'] == 360000
+    assert app.load_data()['billing_lines'] == [base]
+    assert draft(client, balance, invoiceAmountCents=380000).status_code == 400
+    assert draft(client, balance, expectedAmountCents=19481).status_code == 400
+    assert len(provider) == 1
+    assert draft(client, balance, expectedAmountCents=19480, invoiceAmountCents=19480).status_code == 200
+    payload = app.create_qonto_invoice.call_args.args[0]
+    item, = payload['items']
+    assert 'TEST-1' in item['description'] and 'complémentaire' in item['description']
+    assert item['title'].startswith('Facture complémentaire') and len(item['title']) <= 40
+    assert not draft(client, balance).json['ok']
+    assert client.post('/api/billing/finalize', json={'lineId': balance['id']}).status_code == 200
+    final = client.get(url).get_json()
+    assert [(row['qontoInvoiceNumber'], row['amount']) for row in final['lines']] == [
+        ('TEST-1', 3605.20), ('TEST-2', 194.80)]
+    assert [x['total_amount']['value'] for x in provider.values()] == ['3605.20', '194.80']
+    assert final['financial_summary']['invoiced_total_cents'] == 380000
+    assert final['financial_summary']['paid_total_cents'] == 20000
+    assert final['financial_summary']['remaining_total_cents'] == 360000
+    data = app.load_data()
+    assert data['billing_lines'][0] == base
+    person = data['sessions'][0]['trainees'][0]
+    person['personal_amount'] = 3800.01
+    assert [l['amount'] for l in app._billing_lines(data)] == [3605.20, 194.80, 0.01]
+    for amount in (3605.20, 0):
+        person['personal_amount'] = amount
+        assert [l['qontoInvoiceNumber'] for l in app._billing_lines(data)] == ['TEST-1', 'TEST-2']
+
+
+def test_changed_personal_balance_rejects_old_confirmation(billing):
+    client, provider = billing
+    personal_invoice_then_funding_increase(client)
+    _, balance = rows(client)
+    data = app.load_data()
+    data['sessions'][0]['trainees'][0]['personal_amount'] = 3700
+    app.save_data(data)
+    assert draft(client, balance, expectedAmountCents=19480, invoiceAmountCents=19480).status_code == 400
+    assert rows(client)[-1]['amount'] == 94.80
+    data = app.load_data()
+    data['sessions'][0]['trainees'][0]['personal_amount'] = 3605.20
+    app.save_data(data)
+    assert len(rows(client)) == 1
+    assert not draft(client, balance).json['ok']
+    assert len(provider) == 1
+
+
+@pytest.mark.parametrize('change', [
+    {'invoiceStatus': 'draft'}, {'invoiceStatus': 'cancelled'}, {'invoiceStatus': 'control'},
+    {'invoiceStatus': 'external_generated'}, {'qonto_status': 'canceled'}, {'generationInProgress': True},
+    {'creditNoteStatus': 'requested'}, {'qontoCreditNoteId': 'cn'}, {'qontoInvoiceId': ''},
+    {'qonto_total_amount_cents': None}, {'qonto_total_amount_cents': 0},
+    {'qonto_total_amount_cents': 380001},
+])
+def test_no_automatic_complement_without_reliable_issued_invoice(change):
+    row = dict(qontoInvoiceId='invoice', invoiceStatus='sent', qonto_total_amount_cents=360520)
+    row.update(change)
+    source = {'amount': 3800, 'type': 'PERSONNEL'}
+    assert list(app.billing_invoice_parts.sources(source, 'base', {'base': row}, 380000)) == [(source, 'base', row)]

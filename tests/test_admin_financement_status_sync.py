@@ -325,8 +325,10 @@ process.stdout.write(JSON.stringify({{paid, unpaid, unknown}}));
         )[0])
 
         self.assertIn("const remainingToInvoice=Number(computeFinance(currentLines).resteAFacturer||0);", template)
-        self.assertIn("const hasUnrepresentedInvoice=remainingToInvoice>0.01;", template)
-        self.assertIn("⚠ Facture à générer : actualiser les financements", template)
+        self.assertIn("const hasUnrepresentedInvoice=Math.round(remainingToInvoice*100)>0;", template)
+        self.assertNotIn("actualiser les financements", template)
+        self.assertIn("Vérifier les factures", template)
+        self.assertIn("Voir le brouillon Qonto", template)
 
 
 if __name__ == "__main__":

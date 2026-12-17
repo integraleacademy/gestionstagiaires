@@ -10,7 +10,7 @@ const InvoiceAmount = (() => {
     const available = availableCents(line);
     return `<fieldset class="invoice-amount-choice"><legend>Montant à facturer</legend>
       <div class="invoice-amount-options">
-        <label><input type="radio" name="invoicePortion" value="full" checked> Tout facturer (${money(available)})</label>
+        <label><input type="radio" name="invoicePortion" value="full" checked> ${line.invoicePartIndex > 1 ? "Facturer le solde" : "Tout facturer"} (${money(available)})</label>
         <label><input type="radio" name="invoicePortion" value="partial"> Facturer une partie</label>
       </div>
       <div class="invoice-amount-entry" id="partialAmountFields" hidden>
@@ -38,7 +38,9 @@ const InvoiceAmount = (() => {
     }
     const remaining = availableCents(line) - cents;
     return {
-      question: `Créer une facture Qonto de ${money(cents)} TTC ?`,
+      question: line.invoicePartIndex > 1 && line.financingType === 'PERSONNEL'
+        ? `Créer une facture complémentaire de ${money(cents)} TTC dans Qonto ?`
+        : `Créer une facture Qonto de ${money(cents)} TTC ?`,
       help: remaining > 0 ? `${money(remaining)} resteront disponibles pour une prochaine facture.` : 'Cette facture couvre tout le montant disponible.',
     };
   }

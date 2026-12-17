@@ -60,7 +60,7 @@
 </div>
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
-<script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261207-parts') }}"></script>
+<script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
 <script>
 const fmtMoney = n => new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(Number(n||0));
 const fmtMoneyCents = cents => fmtMoney(Number(cents||0)/100);

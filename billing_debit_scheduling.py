@@ -129,6 +129,10 @@ def snapshot(line):
     if not isinstance(line, dict):
         raise ValueError("Le contexte du financement est invalide.")
     values = {key: line.get(key) for key in _BUSINESS_FIELDS}
+    # A linked invoice stays fixed when its financing increases. Invalidate
+    # a pending confirmation even if the original invoice amount is unchanged.
+    if line.get("fundingTotalCents") is not None:
+        values["fundingTotalCents"] = line["fundingTotalCents"]
     transfers = line.get("qontoBankTransfers")
     if transfers is None:
         transfers = []

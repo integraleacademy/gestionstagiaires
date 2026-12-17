@@ -43048,6 +43048,7 @@ def qonto_formation_invoice_name(formation_name: Any) -> str:
 
 def _qonto_invoice_item_text(
     description: Optional[str], formation_name: Optional[str], part_index: Optional[int] = None,
+    *, supplement: bool = False,
 ) -> Dict[str, str]:
     description = description or qonto_formation_invoice_name(formation_name)
     title = description
@@ -43055,7 +43056,8 @@ def _qonto_invoice_item_text(
         title = qonto_formation_invoice_name(formation_name)
         if part_index:
             course = (formation_name or title).strip()
-            title = f"Facture partielle n° {part_index} · {course}"
+            prefix = "Facture complémentaire" if supplement else f"Facture partielle n° {part_index}"
+            title = f"{prefix} · {course}"
         if len(title) > QONTO_INVOICE_ITEM_TITLE_MAX:
             title = title[:QONTO_INVOICE_ITEM_TITLE_MAX - 1].rstrip() + "…"
     return {"title": title, "description": description}
@@ -43065,6 +43067,9 @@ def qonto_invoice_item_label(line: Dict[str, Any]) -> str:
     formation = qonto_formation_invoice_name(line.get('formationName') or 'Formation')
     trainee_name = f"{line.get('traineeFirstName','')} {line.get('traineeLastName','')}".strip()
     label = f"Formation {formation} - {trainee_name} - Session du {fr_date(line.get('dateStart'))} au {fr_date(line.get('dateEnd') or line.get('dateStart'))}"
+    if "supplementOf" in line:
+        original = f" à la facture n° {line['supplementOf']}" if line["supplementOf"] else ""
+        return f"{label} · Facture complémentaire{original}"
     if line.get("invoicePartIndex"):
         return f"{label} · Facture partielle n° {line['invoicePartIndex']}"
     return label
@@ -45466,10 +45471,13 @@ def buildBillingLinesFromSessions(
                     'description': f"Formation {item_name} - {trainee.get('first_name','')} {trainee.get('last_name','')} - {financing.get('label') or financing['type']}",
                     'vatRate': _money(trainee.get('qonto_vat_rate') if trainee.get('qonto_vat_rate') not in (None, '') else 0),
                 }
+                if "fundingTotalCents" in financing:
+                    line["fundingTotalCents"] = financing["fundingTotalCents"]
+                if "supplementOf" in financing:
+                    line["supplementOf"] = financing["supplementOf"]
                 if financing.get("invoicePartIndex"):
                     line.update({
                         "invoicePartIndex": financing["invoicePartIndex"],
-                        "fundingTotalCents": financing["fundingTotalCents"],
                         "invoicePartCents": persisted.get("invoicePartCents"),
                         "reservedInvoicePartCents": persisted.get("reservedInvoicePartCents"),
                         "amountHT": float(billing_invoice_parts.net_amount(money_value_to_cents(line["amount"]), line["vatRate"])),
@@ -47029,6 +47037,7 @@ def _issue_billing_invoice(data, current, payment_plan_payload, choice, displaye
                      else (round(amount_ttc / (1 + vat_rate / 100), 2) if vat_rate else amount_ttc))
         item_text = _qonto_invoice_item_text(
             qonto_invoice_item_label(current), current.get('formationName'), current.get('invoicePartIndex'),
+            supplement='supplementOf' in current,
         )
         q_payload = {
             'client_id': q_client_id,

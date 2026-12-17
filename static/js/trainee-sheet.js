@@ -1670,7 +1670,11 @@ function updateDocsRelanceState(status, plannedDateIso){
   }
   document.addEventListener('visibilitychange',()=>scheduleLocalTraineePoll(!document.hidden));
   window.refreshQontoInvoiceHistory = () => load().catch(e=>{ box.innerHTML = `<div class="qonto-error">${esc(e.message)}</div>`; });
-  window.addEventListener('qonto-billing-refresh', window.refreshQontoInvoiceHistory);
+  window.addEventListener('qonto-billing-refresh', async () => {
+    // A read started before autosave can still return the old allocation.
+    if (billingLoadPromise) await billingLoadPromise.catch(() => {});
+    await window.refreshQontoInvoiceHistory();
+  });
   function paymentStatusLabel(status){return ({not_applicable:'Non applicable',partially_paid:'Partiellement payé',paid:'Payé',partial:'Paiement partiel',failed:'Rejeté',unpaid:'Non payé',draft:'Brouillon',canceled:'Annulée',cancelled:'Annulée',unknown:'Inconnu',pending:'En attente'}[String(status||'').toLowerCase()]||status||'Inconnu');}
 
   function mandateState(lines){
@@ -1805,7 +1809,16 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   function renderInvoiceModalContent(line, created=false, paymentPlan=null){
     if(lineHasExternalInvoice(line))return `<div class="billing-modal-head"><h2>Facture générée ailleurs</h2><button class="billing-modal-close" type="button" data-modal-close aria-label="Fermer">✕</button></div><div class="billing-modal-existing">Cette facture est déjà enregistrée comme générée ailleurs. Aucune nouvelle facture n’est nécessaire.</div><p>Le téléchargement sera disponible après rattachement de la facture Qonto.</p><div class="billing-modal-actions"><button type="button" class="btn btn-outline" data-modal-close>Fermer</button></div>`;
     const vat=Number(line.vatRate||0), totalTtc=Number(line.amountTTC||line.amount||0), totalHt=vat?totalTtc/(1+vat/100):totalTtc, totalTva=totalTtc-totalHt, hasInvoice=!!(line.qontoInvoiceId||line.qontoDraftId), completionUrl=qontoInfoCompletionUrl(line), completionButton=completionUrl?`<a class="btn btn-outline" href="${esc(completionUrl)}" data-qonto-info-completion>Compléter les informations</a>`:'';
-    return `<div class="billing-modal-head"><div><h2>Vérification avant création Qonto</h2><div class="muted">Contrôlez les informations, puis confirmez simplement la création de la facture définitive avec le mode de paiement sélectionné.</div><span class="billing-modal-step">Étape 1 · Récapitulatif</span></div><button class="billing-modal-close" type="button" data-modal-close aria-label="Fermer">✕</button></div>${hasInvoice?'<div class="billing-modal-existing">Une facture existe déjà pour cette ligne.</div>':''}
+    const supplement = !hasInvoice && line.financingType === 'PERSONNEL' && line.invoicePartIndex > 1;
+    const previous = supplement ? currentLines.filter(row =>
+      row.financingType === line.financingType && row.financingRef === line.financingRef &&
+      (row.invoicePartIndex || 1) < line.invoicePartIndex && lineCountsAsInvoiced(row)) : [];
+    const detail = previous.map(row => `${esc(row.qontoInvoiceNumber || 'Facture')} (${fmtMoney(lineAmount(row))})`).join(', ');
+    const title = supplement ? 'Facture complémentaire' : 'Vérification avant création Qonto';
+    const help = supplement
+      ? `${detail ? 'Déjà facturé · ' + detail + '. ' : ''}Il reste ${fmtMoney(totalTtc)} à facturer sur le financement personnel. Les factures précédentes restent inchangées.`
+      : 'Vérifiez les informations et le mode de paiement avant de confirmer la création de la facture définitive.';
+    return `<div class="billing-modal-head"><div><h2>${title}</h2><div class="muted">${help}</div><span class="billing-modal-step">Étape 1 · Récapitulatif</span></div><button class="billing-modal-close" type="button" data-modal-close aria-label="Fermer">✕</button></div>${hasInvoice?'<div class="billing-modal-existing">Une facture existe déjà pour cette ligne.</div>':''}
       ${hasInvoice||isCpfQontoLine(line)?'':InvoiceAmount.controls(line)}
       <div class="billing-modal-summary"><p><strong>Stagiaire :</strong> ${esc(line.traineeFirstName)} ${esc(line.traineeLastName)}</p><p><strong>Formation :</strong> ${esc(line.formationName)}</p><p><strong>Session / nom pédagogique :</strong> ${esc(line.sessionName||line.formationName)}</p><p><strong>Dates :</strong> ${esc(line.dateLabel)}</p><p><strong>Financeur :</strong> ${esc(line.financeurName||line.financingLabel||line.financingType)}</p><p><strong>Montant du financement :</strong> ${fmtMoney(line.fundingTotalCents == null ? totalTtc : line.fundingTotalCents/100)}</p><p><strong>Numéro facture :</strong> ${esc(line.qontoInvoiceNumber||line.qontoInvoiceId||line.qontoDraftId||'En attente')}</p><p><strong>Statut facture :</strong> ${label(line.invoiceStatus)}</p><p><strong>Statut paiement :</strong> ${paymentStatusLabel(line.paymentStatus)}</p></div>${isCpfQontoLine(line)?'<div class="billing-modal-success">Client CPF pré-rempli automatiquement</div>':''}<div class="billing-modal-grid"><div class="kv"><b>Total HT</b><br><span id="invoiceTotalHt">${fmtMoney(totalHt)}</span></div><div class="kv"><b>TVA / exonération</b><br>${vat}% · <span id="invoiceVat">${fmtMoney(totalTva)}</span></div><div class="kv"><b>Total TTC</b><br><span id="invoiceTotalTtc">${fmtMoney(totalTtc)}</span></div><div class="kv"><b>Client</b><br>${esc(line.clientName||'')}</div></div>${invoiceRecipientFields(line)}<div class="qonto-invoice-card" style="margin-top:14px;"><div class="qonto-title">Mode de paiement</div><label><input type="radio" name="paymentMode" value="cash" checked> Comptant</label><br><label><input type="radio" name="paymentMode" value="sepa"> Prélèvement SEPA en plusieurs fois</label><div id="sepaPaymentFields" class="billing-modal-grid"><div><div class="label">Nombre d’échéances possibles</div><select id="installments"></select></div><div><div class="label">Date du premier prélèvement</div><input id="firstDebitDate" type="date" value="${esc(defaultFirstDebitDate(line))}" max="${esc(debitCutoffDate(line))}"></div><div><div class="label">Fréquence</div><input value="Mensuelle" disabled></div></div><div id="installmentPreview" class="billing-modal-grid"></div></div><div id="modalMsg" class="${created?'billing-modal-success':''}">${created?(['finalized','sent','paid'].includes(String(line.invoiceStatus||'').toLowerCase())?'Facture définitive générée et mandat de prélèvement créé.':'Brouillon créé et mandat de prélèvement créé. Vous pouvez maintenant consulter la facture ou synchroniser le paiement.'):''}</div><div class="billing-modal-actions"><button type="button" class="btn btn-outline" data-modal-close>Fermer</button>${!hasInvoice?completionButton:''}${hasInvoice?`<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(line.qontoInvoiceId||line.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir la facture</a>`:`<button type="button" class="btn btn-primary" id="openInvoiceDecision">Continuer</button>`}</div>`;
   }
@@ -2213,22 +2226,31 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       return `<div class="finance-line ${typeClass}"><strong>${esc(name)}${name==='CPF'&&cpfFranceTravail?.status==='validated'?`<small class="finance-line__cpf-funding">Dont France Travail : ${esc(cpfFranceTravail.amount_label)}</small>`:''}</strong><div><span class="finance-mini-label">Prévu</span>${fmtMoney(planned)}</div><div><span class="finance-mini-label">Facturé</span>${fmtMoney(inv)}</div>${external&&!qontoTracked?'<div><span class="finance-mini-label">Paiement</span>Géré hors plateforme</div><div><span class="finance-mini-label">À encaisser ici</span>0,00 €</div>':`<div><span class="finance-mini-label">Payé</span>${fmtMoney(paid)}</div><div><span class="finance-mini-label">Reste à payer</span>${fmtMoney(Math.max(remaining,0))}</div>`}${badge(st[0],st[1])}</div>`;
     }).join('');
   }
-  function firstInvoiceToGenerate(){return currentLines.find(line=>!isCpfQontoLine(line)&&!lineHasGeneratedInvoice(line));}
+  function canCreateInvoice(line){
+    return !isCpfQontoLine(line)&&!lineHasGeneratedInvoice(line) && !line.generationInProgress &&
+      !line.registrationCancelled && !line.fundingConflict && Number(line.amount ?? line.amountTTC) > 0;
+  }
+  function invoiceActionText(line){
+    if (line.invoicePartIndex > 1 && !line.invoicePartCents) {
+      return line.financingType === 'PERSONNEL' ? 'Facture complémentaire' : 'Facturer le solde';
+    }
+    return 'Générer une facture';
+  }
+  function firstInvoiceToGenerate(){return currentLines.find(canCreateInvoice);}
   function updateQuickInvoiceAction(){
     if(!quickGenerateBtn) return;
     const line=firstInvoiceToGenerate();
     const remainingToInvoice=Number(computeFinance(currentLines).resteAFacturer||0);
-    const hasUnrepresentedInvoice=remainingToInvoice>0.01;
-    quickGenerateBtn.disabled=readOnly||!line;
+    const hasUnrepresentedInvoice=Math.round(remainingToInvoice*100)>0;
+    quickGenerateBtn.disabled=readOnly||(!line&&!hasUnrepresentedInvoice);
     if(line){
-      quickGenerateBtn.textContent=line.invoicePartIndex>1&&!line.invoicePartCents ? `🧾 Facturer le solde (${fmtMoney(line.amount)})` : `🧾 Générer une facture ${line.financeurName||line.financingLabel||line.financingType||''}`.trim();
-      quickGenerateBtn.title='Ouvrir directement la génération de la prochaine facture manquante';
+      const detail = line.invoicePartIndex > 1 ? `(${fmtMoney(line.amount)})` : line.financeurName||line.financingLabel||line.financingType||'';
+      quickGenerateBtn.textContent=`🧾 ${invoiceActionText(line)} ${detail}`.trim();
+      quickGenerateBtn.title='Vérifier le montant et le mode de paiement avant de créer la facture dans Qonto';
     }else if(hasUnrepresentedInvoice){
-      // Never claim that every invoice has been generated when the financial
-      // total still has an amount to invoice. This can happen temporarily if
-      // the financing line has not yet been returned by the billing API.
-      quickGenerateBtn.textContent='⚠ Facture à générer : actualiser les financements';
-      quickGenerateBtn.title='Un montant reste à facturer, mais aucune ligne de facturation correspondante n’est disponible. Actualisez les financements puis rechargez la page.';
+      const draft=currentLines.some(row=>!isCpfQontoLine(row)&&row.invoiceStatus==='draft');
+      quickGenerateBtn.textContent=draft ? 'Voir le brouillon Qonto' : `Vérifier les factures (${fmtMoney(remainingToInvoice)} à facturer)`;
+      quickGenerateBtn.title=draft ? 'Ouvrir les factures pour vérifier le brouillon avant de le finaliser' : 'Vérifiez les factures déjà liées et la répartition des montants avant de créer une facture.';
     }else{
       quickGenerateBtn.textContent='✅ Toutes les factures sont générées';
       quickGenerateBtn.title='Aucune facture à générer';
@@ -3077,7 +3099,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const id = esc(l.id);
       const chorus = !hasChorusPanel && typeof l.chorusId === 'string' ? chorusToggle(l) : '';
       const view = has ? `<a class="qonto-action-btn qonto-action-btn--secondary" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener" data-action-control><span aria-hidden="true">👁</span> Voir</a>` : '';
-      const create = !cpfTrackingOnly && !lineHasGeneratedInvoice(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-create="${id}" data-action-control><span aria-hidden="true">🧾</span> ${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer facture'}</button>` : '';
+      const create = canCreateInvoice(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-create="${id}" data-action-control><span aria-hidden="true">🧾</span> ${invoiceActionText(l)}</button>` : '';
       const sync = has && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-sync-line="${id}" data-action-control><span aria-hidden="true">↻</span> Synchroniser</button>` : '';
       const finalize = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary" data-finalize="${id}" data-action-control><span aria-hidden="true">✓</span> Finaliser le brouillon</button>` : '';
       const reset = !cpfTrackingOnly && has && l.invoiceStatus==='draft' && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--danger qonto-desktop-secondary" data-reset="${id}" data-action-control><span aria-hidden="true">✕</span> Dissocier le brouillon</button>` : '';
@@ -3085,7 +3107,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const resendMandate = !cpfTrackingOnly && lineHasPendingMandate(l) && !readOnly ? `<button class="qonto-action-btn qonto-action-btn--primary qonto-desktop-secondary" data-mandate="${id}" data-action-control><span aria-hidden="true">✉</span> Renvoyer le mandat de prélèvement</button>` : '';
       const schedule = !cpfTrackingOnly && l.paymentMode==='sepa_direct_debit' ? `<button class="qonto-action-btn qonto-action-btn--secondary qonto-desktop-secondary" data-schedule="${id}" data-action-control><span aria-hidden="true">📅</span> Échéancier</button>` : '';
       const mobileActions = (sync || reset || send || resendMandate || schedule) ? `<details class="qonto-mobile-actions"><summary class="qonto-action-btn qonto-action-btn--secondary" aria-label="Actions secondaires">•••</summary><div class="qonto-mobile-actions__menu">${sync.replace(' qonto-desktop-secondary','')}${send.replace(' qonto-desktop-secondary','')}${resendMandate.replace(' qonto-desktop-secondary','')}${schedule.replace(' qonto-desktop-secondary','')}${reset.replace(' qonto-desktop-secondary','')}</div></details>` : '';
-      return `<div class="qonto-invoice-row ${rowTone}"><div class="qonto-invoice-row__type"><span class="qonto-invoice-row__icon" aria-hidden="true">💳</span><strong>${esc(l.financeurName||l.financingLabel||l.financingType)}</strong></div><div class="qonto-invoice-row__content"><div class="qonto-invoice-row__value"><span class="finance-mini-label">Facture</span>${esc(canonicalInvoiceEntry(l)?.invoice_number||l.qontoInvoiceNumber||(external?'Générée ailleurs':'—'))}${external?`<div style="margin-top:6px">${badge('Facture générée ailleurs','purple')}</div>`:''}</div><div class="qonto-invoice-row__value"><span class="finance-mini-label">${l.invoicePartIndex>1&&!has&&!external?'Solde à facturer':'Montant TTC'}</span>${fmtMoney(lineAmount(l))}</div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Encaissé</span><span class="${linePaid(l)>0?'text-green':''}">${fmtMoney(linePaid(l))}</span></div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Reste à payer</span><span class="${lineRemaining(l)>0?'text-orange':''}">${lineRemaining(l)>0?fmtMoney(lineRemaining(l)):(linePaymentStatus(l)==='paid'?'Soldé':fmtMoney(0))}</span></div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Créée le</span>${formatIsoDateFr(String(l.invoiceGeneratedAt||l.createdAt||'').slice(0,10))||'—'}</div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Échéance</span>${formatIsoDateFr(String(l.dueDate||l.due_date||'').slice(0,10))||'—'}</div>${badge(paymentStatusLabel(linePaymentStatus(l)),linePaymentStatus(l)==='paid'?'green':(linePaymentStatus(l)==='partially_paid'?'orange':invoiceBadge(l)))}</div><div class="qonto-invoice-actions">${create}${view}${sync}${finalize}${send}${resendMandate}${schedule}${mobileActions}</div>${chorus}${external?'<div class="muted" style="grid-column:1/-1">Facture déjà générée ailleurs : aucune nouvelle facture à créer. Le téléchargement sera disponible après rattachement de la facture Qonto.</div>':''}${l.syncWarning?`<div class="qonto-error" style="grid-column:1/-1">${esc(l.syncWarning)}</div>`:''}</div>`;
+      return `<div class="qonto-invoice-row ${rowTone}"><div class="qonto-invoice-row__type"><span class="qonto-invoice-row__icon" aria-hidden="true">💳</span><strong>${esc(l.financeurName||l.financingLabel||l.financingType)}</strong></div><div class="qonto-invoice-row__content"><div class="qonto-invoice-row__value"><span class="finance-mini-label">Facture</span>${esc(canonicalInvoiceEntry(l)?.invoice_number||l.qontoInvoiceNumber||(external?'Générée ailleurs':'—'))}${external?`<div style="margin-top:6px">${badge('Facture générée ailleurs','purple')}</div>`:''}</div><div class="qonto-invoice-row__value"><span class="finance-mini-label">${l.invoicePartIndex>1&&!has&&!external?'Solde à facturer':'Montant TTC'}</span>${fmtMoney(lineAmount(l))}</div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Encaissé</span><span class="${linePaid(l)>0?'text-green':''}">${fmtMoney(linePaid(l))}</span></div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Reste à payer</span><span class="${lineRemaining(l)>0?'text-orange':''}">${lineRemaining(l)>0?fmtMoney(lineRemaining(l)):(linePaymentStatus(l)==='paid'?'Soldé':fmtMoney(0))}</span></div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Créée le</span>${has||external?formatIsoDateFr(String(l.invoiceGeneratedAt||l.createdAt||'').slice(0,10))||'—':'—'}</div><div class="qonto-invoice-row__value"><span class="finance-mini-label">Échéance</span>${formatIsoDateFr(String(l.dueDate||l.due_date||'').slice(0,10))||'—'}</div>${badge(paymentStatusLabel(linePaymentStatus(l)),linePaymentStatus(l)==='paid'?'green':(linePaymentStatus(l)==='partially_paid'?'orange':invoiceBadge(l)))}</div><div class="qonto-invoice-actions">${create}${view}${sync}${finalize}${send}${resendMandate}${schedule}${mobileActions}</div>${chorus}${external?'<div class="muted" style="grid-column:1/-1">Facture déjà générée ailleurs : aucune nouvelle facture à créer. Le téléchargement sera disponible après rattachement de la facture Qonto.</div>':''}${l.syncWarning?`<div class="qonto-error" style="grid-column:1/-1">${esc(l.syncWarning)}</div>`:''}</div>`;
     }).join('');
   }
   window.refreshFinanceDashboard=()=>render(currentLines);
@@ -3689,7 +3711,15 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
     }catch(err){ showQontoFeedback(err.message||'Action impossible','error'); setRowBusy(action,false); }
   });
   financeNotificationsBtn?.addEventListener('click', ()=>{ financeNotificationsOpen = !financeNotificationsOpen; render(currentLines); });
-  quickGenerateBtn?.addEventListener('click', ()=>{ const line=firstInvoiceToGenerate(); if(line) openGenerateInvoiceModal(line); });
+  quickGenerateBtn?.addEventListener('click', ()=>{
+    const line=firstInvoiceToGenerate();
+    if(line) return openGenerateInvoiceModal(line);
+    const section=box.closest('details');
+    if(section){
+      section.open=true;
+      section.scrollIntoView({block:'center'});
+    }
+  });
   syncBtn?.addEventListener('click', async ()=>{ syncBtn.disabled=true; showQontoSyncModal(); try{ const j=await billingApi('/api/billing/sync-qonto',{traineeId,sessionId,source:'admin_trainee',refreshWedof:true}); await load(); if(j.failed_count){const detail=j.errors?.[0]?.message||'Qonto a refusé la programmation des échéances.';throw new Error(`Échéancier non programmé : ${detail}`);} hideQontoSyncModal(); alert(j.message||'Synchronisation terminée'); }catch(e){ hideQontoSyncModal(); alert(e.message||'Synchronisation Qonto impossible pour le moment'); } finally{ hideQontoSyncModal(); syncBtn.disabled=false; }});
   function financialResetStatusLabel(status){
     const value=String(status||'').toLowerCase();
