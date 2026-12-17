@@ -85,35 +85,47 @@
   let portal = {}, portalTimer;
   const portalBadge = item => tag(item.status, 'ch-portal-badge ' +
     ({rejected:'red', action:'amber', payment:'green'}[item.category] || 'blue'));
-  const portalDate = item => 'Dépôt le ' + date(item.deposited) +
+  const portalDate = (item, again=false) => (again ? 'Redépôt le ' : 'Dépôt le ') + date(item.deposited) +
     (item.statusDate !== item.deposited ? ' · État du ' + date(item.statusDate) : '');
+  const laterDeposit = r => r.portal && r.chorusStatus === 'redeposited' && r.statusDate > r.portal.statusDate;
+  const redeposited = r => r.chorusStatus === 'redeposited' ||
+    r.portalPrevious?.some(p => p.category === 'rejected' && p.statusDate <= r.portal?.deposited);
+
   function stageFor(r) {
-    if (!r.portal) return r.chorusStatus;
-    // A later manual resubmission may have a new invoice number.
-    if (r.chorusStatus === 'redeposited' && r.statusDate > r.portal.statusDate) return 'redeposited';
+    if (!r.portal || laterDeposit(r)) return r.chorusStatus;
     if (r.portal.category === 'rejected') return 'rejected';
-    return r.chorusStatus === 'redeposited' ? 'redeposited' : 'deposited';
+    return redeposited(r) ? 'redeposited' : 'deposited';
+  }
+
+  function portalNotice(r) {
+    if (r.portalConflict) return sub('Rapprochement à vérifier · ' + r.portalConflict, 'ch-warning');
+    if (r.portalPending) return sub('Référence absente du dernier relevé. Vérifiez le numéro ou synchronisez Chorus Pro.', 'ch-warning');
+    return '';
   }
 
   function portalSummary(r) {
-    const item = r.portal;
-    if (!item) return r.portalConflict ? `<p class="wide ch-warning">Rapprochement à vérifier · ${esc(r.portalConflict)}</p>` : '';
-    return `<div class="wide ch-portal-info">${portalBadge(item)}
-      ${sub('Chorus Pro n° ' + item.id + ' · ' + portalDate(item))}
+    const previous = [...(r.portalPrevious || [])];
+    if (laterDeposit(r)) previous.unshift(r.portal);
+    const current = !laterDeposit(r) && r.portal;
+    if (!current && !previous.length && !portalNotice(r)) return '';
+    const deposit = item => `<div><strong>${esc(item.number)}</strong> ${portalBadge(item)}
+      ${sub('Chorus Pro n° ' + item.id + ' · ' + portalDate(item, item === current && redeposited(r)))}
       ${item.message ? `<p>${esc(item.message)}</p>` : ''}
+      ${portal.manage ? `<details data-portal-history="${esc(item.id)}"><summary>États relevés sur Chorus Pro</summary><div></div></details>` : ''}</div>`;
+    return `<div class="wide ch-portal-info">
+      ${current ? deposit(current) : sub(r.reference)}
+      ${portalNotice(r)}
       ${sub('Suivi interne · ' + stages[r.chorusStatus][0] + ' ' + date(r.statusDate))}
-      ${portal.manage ? '<details id="ch-official-history"><summary>États relevés sur Chorus Pro</summary><div></div></details>' : ''}</div>`;
+      ${previous.length ? `<details><summary>Dépôts précédents (${previous.length})</summary>${previous.map(deposit).join('')}</details>` : ''}</div>`;
   }
 
-  function bindPortalHistory(r) {
-    const box = $('official-history');
-    if (!box || !r.portal) return;
-    box.ontoggle = async () => {
+  function bindPortalHistory() {
+    for (const box of form.querySelectorAll('[data-portal-history]')) box.ontoggle = async () => {
       if (!box.open) return;
       const panel = box.querySelector('div');
       panel.textContent = 'Chargement…';
       try {
-        const {items} = await request('/portal/history/'+encodeURIComponent(r.portal.id));
+        const {items} = await request('/portal/history/'+encodeURIComponent(box.dataset.portalHistory));
         panel.innerHTML = items.map(i => `<p><b>${esc(i.status)} · ${esc(date(i.date))}</b>${sub(i.message)}
           ${sub('Relevé le ' + recordedAt.format(new Date(i.at)))}</p>`).join('');
       } catch (error) { panel.textContent = error.message; }
@@ -125,6 +137,7 @@
       <input id="ch-portal-q" type="search" placeholder="N°, SIRET, destinataire, état…"></label>
       <label>Afficher<select id="ch-portal-filter">
         <option value="">Toutes les factures émises</option><option value="tracked">Dans mon suivi</option>
+        <option value="previous">Dépôts précédents</option>
         <option value="other">Hors suivi</option><option value="conflict">Écarts à vérifier</option>
         <option value="rejected">Rejetées ou refusées</option><option value="action">Suspendues ou à corriger</option>
         <option value="processing">En traitement</option><option value="payment">Mises en paiement</option>
@@ -136,7 +149,8 @@
     const draw = () => {
       const q = norm(query.value.trim()), mode = filter.value;
       const items = portal.items.filter(i =>
-        (!mode || (mode === 'tracked' && i.trackingId) || (mode === 'other' && !i.trackingId) ||
+        (!mode || (mode === 'tracked' && i.trackingId) || (mode === 'other' && !i.trackingId && !i.previousTrackingId) ||
+        (mode === 'previous' && i.previousTrackingId) ||
         (mode === 'conflict' && i.portalConflict) || mode === i.category) &&
         norm([i.number,i.id,i.recipient,i.siret,i.service,i.commitment,i.status,i.message].join(' ')).includes(q));
       $('portal-count').textContent = items.length + ' sur ' + portal.items.length + ' factures · hors brouillons et suppressions';
@@ -145,7 +159,8 @@
         ${sub(portalDate(i))}${sub(i.portalConflict,'ch-warning')}
         <details><summary>Détails</summary>${sub('N° Chorus Pro ' + i.id + ' · Facture du ' + date(i.issued))}
         ${sub([i.siret,i.service,i.commitment].filter(Boolean).join(' · '))}${sub(i.message)}</details></div>
-        <div>${portalBadge(i)}${i.trackingId ? `<br><button type="button" class="ch-link" data-tracking="${esc(i.trackingId)}">Voir dans le suivi</button>` : sub('Hors suivi')}</div>
+        <div>${portalBadge(i)}${i.previousTrackingId ? sub('Dépôt précédent') : ''}
+        ${i.trackingId || i.previousTrackingId ? `<br><button type="button" class="ch-link" data-tracking="${esc(i.trackingId || i.previousTrackingId)}">Voir dans le suivi</button>` : sub('Hors suivi')}</div>
         </div>`).join('');
       list.scrollTop = 0;
     };
@@ -185,14 +200,14 @@
     clearTimeout(portalTimer);
     $('portal').hidden = !portal.manage && !portal.success;
     if ($('portal').hidden) return;
-    const matched = (portal.items || []).filter(i => i.trackingId).length;
+    const matched = rows.filter(r => r.portal).length;
     const label = portal.busy ? 'Consultation en cours…' : portal.paused ? 'Connexion à vérifier' :
       portal.enabled ? 'Chaque jour à ' + portal.hour + ' h · Paris' : 'Synchronisation à activer';
     $('portal-title').textContent = 'Chorus Pro · ' + label;
     const last = portal.success && ((portal.source === 'initial' ? 'Import initial du ' : 'Dernière consultation le ') +
       recordedAt.format(new Date(portal.success)));
     $('portal-info').textContent = [portal.error, last, portal.manage && portal.success &&
-      matched + ' facture' + (matched === 1 ? ' rapprochée' : 's rapprochées') + ' sur ' + rows.length + ' suivies',
+      matched + ' facture' + (matched === 1 ? ' rapprochée' : 's rapprochées') + ' sur ' + rows.length + (rows.length === 1 ? ' suivie' : ' suivies'),
       !portal.success && !portal.busy && !portal.error && 'Retrouvez ici les statuts et motifs de rejet du portail.'].filter(Boolean).join(' · ');
     $('portal').dataset.state = portal.error ? 'error' : portal.enabled && portal.success && portal.source === 'portal' ? 'active' : '';
     const actions = $('portal-actions');
@@ -279,9 +294,10 @@
     const description = r.wedof ? 'CPF · WEDOF' : r.document ? 'PDF importé' : r.qontoId || r.state === 'pending' ? 'Qonto' : 'Fiche stagiaire';
     const name = r.number || r.sourceFile || (r.state === 'pending' ? 'Création à vérifier' : r.state === 'draft' ? 'Brouillon Qonto'
       : r.state === 'external_generated' ? 'PDF à importer' : r.qontoId ? 'Facture Qonto' : 'À créer');
-    const status = r.portal ? portalBadge(r.portal) + sub(portalDate(r.portal)) + sub(r.portal.message,'ch-warning ch-note') +
-      (r.chorusStatus === 'redeposited' ? sub('Redépôt saisi le ' + date(r.statusDate)) : '') :
-      (ready(r) || r.statusDate ? stageTag(r.chorusStatus) + sub(date(r.statusDate)) : '—') + sub(r.portalConflict,'ch-warning');
+    const status = r.portal && !laterDeposit(r)
+      ? portalBadge(r.portal) + sub(portalDate(r.portal, redeposited(r))) + sub(r.portal.message,'ch-warning ch-note')
+      : (ready(r) || r.statusDate ? stageTag(r.chorusStatus) + sub(date(r.statusDate)) : '—');
+    const ref = r.reference || (r.portal && r.portal.number !== r.number ? r.portal.number : '');
     const historyLink = r.state === 'pending' ? '' :
       `<button type="button" class="ch-link ch-history-link" data-action="history">${icon('history')}Historique</button>`;
     const actions = [];
@@ -301,7 +317,7 @@
         ${icon('recipient')}${esc(r.recipient || 'Destinataire à préciser')}</button>
         ${sub(r.service ? 'Service ' + r.service : r.siret)}${sub(r.commitment ? 'Engagement ' + r.commitment : '')}</td>
       <td data-label="Montant TTC"><span class="ch-money">${money(r.total)}</span></td>
-      <td data-label="Statut Chorus">${status}${sub(r.reference)}${sub(r.notes,'ch-note')}${historyLink}</td>
+      <td data-label="Statut Chorus">${status}${ref ? sub('Réf. Chorus · ' + ref) : ''}${portalNotice(r)}${sub(r.notes,'ch-note')}${historyLink}</td>
       <td data-label="Paiement">${payment(r)}</td>
       <td><div class="ch-entry-actions">${actions.join('')}</div></td>
     </tr>`;
@@ -312,7 +328,8 @@
     const name = norm(student.trainee || '');
     if (name && query.split(/\s+/).every(word => name.includes(word))) return true;
     return norm([r.number,r.sourceFile,name,student.traineeId,student.training,r.recipient,r.siret,
-      r.training,r.title,r.service,r.commitment,r.reference,r.notes,r.portal?.id,r.portal?.status,r.portal?.message].join(' ')).includes(query);
+      r.training,r.title,r.service,r.commitment,r.reference,r.notes,r.portal?.number,r.portal?.id,r.portal?.status,
+      r.portal?.message,...(r.portalPrevious || []).map(p => p.number)].join(' ')).includes(query);
   }
 
   function render() {
@@ -624,7 +641,7 @@
       $('save').disabled = true;
       comment.oninput = () => { $('save').disabled = !comment.value.trim(); };
     }
-    bindPortalHistory(r);
+    bindPortalHistory();
     showEvents(r);
   }
 
@@ -635,12 +652,15 @@
           `<option value="${key}" ${key === r.chorusStatus ? 'selected' : ''}>${name}</option>`).join('')}
       </select></label>
       <label id="ch-stage-date"><span></span><input type="date" name="statusDate" max="${today}" required></label>
-      ${field('reference','Référence Chorus Pro',r.reference,'maxlength="120"',true)}`;
+      ${field('reference','Référence Chorus Pro',r.reference,'maxlength="120" aria-describedby="ch-ref-help"',true)}
+      <small class="wide" id="ch-ref-help">Ce numéro est prioritaire pour le suivi Chorus. Laissez le champ vide pour détecter les redépôts automatiquement. La facture d’origine reste inchangée.</small>`;
   }
 
   function bindStatus(r) {
     const {chorusStatus, statusDate, comment} = form.elements;
     if (!chorusStatus) return;
+    form.elements.reference.placeholder = r.portal && !r.reference
+      ? 'Détecté automatiquement · ' + r.portal.number : 'Numéro exact du dépôt, suffixe compris';
     const wrapper = $('stage-date');
     const update = () => {
       const key = chorusStatus.value;
@@ -686,7 +706,7 @@
     const pick = bindTrainee(r);
     const f = form.elements;
     bindStatus(r);
-    bindPortalHistory(r);
+    bindPortalHistory();
     const events = $('history').parentElement;
     if (events.open) showEvents(r);
     else events.addEventListener('toggle', () => showEvents(r), {once:true});

@@ -125,19 +125,17 @@ def publish(db, batch, at, source):
                   error=NULL, job=NULL WHERE id=1''', (at, source, changes, skipped))
 
 
-def number(row):
+def number(row, field='number'):
     # Preserve punctuation, suffixes and leading zeroes, including "V2" and "V3".
-    return str(row.get('number') or '').strip().casefold()
+    return str(row.get(field) or '').strip().casefold()
 
 
-def compare(local, item):
+def compare(local, item, rejected=None):
     if (local.get('state') in ('pending', 'draft', 'cancelled', 'canceled', 'void', 'voided')
             or not (local.get('qontoId') or local.get('document') or local.get('wedof'))):
         return 'Facture non définitive'
     if local.get('total') != item['total']:
         return 'Montant TTC différent'
-    if local.get('issued') != item['issued']:
-        return 'Date de facture différente ou absente'
     siret = re.sub(r'[.\s-]', '', str(local.get('siret') or ''))
     if siret and siret != item['siret']:
         return 'SIRET différent'
@@ -146,7 +144,23 @@ def compare(local, item):
         return 'Engagement différent'
     if not siret and not (commitment and item['commitment']):
         return 'SIRET ou engagement à compléter'
+    if rejected:
+        if item['deposited'] < rejected['statusDate']:
+            return 'Le nouveau dépôt précède le rejet'
+        if item['siret'] != rejected['siret']:
+            return 'SIRET différent du dépôt précédent'
+        if (item['commitment'] and rejected['commitment']
+                and item['commitment'].casefold() != rejected['commitment'].casefold()):
+            return 'Engagement différent du dépôt précédent'
+    if local.get('issued') != item['issued']:
+        # Some resubmissions carry the new deposit day as supplier date.
+        # Allow that only after a verified rejection, with the exact SIRET.
+        if not (rejected and siret and item['issued'] == item['deposited']):
+            return 'Date de facture différente ou absente'
     return ''
+
+
+VERSION = re.compile(r'(.+)_v([2-9]|[1-9][0-9]+)')
 
 
 def annotate(db, rows):
@@ -155,31 +169,85 @@ def annotate(db, rows):
     The remote date, comment and status are kept distinct from operator entries.
     No new billing line, payment, directory entry or deposit is generated here.
     """
-    remote = defaultdict(list)
-    local = defaultdict(list)
+    owners = defaultdict(set)
     for row in rows:
-        if number(row):
-            local[number(row)].append(row)
+        for field in ('portal', 'portalPrevious', 'portalPending', 'portalConflict'):
+            row.pop(field, None)
+        for key in (number(row), number(row, 'reference')):
+            if key:
+                owners[key].add(row['id'])
+    remote = defaultdict(list)
+    archived = defaultdict(list)
+    versions = defaultdict(list)
     items = []
-    for record in db.execute('SELECT * FROM portal_invoices WHERE active=1'):
+    for record in db.execute('SELECT details, active FROM portal_invoices'):
         item = json.loads(record['details'])
-        remote[number(item)].append(item)
-        items.append(item)
-    for key, group in remote.items():
-        matches = local[key]
-        if not matches:
-            continue
-        if len(group) != 1 or len(matches) != 1:
-            for record in group + matches:
-                record['portalConflict'] = 'Plusieurs factures portent ce numéro'
-            continue
-        row, item = matches[0], group[0]
-        conflict = compare(row, item)
-        if conflict:
-            row['portalConflict'] = item['portalConflict'] = conflict
-            continue
-        item['trackingId'] = row['id']
-        row['portal'] = item
+        key = number(item)
+        if record['active']:
+            remote[key].append(item)
+            items.append(item)
+        else:
+            archived[key].append(item)
+    for key in remote.keys() | archived.keys():
+        match = VERSION.fullmatch(key)
+        if match:
+            versions[match[1]].append((int(match[2]), key))
+
+    for row in rows:
+        base, ref = number(row), number(row, 'reference')
+        # A supplied number pins the active deposit. Never substitute an
+        # earlier rejection when the requested number has not arrived yet.
+        chain = [base] if base else []
+        selected = VERSION.fullmatch(ref)
+        versioned_ref = selected and selected[1] == base
+        if base and (not ref or versioned_ref):
+            family = sorted((n, k) for n, k in versions.get(base, ()) if k not in owners)
+            # An archived version can explain a newer active deposit, but
+            # cannot supersede the latest number in the current export.
+            limit = int(selected[2]) if versioned_ref else max(
+                (n for n, k in family if k in remote), default=0)
+            chain.extend(k for n, k in family if n <= limit)
+        if ref and ref != base:
+            chain.append(ref)
+
+        current = None
+        previous = []
+        for key in chain:
+            pinned = key == ref
+            inferred = key != base and not pinned
+            group = remote.get(key) or archived.get(key, [])
+            if pinned and key not in remote:
+                row['portalPending'] = True
+                break
+            if not group or (inferred and (not current or current['category'] != 'rejected')):
+                continue
+            prior = current if current and current['category'] == 'rejected' else None
+            if len(group) != 1 or len(owners.get(key, ())) > 1:
+                conflict = 'Plusieurs factures portent ce numéro'
+            else:
+                conflict = compare(row, group[0], prior if inferred or (pinned and versioned_ref) else None)
+            if conflict:
+                if pinned or not ref:
+                    row['portalConflict'] = conflict
+                    for item in group:
+                        item['portalConflict'] = conflict
+                    break
+                continue
+            item = group[0]
+            if current:
+                previous.append(current)
+            current = item
+
+        if current and ((ref and number(current) != ref) or number(current) not in remote):
+            previous.append(current)
+            current = None
+        if current:
+            current['trackingId'] = row['id']
+            row['portal'] = current
+        if previous:
+            for item in previous:
+                item['previousTrackingId'] = row['id']
+            row['portalPrevious'] = previous[::-1]
     return sorted(items, key=lambda x: (x['deposited'], x['id']), reverse=True)
 
 
