@@ -180,6 +180,32 @@
     watch.observe(el, {childList:true, attributes:true, attributeFilter:['data-submitted','data-doc-submitted','class']});
   }
 
+  // Keep the original file input, including its validation, keyboard and upload handlers.
+  for (const input of all('.upload-form input[type=file], [data-project-slot] input[type=file]')) {
+    const form = input.form;
+    const queue = one('.tdc-files',form);
+    const picker = byId('ia-file-picker').content.firstElementChild.cloneNode(true);
+    const label = input.multiple ? 'Choisir des fichiers' : 'Choisir un fichier';
+    const name = form.dataset.documentLabel || input.labels?.[0]?.textContent.trim();
+    const filename = one('.ia-filename',picker);
+    one('[data-choose-text]',picker).textContent = label;
+    input.setAttribute('aria-label', name ? label + ' · ' + name : label);
+    input.before(picker);
+    one('.ia-choose',picker).append(input);
+    const refresh = () => {
+      const files = input.files;
+      picker.classList.toggle('has-files', !!files.length);
+      filename.textContent = !files.length ? 'Aucun fichier sélectionné' :
+        files.length > 1 ? files.length+' fichiers sélectionnés' :
+        queue?.children.length ? '1 fichier sélectionné' : files[0].name;
+    };
+    refresh();
+    input.addEventListener('change', refresh);
+    form.addEventListener('reset', () => queueMicrotask(refresh));
+    // Removing a file or replacing it from the check dialog also changes the list.
+    if (queue) new MutationObserver(refresh).observe(queue,{childList:true});
+  }
+
   const contact = byId('ia-contact');
   contact?.addEventListener('submit',async event => {
     event.preventDefault();
@@ -278,11 +304,15 @@
   const longDay = date => dateFR(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
   one('[data-today]').textContent = capitalize(longDay(today));
   const holidays = new Set(one('[data-events]').dataset.holidays.split(','));
+  const week = parseDate(one('[data-vtc-date="practice_exam"]')?.dataset.week);
   const events = all('[data-events] li').map(el => {
-    const day = parseDate(el.dataset.day);
-    const end = parseDate(el.dataset.end);
+    const pinned = el.hasAttribute('data-pinned');
+    // Match the CMA estimate as a whole week, never as an appointment on Monday.
+    const estimate = pinned && week;
+    const day = estimate || parseDate(el.dataset.day);
+    const end = estimate ? new Date(week.getFullYear(),week.getMonth(),week.getDate()+6,12) : parseDate(el.dataset.end);
     return {day, end:end && day && end >= day ? end : day, title:el.textContent.trim(),
-      detail:el.dataset.note, kind:el.dataset.kind, pinned:el.hasAttribute('data-pinned')};
+      detail:el.dataset.note, kind:estimate ? 'estimate' : el.dataset.kind, pinned};
   }).sort((a,b) => (a.day?.getTime() ?? Infinity) - (b.day?.getTime() ?? Infinity));
   const upcoming = events.filter(event => !event.end || event.end >= today);
   const focusDay = e => e.day <= today && e.end >= today ? today : e.day;
@@ -305,7 +335,8 @@
     return 'Du '+start+' au '+format(end);
   }
   function row(event, shortcut=false) {
-    const {day, end, title, detail, kind} = event;
+    const {end, title, detail, kind, pinned} = event;
+    const day = pinned ? null : event.day;
     const a = byId('ia-event').content.firstElementChild.cloneNode(true);
     a.dataset.kind = kind;
     const tile = one('.ia-square',a);
@@ -315,7 +346,7 @@
       one('small',tile).textContent = dateFR(day,{month:'short'}).replace('.','');
     } else {
       one('b',tile).remove();
-      one('small',tile).textContent = 'À venir';
+      one('small',tile).textContent = kind === 'estimate' ? 'Estimé' : 'À venir';
     }
     one('.ia-copy b',a).textContent = title;
     const date = spanLabel(day,end);
@@ -365,10 +396,11 @@
       el.textContent = n;
       if (matches.length) {
         el.type = 'button';
-        el.dataset.kind = ['exam','onsite','remote','period'].find(k => matches.some(e=>e.kind === k));
+        el.dataset.kind = ['exam','onsite','remote','period','estimate'].find(k => matches.some(e=>e.kind === k));
+        if (matches.some(e => e.kind === 'estimate')) el.setAttribute('data-estimated','');
         el.setAttribute('aria-pressed','false');
-        el.setAttribute('aria-label',longDay(date) + ' · ' + matches.map(e=>e.title).join(', '));
-        el.title = matches.map(e=>e.title).join(' · ');
+        el.title = matches.map(e => e.kind === 'estimate' ? 'Semaine estimée de l’examen pratique VTC · jour à confirmer' : e.title).join(' · ');
+        el.setAttribute('aria-label',longDay(date) + ' · ' + el.title);
         el.addEventListener('click', () => {
           list.replaceChildren(...matches.map(e=>row(e)));
           for (const b of all('button',days)) b.setAttribute('aria-pressed',String(el === b));
@@ -386,7 +418,20 @@
     grid.hidden = false;
     drawMonth(true);
     one('[data-all]').addEventListener('click', () => drawMonth(true));
-    one('[data-vtc-estimate]')?.addEventListener('click', () => drawMonth(true));
+    const showWeek = () => {
+      if (week) month = new Date(week.getFullYear(),week.getMonth(),1,12);
+      drawMonth(!week);
+    };
+    one('[data-vtc-estimate]')?.addEventListener('click',showWeek);
+    const jump = one('[data-show-week]');
+    if (jump && week) {
+      jump.hidden = false;
+      jump.addEventListener('click', () => {
+        showWeek();
+        one('[data-month]').focus({preventScroll:true});
+        days.closest('.ia-box').scrollIntoView({block:'center'});
+      });
+    }
     for (const b of all('[data-step]')) b.addEventListener('click',() => {
       month.setMonth(month.getMonth()+Number(b.dataset.step));
       drawMonth();

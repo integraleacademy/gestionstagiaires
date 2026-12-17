@@ -150,6 +150,26 @@ class TraineePortalTests(unittest.TestCase):
         for info in (dict(partner_id="other"),dict(training_location="Lyon"),dict(individual_aps_access=True)):
             self.assertNotIn("parking-puget.svg",render("APS",session=info))
 
+    def test_vtc_agenda_uses_the_estimated_week_without_booking_a_day(self):
+        for offer, personal, monday in [
+                ("full", "", "22/02/2027"),
+                ("practice", "01/04/2027", "29/03/2027"),
+                ("vehicle", "2027-03-03", "01/03/2027")]:
+            with self.subTest(offer=offer):
+                page = html.fromstring(render("VTC", dict(vtc_offer=offer, vtc_practice_exam_date=personal),
+                                              dict(exam_practice_date="2027-02-22")))
+                agenda = page.get_element_by_id("agenda")
+                card, = agenda.xpath('./*[@data-vtc-date="practice_exam"]')
+                self.assertEqual(card.get("data-week"), monday)
+                self.assertEqual(card.xpath('.//strong/text()'), ["Date estimée semaine du " + monday])
+                self.assertTrue(card.xpath('.//button[@data-show-week]'))
+                self.assertTrue(card.xpath('following-sibling::*[@id="ia-calendar"]'))
+                self.assertEqual(agenda.xpath('.//*[@data-events]/li[@data-pinned]/@data-day'), [""])
+        agenda = html.fromstring(render("VTC")).get_element_by_id("agenda")
+        self.assertIn("Date à confirmer par la CMA", agenda.text_content())
+        self.assertFalse(agenda.xpath('.//*[@data-show-week]'))
+        self.assertFalse(html.fromstring(render("APS")).xpath('//*[@data-vtc-date="practice_exam"]'))
+
     def test_alternance_survives_individual_title(self):
         import ssiap_pathways
         for kind in ("APS", "A3P", "SSIAP 1"):

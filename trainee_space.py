@@ -10,6 +10,7 @@ import sqlite3
 import time
 import unicodedata
 
+import vtc_practice
 from campus import INTEGRALE_PARTNER_ID
 from training_days import french_public_holidays
 
@@ -81,7 +82,9 @@ def register(host):
         if training.get("_ssiap_group_name"):
             training = {**training, "name": training["_ssiap_group_name"]}
         place, plan = venue(training, trainee, paris_access)
+        week = vtc_practice.exam_week_start(vtc_practice.exam_reference(training, trainee))
         return dict(place=place, plan=plan, holidays=holidays(training),
+                    vtc_week=week.strftime("%d/%m/%Y") if week else "",
                     alternance=host._is_alternance_convention(training, trainee),
                     contact_key=form_key(token, create=True) if token else "")
 

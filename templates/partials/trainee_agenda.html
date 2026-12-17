@@ -58,10 +58,23 @@
   {% if not show_vtc %}{{ event(retake.exam_date,'Rattrapage','exam',retake.kind) }}{% endif %}
 {% endfor %}
 </ul>
-<div class="ia-calendar" hidden>
+{% if show_vtc %}
+  <section class="ia-practical" data-vtc-date="practice_exam" data-week="{{ portal.vtc_week|default('') }}" aria-labelledby="ia-practical-title">
+    <span class="ia-tile" aria-hidden="true">{{ icon('cal') }}</span>
+    <div>
+      <h2 id="ia-practical-title">Examen pratique VTC</h2>
+      <strong>{{ vtc_dates.get('practice_exam') }}</strong>
+      <p>{{ vtc_exam_notice }}</p>
+    </div>
+    {% if portal.vtc_week %}
+      <button type="button" class="ia-button" hidden data-show-week aria-controls="ia-calendar">Voir la semaine {{ icon('chevron') }}</button>
+    {% endif %}
+  </section>
+{% endif %}
+<div class="ia-calendar" id="ia-calendar" hidden>
   <div class="ia-box">
     <div class="ia-card-heading">
-      <h2 data-month aria-live="polite"></h2>
+      <h2 data-month tabindex="-1" aria-live="polite"></h2>
       <div class="ia-months">
         <button type="button" class="ia-eye" aria-label="Mois précédent" data-step="-1">{{ icon('prev') }}</button>
         <button type="button" class="ia-eye" aria-label="Mois suivant" data-step="1">{{ icon('chevron') }}</button>
@@ -71,6 +84,7 @@
       {% for kind, name in [('remote','À distance'),('onsite','En présentiel'),('exam','Examen / jury' if is_dirigeant_vae else 'Examen'),('period','Formation')] %}
       <span data-kind="{{ kind }}">{{ name }}</span>
       {% endfor %}
+      {% if show_vtc and portal.vtc_week %}<span data-kind="estimate" hidden>Semaine estimée</span>{% endif %}
     </div>
     <div class="ia-days" data-days></div>
     <small data-remote-note hidden>Le bleu indique la période d’accès aux cours à distance, week-ends compris.</small>

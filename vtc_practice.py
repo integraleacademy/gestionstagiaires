@@ -16,15 +16,19 @@ def exam_reference(session, trainee):
             or session.get("date_examen_pratique") or "")
 
 
-def exam_estimate(value):
+def exam_week_start(value):
     """Identify the estimated week by its Monday, without booking an exam day."""
     raw = str(value or "").strip()
     try:
         day = dt.datetime.strptime(raw, "%d/%m/%Y").date() if "/" in raw else dt.date.fromisoformat(raw)
     except ValueError:
-        return ""
-    monday = day - dt.timedelta(days=day.weekday())
-    return f"semaine du {monday:%d/%m/%Y}"
+        return None
+    return day - dt.timedelta(days=day.weekday())
+
+
+def exam_estimate(value):
+    monday = exam_week_start(value)
+    return f"semaine du {monday:%d/%m/%Y}" if monday else ""
 
 
 def estimated_label(estimate):
