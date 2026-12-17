@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+import json
 import os
 import time
 
@@ -22,6 +24,52 @@ INTENT=dict(operation="create",key=jobs.key(ROW),version="v1",sid="demo",**NEW)
 
 def snapshot():
     return dict(rows=[ROW],version="v1",complete=True,checked=time.time())
+
+
+def test_duplicate_waits_for_identifier_without_a_second_click():
+    page = MagicMock()
+    field = page.locator.return_value
+    field.count.side_effect = [0,1]
+    page.get_by_role.return_value.count.return_value = 0
+    field.filter.return_value.count.return_value = 1
+    field.filter.return_value.input_value.return_value = NEW["reference"]
+    page.get_by_role.return_value.filter.return_value.count.return_value = 1
+    page.get_by_label.return_value.count.return_value = 0
+    job = SimpleNamespace(intent=INTENT, diag={}, page=page, guard=MagicMock())
+    portal.Catalogue.prepare_duplicate(job)
+    field.or_.return_value.or_.return_value.filter.return_value.first.wait_for.assert_called_once()
+    job.guard.assert_called_once()
+    field.filter.return_value.fill.assert_called_once_with(NEW["reference"])
+    page.get_by_role.return_value.filter.return_value.click.assert_called_once()
+
+
+@pytest.mark.parametrize("code,sent,expected,detail", [
+    ("catalogue_blocked",False,"catalogue_blocked","erreur à l’ouverture du formulaire"),
+    ("catalogue_blocked",True,"catalogue_uncertain","Résultat non confirmé"),
+    ("catalogue_unavailable",False,"catalogue_unavailable","avant la création"),
+    ("catalogue_uncertain",False,"catalogue_uncertain","Résultat non confirmé"),
+])
+def test_automatic_attempt_history_contains_only_safe_details(tmp_path,code,sent,expected,detail):
+    s = ServerTestStore(tmp_path)
+    with s.connect() as db:
+        jobs.install(db)
+        now = time.time()
+        intent = dict(operation="create",row=ROW,automatic=True,sid="demo",**NEW)
+        db.execute("INSERT INTO catalogue_requests VALUES(?,?,?,?,?,?,?,?,NULL)",
+                   ("req",now-2,now,1,"create",json.dumps(intent),code,"job"))
+        metrics = dict(sent=sent,step="identifier",form_read_status=500,
+                       controls_on_form=dict(labels=["erreur","private text"],inputs=0))
+        db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?)",
+                   ("job","owner",now-1,now,"catalogue",json.dumps({"diagnostics":{"catalogue":metrics}})))
+        event, = jobs.history(db)
+        assert event["code"] == expected and detail in event["message"]
+        assert event["model_key"] == jobs.key(ROW) and event["requested"] == now-2
+        assert "private" not in json.dumps(event) and "diagnostics" not in event
+        assert bool(event.get("unsent")) == (code=="catalogue_unavailable" and not sent)
+        if expected=="catalogue_blocked":
+            assert "HTTP 500" in event["message"]
+            db.execute("DELETE FROM jobs")
+            assert jobs.history(db)[0]["message"] == jobs.MESSAGES[code]
 
 
 def test_creation_needs_fresh_complete_read_and_unique_dates_and_ref():

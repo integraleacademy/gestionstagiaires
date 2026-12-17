@@ -76,16 +76,68 @@ def latest(db):
     return db.execute("SELECT * FROM catalogue_requests ORDER BY created DESC LIMIT 1").fetchone()
 
 
+def blocked_message(metrics):
+    """Translate only known diagnostic markers. Never export portal text or request data."""
+    step = metrics.get("step")
+    form = metrics.get("controls_on_form") or {}
+    labels = form.get("labels") or ()
+    if "déjà utilisé" in labels:
+        reason = "EDOF indique que cet identifiant est déjà utilisé."
+    elif step == "identifier" and "erreur" in labels and form.get("inputs") == 0:
+        reason = "EDOF a affiché une erreur à l’ouverture du formulaire de duplication."
+    elif step == "identifier":
+        reason = "Le champ d’identifiant de la nouvelle session est indisponible."
+    elif step == "availability":
+        reason = "La disponibilité de l’identifiant n’a pas pu être vérifiée."
+    elif step in ("dates", "start", "end"):
+        reason = "Les dates n’ont pas pu être vérifiées dans le formulaire EDOF."
+    elif step in ("validate", "save"):
+        reason = "La validation du formulaire EDOF n’a pas abouti."
+    elif step in ("menu", "position", "reveal", "trigger", "dropdown", "choice", "choice_click"):
+        reason = "La commande de la session n’a pas pu être identifiée ou ouverte sur EDOF."
+    else:
+        return MESSAGES["catalogue_blocked"]
+    status = metrics.get("form_read_status")
+    if type(status) is int and 400 <= status < 600:
+        reason += f" Réponse HTTP {status} à la lecture."
+    return reason + " Aucun envoi à EDOF."
+
+
 def audit(row):
     intent = json.loads(row["intent"])
     code = row["code"]
     if row["operation"] == "validate" and code == "queued":
         return dict(code=code,operation="validate",message="Validation de la demande par Plateforme Gestion…",
                     at=row["updated"],ref="",sid="",start="",end="")
-    return dict(code=code, operation=row["operation"], message=MESSAGES.get(code, MESSAGES["catalogue_unavailable"]),
+    event = dict(code=code, operation=row["operation"], message=MESSAGES.get(code, MESSAGES["catalogue_unavailable"]),
                 at=row["updated"], automatic=bool(row["daily"]) or intent.get("automatic") is True,
                 ref=intent.get("reference") or intent.get("row", {}).get("ref", ""), sid=intent.get("sid", ""),
                 start=intent.get("start", ""), end=intent.get("end", ""))
+    if row["operation"] == "create":
+        # A retry must identify the original template and the exact attempt.
+        event.update(model_key=key(intent["row"]), requested=row["created"])
+        metrics = json.loads(row["metrics"]) if "metrics" in row.keys() and row["metrics"] else {}
+        if not isinstance(metrics, dict):
+            metrics = {}
+        if code in ("catalogue_blocked", "catalogue_stale", "catalogue_expired", "catalogue_offline",
+                    "catalogue_unavailable"):
+            if metrics.get("sent") is True:
+                event.update(code="catalogue_uncertain", message=MESSAGES["catalogue_uncertain"])
+            elif code == "catalogue_blocked":
+                event["message"] = blocked_message(metrics)
+            elif code == "catalogue_unavailable" and metrics.get("sent") is False:
+                event.update(unsent=True, message="Impossible de charger le catalogue avant la création. Aucun envoi à EDOF.")
+    return event
+
+
+def history(db):
+    # Keep the diagnostics in the existing local job. Only a fixed message leaves this service.
+    return [audit(row) for row in db.execute("""
+        SELECT c.*, CASE WHEN c.operation='create' AND json_valid(j.result)
+                         THEN CASE WHEN json_type(j.result,'$.diagnostics.catalogue')='object'
+                                   THEN json_extract(j.result,'$.diagnostics.catalogue') END END AS metrics
+        FROM catalogue_requests c LEFT JOIN jobs j ON j.id=c.job_id AND j.mode='catalogue'
+        ORDER BY c.created DESC LIMIT 10""")]
 
 
 def available(store, active, *, owner=None):
@@ -336,11 +388,11 @@ def register(app, store):
         snap = snapshot(store)
         with closing(store.connect()) as db, db:
             install(db)
-            history = [audit(r) for r in db.execute("SELECT * FROM catalogue_requests ORDER BY created DESC LIMIT 10")]
+            events = history(db)
             automatic = db.execute("""SELECT * FROM catalogue_requests WHERE daily IS NOT NULL
                 AND operation='check' ORDER BY created DESC LIMIT 1""").fetchone()
         public = [{**{k: row[k] for k in ("offer", "action", "ref", "course", "city", "start", "end", "state", "registration")},
                    "key": key(row)} for row in snap.get("rows", [])]
         return jsonify(version=snap.get("version", ""), checked=snap.get("checked"), online=online,
                        create_supported=True, daily_check=audit(automatic) if automatic else None,
-                       complete=bool(snap.get("complete")), rows=public, history=history)
+                       complete=bool(snap.get("complete")), rows=public, history=events)

@@ -591,6 +591,10 @@ class Catalogue:
             return
         tail = urlsplit(response.url).path[len(self.prefix):].lower()
         if response.status!=200:
+            if (self.operation == "create" and self.diag["stage"] == "operation"
+                    and not self.sent and response.status >= 400
+                    and re.search(r"trainings?|actions?|sessions?", tail)):
+                self.diag["form_read_status"] = response.status
             if (response.status>=400 and self.pages.safe(response.url)
                     and self.diag["stage"] in ("actions","sessions") and self.current_offer):
                 part = self.diag["stage"]
@@ -1713,8 +1717,10 @@ class Catalogue:
         selector = self.page.locator('input[placeholder*="identifiant" i]:visible, input[formcontrolname*="internalId" i]:visible, input[formcontrolname="id"]:visible, input[name="sessionId"]:visible')
         labelled = self.page.get_by_role("textbox",name=re.compile("identifiant",re.I))
         if not selector.count() and not labelled.count():
-            self.page.get_by_role("button",name=re.compile(r"^\s*(?:(?:search|check|done|check_circle)\s*)?V[ée]rifier(?:\s+(?:l[’']identifiant|mon identifiant|la disponibilit[ée]|search|check|done))?\s*$",re.I)).first.wait_for(
-                state="visible",timeout=8000)
+            # The input may load before its validation button. Wait without clicking a second time.
+            check = self.page.get_by_role("button",name=re.compile(r"^\s*(?:(?:search|check|done|check_circle)\s*)?V[ée]rifier(?:\s+(?:l[’']identifiant|mon identifiant|la disponibilit[ée]|search|check|done))?\s*$",re.I))
+            selector.or_(labelled).or_(check).filter(visible=True).first.wait_for(state="visible",timeout=15000)
+            self.guard()
         if not selector.count() and not labelled.count():
             selector=self.page.locator('input:visible:not([type]),input[type=text]:visible').filter(
                 visible=True).and_(self.page.locator('input:not([readonly]):not(:disabled):not([placeholder*="JJ/" i]):not(.mat-datepicker-input)'))
