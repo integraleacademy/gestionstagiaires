@@ -273,12 +273,17 @@ process.stdout.write(JSON.stringify(states));
         script = f"""
 const financeValidationManualMode = false;
 const financeValidationManualStatus = '';
+const sheetContext = {{alternanceConvention: false}};
 {validation_function}
 // Use the balance supplied by computeFinance, including unresolved payment evidence.
 const paid = financingValidationFrom({json.dumps({**base_case, "totalPaye": 4300, "resteAPayer": 0})}, []);
 const unpaid = financingValidationFrom({json.dumps({**base_case, "totalPaye": 0, "resteAPayer": 4300})}, []);
 const unknown = financingValidationFrom({json.dumps({**base_case, "totalPaye": 4300})}, []);
-process.stdout.write(JSON.stringify({{paid, unpaid, unknown}}));
+// A covered apprentice has validated funding even before any third-party payment.
+sheetContext.alternanceConvention = true;
+const apprentice = financingValidationFrom({json.dumps({**base_case, "totalPaye": 0, "resteAPayer": 4300})}, []);
+const noInvoice = financingValidationFrom({{montantCpf: 0, montantPersonnel: 0, montantAutre: 0}}, []);
+process.stdout.write(JSON.stringify({{paid, unpaid, unknown, apprentice, noInvoice}}));
 """
 
         completed = subprocess.run(
@@ -294,6 +299,9 @@ process.stdout.write(JSON.stringify({{paid, unpaid, unknown}}));
         self.assertEqual(states["paid"]["tone"], "green")
         self.assertEqual(states["unpaid"]["label"], "Financement à valider")
         self.assertEqual(states["unpaid"]["tone"], "gray")
+        for key in ("apprentice", "noInvoice"):
+            self.assertEqual(states[key]["label"], "Financement validé")
+            self.assertEqual(states[key]["tone"], "green")
 
     def test_invoiced_card_identifies_qonto_and_external_invoice_origins(self):
         template = with_sheet_assets(gestion_app.app.jinja_loader.get_source(
