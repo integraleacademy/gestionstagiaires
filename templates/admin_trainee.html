@@ -40,7 +40,7 @@
 
 {% if ssiap_supported %}
 {% include "_ssiap_pathway_style.html" %}
-<div class="ssiap-banner"><strong>{{ ssiap_pathway.label if ssiap_pathway else ssiap_initial_label }}</strong>{% if ssiap_pathway %}<span>{{ ssiap_pathway.total_hours }} h · {{ ssiap_pathway.date_start|frdate }} → {{ ssiap_pathway.date_end|frdate }}</span>{% endif %}<a class="btn btn-outline" href="{{ url_for('admin_ssiap_trainee_pathway',session_id=session.id,trainee_id=trainee.id) }}">Modifier le parcours</a><a href="{{ url_for('admin_ssiap_pathways',session_id=session.id) }}">Paramètres de la session</a></div>
+<div class="ssiap-banner"><strong>{{ ssiap_pathway.label if ssiap_pathway else ssiap_initial_label }}</strong>{% if ssiap_pathway %}<span>{{ ssiap_pathway.total_hours }} h · {{ ssiap_pathway.date_start|frdate }} → {{ ssiap_pathway.date_end|frdate }}</span>{% endif %}<a class="btn btn-outline" href="{{ url_for('admin_ssiap_trainee_pathway',session_id=session.id,trainee_id=trainee.id) }}">{{ 'Modifier le parcours SSIAP / SST' if enrolment_options else 'Modifier le parcours' }}</a><a href="{{ url_for('admin_ssiap_pathways',session_id=session.id) }}">Paramètres de la session</a></div>
 {% if trainee.ssiap_pathway_changed_at and (trainee.convocation_aps_sent_at or trainee.convention_aps_signed_at or trainee.attestation_fin_aps_sent_at) %}<p class="ssiap-notice">Parcours modifié le {{ trainee.ssiap_pathway_changed_at|frdatetime }}. Les documents déjà transmis sont conservés. Vérifiez les aperçus avant un nouvel envoi.</p>{% endif %}
 {% endif %}
 <div class="session-header admin-trainee-hero{% if trainee.registration_cancelled %} is-registration-cancelled{% endif %}" id="adminTraineeHero">
@@ -51,7 +51,7 @@
 
     <div class="meta-line">
       <span class="pill">{{ training_type_label }}</span>
-      {% if aps_pathway_label %}<span class="pill">{{ aps_pathway_label }}</span>{% endif %}
+      {% include "_enrolment_pathway.html" %}
       <span>Session : <strong>{{ session.name }}</strong></span>
       <span>Formation : <strong>{{ training_dates.date_start|frdate }}</strong> → <strong>{{ training_dates.date_end|frdate }}</strong></span>
       {% if "VTC" in (session.training_type or "")|upper %}
@@ -167,6 +167,12 @@
   <span>Le dossier reste conservé, mais cette personne est exclue des effectifs, des ventes et de tous les KPI{% if trainee.registration_cancelled_at %} depuis le {{ trainee.registration_cancelled_at|frdatetime }}{% endif %}.</span>
 </div>
 
+{% if enrolment_options and trainee.enrolment_pathway_changed_at and pathway_signed %}
+  {% set signature_date = trainee.convention_aps_signed_at or trainee.convention_signature.signed_at or '' %}
+  {% if not signature_date or (signature_date|string) < (trainee.enrolment_pathway_changed_at|string) %}
+    <p class="hint" role="status">Le parcours a changé depuis la signature. La convention signée est conservée. Vérifie la nouvelle version avant de l’envoyer.</p>
+  {% endif %}
+{% endif %}
 {% include "_afc_trainee_dates.html" %}
 <div class="modal-backdrop" id="cancellationIndemnityModal" aria-hidden="true">
   <div class="modal cancellation-calculator-modal" role="dialog" aria-modal="true" aria-labelledby="cancellationCalculatorTitle">
@@ -1795,7 +1801,7 @@
         <div>
           <div class="finance-dashboard__kicker">Suivi financier</div>
           <h2>Financement &amp; facturation</h2>
-          <p class="finance-dashboard__subtitle">Suivi du financement, des factures Qonto et des paiements du stagiaire.</p>
+          <p class="finance-dashboard__subtitle">{% if alternance_convention %}Parcours alternance · 0 € à la charge de l’apprenti. Le tarif et les financements tiers restent distincts.{% else %}Suivi du financement, des factures Qonto et des paiements du stagiaire.{% endif %}</p>
           <span id="financeSaveIndicator" class="finance-save-indicator">Sauvegardé</span>
         </div>
         <div class="finance-dashboard__actions">
@@ -1819,9 +1825,9 @@
                data-manual-status="{{ trainee.financing_validation_manual_status or '' }}">
             <button class="finance-validation-status finance-validation-status--gray" type="button" id="financeValidationStatus" title="Statut de validation du financement">
               <span class="finance-validation-status__icon">⌛</span>
-              <span class="finance-validation-status__label">Financement à valider</span>
+              <span class="finance-validation-status__label">{{ "Financement validé" if alternance_convention else "Financement à valider" }}</span>
             </button>
-            {% if not is_read_only and not financing_locked %}
+            {% if not is_read_only and not financing_locked and not alternance_convention %}
               <form method="post" action="{{ url_for('admin_force_financement_validated', session_id=session.id, trainee_id=trainee.id) }}" class="finance-validation-form" id="financeForceValidatedForm">
                 <button class="btn btn-outline" type="submit" id="btnForceFinanceValidated">Forcer validé</button>
               </form>
@@ -1845,8 +1851,8 @@
             <span class="finance-settings-pill">SaaS ready</span>
           </div>
           <div class="finance-edit-grid finance-edit-grid--cards">
-            <div class="finance-field finance-field-card finance-field-card--cpf"><div class="label">Montant CPF</div><input id="cpfAmount" type="number" min="0" step="0.01" value="{{ trainee.cpf_amount or '' }}" {{ financing_read_only_attr }}><div class="hint">Montant CPF (suivi uniquement, sans facturation CPF)</div></div>
-            <div class="finance-field finance-field-card finance-field-card--personal"><div class="label">Montant financement personnel</div><input id="personalAmount" type="number" min="0" step="0.01" value="{{ trainee.personal_amount if trainee.personal_amount not in [none, ''] else '0' }}" {{ financing_read_only_attr }}><div class="hint">Reste à charge stagiaire</div></div>
+            <div class="finance-field finance-field-card finance-field-card--cpf"><div class="label">Montant CPF</div><input id="cpfAmount" {% if alternance_convention %}disabled{% endif %} type="number" min="0" step="0.01" value="{{ trainee.cpf_amount or '' }}" {{ financing_read_only_attr }}><div class="hint">Montant CPF (suivi uniquement, sans facturation CPF)</div></div>
+            <div class="finance-field finance-field-card finance-field-card--personal"><div class="label">Montant financement personnel</div><input id="personalAmount" {% if alternance_convention %}disabled{% endif %} type="number" min="0" step="0.01" value="{{ trainee.personal_amount if trainee.personal_amount not in [none, ''] else '0' }}" {{ financing_read_only_attr }}><div class="hint">Reste à charge stagiaire</div></div>
             <div class="finance-field finance-field-card finance-field-card--other"><div class="label">Montant autre</div><input id="otherAmount" type="number" min="0" step="0.01" value="{{ trainee.other_amount or '' }}" {{ financing_read_only_attr }}><div class="hint">OPCO, entreprise, France Travail…</div></div>
           </div>
           <div class="finance-edit-grid finance-edit-grid--wide">
@@ -1865,7 +1871,7 @@
           </div>
           <div class="finance-checks">
             <label class="finance-check"><input id="excludeFromSalesTracking" type="checkbox" {% if trainee.exclude_from_sales_tracking %}checked{% endif %} {{ financing_read_only_attr }}> Exclure du suivi des ventes</label>
-            <label class="finance-check"><input id="cashPaymentEnabled" type="checkbox" {% if trainee.cash_payment_enabled %}checked{% endif %} {{ financing_read_only_attr }}> Paiement en espèces</label>
+            <label class="finance-check"><input id="cashPaymentEnabled" {% if alternance_convention %}disabled{% endif %} type="checkbox" {% if trainee.cash_payment_enabled %}checked{% endif %} {{ financing_read_only_attr }}> Paiement en espèces</label>
           </div>
           <div id="cashPaymentAmountWrap" style="margin-top:12px;{% if trainee.cash_payment_enabled %}display:block;{% else %}display:none;{% endif %}">
             <div class="finance-edit-grid finance-edit-grid--wide"><div class="finance-field"><div class="label">Montant prévu en espèces</div><input id="cashPaymentAmount" type="number" min="0" step="0.01" value="{{ trainee.cash_payment_amount or '' }}" placeholder="Ex : 300" {{ financing_read_only_attr }}></div><label class="finance-check" style="align-self:end;"><input id="cashPaymentSettled" type="checkbox" {% if trainee.cash_payment_settled %}checked{% endif %} {{ financing_read_only_attr }}> OK réglé</label></div>
@@ -2703,7 +2709,7 @@
   "otherAmount": (trainee.other_amount or trainee.montant_autre or ''),
   "vaeDates": (trainee.vae_action_dates or {}),
   "noCompanyConvention": (not trainee.get("company_convention")),
-  "financingStatus": (trainee.financement_status or 'soon'),
+  "financingStatus": ('validated' if alternance_convention else (trainee.financement_status or 'soon')),
   "cpfValidated": (trainee.cpf_validated or false),
   "franceTravail": france_travail,
   "franceTravailHtml": funding_card(france_travail, cpf_tracking.last_sync_label if cpf_tracking else '', cpf_tracking.sync_error if cpf_tracking else ''),
@@ -2741,7 +2747,7 @@
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261217-sepa-series') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261217-parcours') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 

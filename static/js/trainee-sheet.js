@@ -1721,6 +1721,7 @@ function updateDocsRelanceState(status, plannedDateIso){
       .reduce((total, line)=>total + lineAmount(line), 0);
   }
   function financingValidationFrom(c, lines){
+    if(sheetContext.alternanceConvention) return {label:'Financement validé', tone:'green', icon:'✓'};
     if(financeValidationManualMode && financeValidationManualStatus === 'validated') return {label:'Financement validé', tone:'green', icon:'✓', manual:true};
     const epsilon = 0.01;
     if(c.montantCpf <= epsilon && c.montantPersonnel <= epsilon && c.montantAutre <= epsilon) return {label:'Financement à valider', tone:'gray', icon:'⌛'};
@@ -4313,6 +4314,53 @@ phoneRelanceForm?.addEventListener("submit", async (e)=>{
 
   // Serialize edits made in this tab, including rapid changes to related funding fields.
   let pendingSheetSave = Promise.resolve();
+  const enrolmentDialog = document.getElementById("enrolmentDialog");
+  if (enrolmentDialog) {
+    const form = enrolmentDialog.querySelector("form");
+    const mode = form.elements.enrolment_pathway;
+    const save = form.querySelector('[type="submit"]');
+    const cancel = form.querySelector('[data-dismiss]');
+    const error = form.querySelector('[role="alert"]');
+    const initial = mode.value;
+    const refresh = () => {
+      error.hidden = true;
+      save.disabled = mode.value === initial;
+      form.querySelectorAll('[data-mode]').forEach(p => { p.hidden = p.dataset.mode !== mode.value; });
+    };
+    document.getElementById("changeEnrolment").addEventListener("click", () => {
+      mode.value = initial;
+      refresh();
+      enrolmentDialog.showModal();
+    });
+    mode.addEventListener("change", refresh);
+    cancel.addEventListener("click", () => enrolmentDialog.close());
+    enrolmentDialog.addEventListener("cancel", event => { if (mode.disabled) event.preventDefault(); });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (save.disabled || mode.value === initial) return;
+      save.disabled = mode.disabled = cancel.disabled = true;
+      save.textContent = "Enregistrement…";
+      error.hidden = true;
+      try {
+        await pendingSheetSave;
+        const response = await fetch(form.dataset.url, {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Trainee-Revision": sheetContext.editRevisions.enrolment_pathway},
+          body: JSON.stringify({enrolment_pathway: mode.value})
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.error || "Enregistrement impossible.");
+        window.location.reload();
+      } catch (reason) {
+        save.disabled = mode.disabled = cancel.disabled = false;
+        save.textContent = "Enregistrer le parcours";
+        error.textContent = reason instanceof TypeError || reason instanceof SyntaxError
+          ? "Enregistrement non confirmé. Recharge la fiche pour vérifier le parcours." : reason.message;
+        error.hidden = false;
+      }
+    });
+  }
+
   function updateTrainee(payload){
     const job = pendingSheetSave.then(()=>persistTraineeEdit(payload));
     pendingSheetSave = job.catch(()=>{});

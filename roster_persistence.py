@@ -20,7 +20,7 @@ class Conflict(Exception):
 
 
 _MISSING = object()
-_FINANCE = frozenset('training_price sales_tracking_amount personal_amount cpf_amount '
+_FINANCE = frozenset('enrolment_pathway aps_pathway training_price sales_tracking_amount personal_amount cpf_amount '
                      'other_amount financings personal_financing_amount other_financing_amount '
                      'cpf_validated financement_status cash_payment_installments '
                      'cash_payment_settled cash_payment_settled_date registration_cancelled'.split())

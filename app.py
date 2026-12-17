@@ -10,6 +10,7 @@ import uuid
 import company_convention
 import convention_design
 import alternance_conventions
+import enrolment_pathways
 import company_signature
 import admin_trainee_wedof_refresh
 import billing_invoice_parts
@@ -9513,7 +9514,7 @@ def _send_vtc_credentials_missing_reminders(data: Dict[str, Any]) -> bool:
 
 
 def _trainee_training_session(session_obj, trainee):
-    session_obj = _aps_enrolment_session(session_obj, trainee)
+    session_obj = _individual_course_session(session_obj, trainee)
     return afc_schedule.effective_session(ssiap_pathways.effective_session(session_obj, trainee), trainee)
 
 
@@ -12110,7 +12111,8 @@ def session_is_conform(session: Dict[str, Any]) -> bool:
     trainees = _registered_trainees(session)
     if not trainees:
         return False
-    return all(trainee_is_conform(t, training_type) for t in trainees)
+    return all(trainee_is_conform({**t, "financement_status": "validated"} if _is_alternance_convention(session, t) else t,
+                                  training_type) for t in trainees)
 
 def normalize_sessions_schema(data: Dict[str, Any], *, archive_duplicates: bool = True) -> bool:
     # PostgreSQL partner bundles and restored snapshots can also contain old copies.
@@ -13317,7 +13319,7 @@ def default_training_price(training_type, session_start=None):
 def _session_training_price(training, trainee=None, *, pathway=None):
     """The agreed session/option takes priority over the academy's public fee."""
     person = trainee or {}
-    training = _aps_enrolment_session(training, person)
+    training = _individual_course_session(training, person)
     course = _session_get(training, "training_type", "")
     start = _session_get(training, "date_start", "")
     agreed = _session_get(training, "training_price", "")
@@ -13335,7 +13337,7 @@ def _session_training_price(training, trainee=None, *, pathway=None):
             course = "SSIAP 1 + SST"
     if agreed not in ("", None):
         return _money(agreed)
-    if afc_schedule.enabled(training) or _is_alternance_convention(training):
+    if afc_schedule.enabled(training) or _is_alternance_convention(training, person):
         return None
     if training.get("partner_id") not in (None, "", INTEGRALE_PARTNER_ID):
         # Other schools retain their existing defaults and their own agreed fees.
@@ -18130,7 +18132,7 @@ def admin_sessions():
 
         if ended_cards_only and status_key != "ended":
             continue
-        offers_aps_pathways = _offers_aps_pathways(s)
+        separate_alternance_sales = _separate_alternance_sales(s)
         if training_type.upper().startswith("APS"):
             _sync_aps_period_dates(s)
         if not ended_cards_only:
@@ -18141,7 +18143,7 @@ def admin_sessions():
                 "date_start": _session_get(s, "date_start", ""),
                 "date_end": _session_get(s, "date_end", ""),
                 "afc_enabled": afc_schedule.enabled(s),
-                "offers_aps_pathways": offers_aps_pathways,
+                "enrolment_options": enrolment_pathways.options(s),
                 **({"ssiap_options": ssiap_pathways.choice_options(s)}
                    if ssiap_pathways.level_one(s) or ssiap_pathways.enabled(s) else {}),
             })
@@ -18212,7 +18214,7 @@ def admin_sessions():
         out_sessions.append({
             **afc_schedule.view(s),
             "tuition_label": _session_fee_label(s),
-            "offers_aps_pathways": offers_aps_pathways,
+            "separate_alternance_sales": separate_alternance_sales,
             "catalogue_source": s.get(session_catalogue.STATE, {}).get("source", {}),
             "id": s.get("id"),
             "name": _session_get(s, "name", ""),
@@ -18264,7 +18266,6 @@ def admin_sessions():
     view = dict(
         catalogue_conflicts=data.get("session_catalogue_conflicts", []) if visible_partner_id == INTEGRALE_PARTNER_ID else [],
         session_choices=session_choices,
-        aps_pathways=APS_PATHWAYS,
         sessions=out_sessions,
         formation_types=[] if ended_cards_only else _partner_allowed_formation_types(),
         dashboard_year=current_year,
@@ -21471,7 +21472,7 @@ def _sales_trainee_item(trainee: Dict[str, Any], session_id: str, training=None)
     return {
         "name": _sales_trainee_display_name(trainee),
         "url": trainee_url,
-        "training_label": "APS classique" if _is_standalone_aps(training, trainee) else display_label,
+        "training_label": f"{display_label} classique" if _standard_in_alternance_group(training, trainee) else display_label,
         "training_tone": tone,
         "session_name": str(_session_get(training, "name", "") or "Session à préciser"),
     }
@@ -21488,16 +21489,16 @@ def _sales_sessions(data):
     for training in data.get("sessions", []):
         if _is_wedof_leads_session(training):
             continue
-        if training.get("exclude_from_sales_tracking") and not _offers_aps_pathways(training):
+        if training.get("exclude_from_sales_tracking") and not _separate_alternance_sales(training):
             continue
         yield training
 
 
 def _sales_trainee_anchor_date(training, trainee, training_label) -> Optional[datetime.date]:
-    """Return the reporting date of a counted enrolment, including standalone APS in a mixed group."""
+    """Return the reporting date of a counted enrolment, including classic enrolments in a mixed group."""
     if trainee.get("exclude_from_sales_tracking"):
         return None
-    if training.get("exclude_from_sales_tracking") and not _is_standalone_aps(training, trainee):
+    if training.get("exclude_from_sales_tracking") and not _standard_in_alternance_group(training, trainee):
         return None
     if training_label == "DIRIGEANT VAE":
         if vae_status_view(trainee.get("vae_status") or trainee.get("vae_status_label"))["key"] != "certified":
@@ -26521,7 +26522,8 @@ def admin_trainees(session_id: str):
     html_page = render_template(
         "admin_trainees.html",
         edof_prefill=edof_prefill, edof_prefill_error=edof_prefill_error,
-        aps_pathways=APS_PATHWAYS if _offers_aps_pathways(s) else {},
+        enrolment_options=enrolment_pathways.options(s, cpf=bool(edof_prefill)),
+        enrolment_modes={t["id"]: enrolment_pathways.selected(s, t) for t in trainees if t.get("id")},
         cnaps_annuaire_snapshot=_cnaps_annuaire_snapshots(data),
         can_resolve_cnaps_nub=_session_allows_cnaps_nub_lookup(s),
         exam_retakes=exam_retakes.roster(sys.modules[__name__], session_id),
@@ -28191,9 +28193,9 @@ def _new_session_trainee(s, payload):
     address = (payload.get("address") or "").strip()
     zip_code = (payload.get("zip_code") or "").strip()
     city = normalize_city(payload.get("city") or "")
-    cpf_amount = (payload.get("cpf_amount") or "").strip()
-    personal_amount = (payload.get("personal_amount") or "").strip()
-    other_amount = (payload.get("other_amount") or "").strip()
+    cpf_amount = str(payload.get("cpf_amount") or "").strip()
+    personal_amount = str(payload.get("personal_amount") or "").strip()
+    other_amount = str(payload.get("other_amount") or "").strip()
     carte_pro_ok = bool(payload.get("carte_pro_ok"))
     vtc_real_training_dates = (payload.get("vtc_real_training_dates") or "").strip()
 
@@ -28206,15 +28208,8 @@ def _new_session_trainee(s, payload):
     is_vtc = "VTC" in (training_type or "").upper()
     show_hosting = (training_type == "A3P")
     show_vae = (training_type == "DIRIGEANT VAE")
-    aps_pathway = payload.get("aps_pathway")
-    if _offers_aps_pathways(s):
-        if aps_pathway is None:
-            aps_pathway = "alternance"
-        if not isinstance(aps_pathway, str) or aps_pathway not in APS_PATHWAYS:
-            raise ValueError("Choisissez le parcours alternance ou l’APS classique.")
-    elif aps_pathway is not None:
-        raise ValueError("Le choix du parcours APS est indisponible pour cette session.")
-    default_price = _session_training_price(s, {"aps_pathway": aps_pathway}, pathway=payload.get("ssiap_pathway"))
+    enrolment = enrolment_pathways.creation(s, payload)
+    default_price = _session_training_price(s, enrolment, pathway=payload.get("ssiap_pathway"))
     vtc_offer = vtc_individual_offers.validate(payload.get("vtc_offer") or "full") if is_vtc else ""
     if vtc_offer in vtc_individual_offers.PRICES:
         default_price = vtc_individual_offers.PRICES[vtc_offer]
@@ -28299,8 +28294,9 @@ def _new_session_trainee(s, payload):
         "ypareo_cursus_id": "",
         "ypareo_cursus_erreur": "",
     }
-    if aps_pathway:
-        t["aps_pathway"] = aps_pathway
+    t.update(enrolment)
+    if enrolment and _is_alternance_convention(s, t):
+        enrolment_pathways.funded(t)
     t.update(afc_schedule.trainee_update(s, t, payload))
     if ssiap_pathways.enabled(s) or pathway_choice in ssiap_pathways.MAINTENANCE:
         t["ssiap_pathway"] = pathway_choice
@@ -28505,6 +28501,7 @@ def api_create_trainee(session_id: str):
         "other_amount": t.get("other_amount", ""),
         "automation_enabled": automation_enabled,
         "alternance_convention": _is_alternance_convention(s, t),
+        "enrolment_pathway": enrolment_pathways.selected(s, t) if enrolment_pathways.course(s) else "",
         "company_convention_url": url_for("admin_company_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled and _automation_document_config(s).get("slug") in company_convention.COURSES else "",
         "convention_preview_url": url_for("admin_preview_convention", session_id=session_id, trainee_id=trainee_id) if automation_enabled else "",
         "convention_financing_url": url_for("api_update_convention_financing", session_id=session_id, trainee_id=trainee_id) if automation_enabled else "",
@@ -28552,6 +28549,33 @@ def api_import_trainee_from_image():
 
 
 
+
+
+@app.post("/api/sessions/<session_id>/stagiaires/<trainee_id>/parcours")
+@admin_login_required
+@admin_write_required
+def api_enrolment_pathway(session_id, trainee_id):
+    body = request.get_json(silent=True)
+    choice = body.get("enrolment_pathway") if isinstance(body, dict) else None
+    if choice not in ("standard", "alternance"):
+        return jsonify(ok=False, error="Choisissez le parcours du stagiaire."), 400
+    if not _financing_partner_module_enabled():
+        return jsonify(ok=False, error="Le module financement est verrouillé."), 403
+
+    def change(data):
+        training, people, person = _find_session_trainee(data, session_id, trainee_id)
+        if not person:
+            abort(404)
+        roster_persistence.check_revision(person, {"enrolment_pathway": choice}, request.headers.get("X-Trainee-Revision"))
+        enrolment_pathways.change(sys.modules[__name__], data, training, person, choice)
+        training["trainees"] = people
+        training.pop("stagiaires", None)
+        return {"ok": True, "enrolment_pathway": choice}
+
+    try:
+        return jsonify(_atomic_update_data(change))
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 409
 
 
 @app.post("/api/sessions/<session_id>/stagiaires/<trainee_id>/vtc-offer")
@@ -28821,6 +28845,12 @@ def api_update_trainee(session_id: str, trainee_id: str):
         "personal_amount",
         "other_amount",
     }
+    if _is_alternance_convention(s, t) and enrolment_pathways.course(s):
+        if (any(k in payload and str(payload[k] or "").strip() not in ("", "0", "0.0", "0.00", "0,00")
+                for k in ("cpf_amount", "personal_amount", "cash_payment_amount"))
+                or any(payload.get(k) for k in ("cpf_validated", "cash_payment_enabled", "cash_payment_installments"))
+                or payload.get("financement_status", "validated") != "validated"):
+            return jsonify(ok=False, error="En alternance, le financement est validé sans part personnelle ni CPF."), 409
     if any(key in payload for key in financing_fields) and not _financing_partner_module_enabled():
         return jsonify({"ok": False, "error": "module_locked", "module": "financing"}), 403
 
@@ -33455,7 +33485,7 @@ def admin_send_access(session_id: str, trainee_id: str):
         brevo_send_sms(t.get("phone", ""), sms)
     else:
         subject = "Accès à votre espace stagiaire – Intégrale Academy"
-        training_name = _session_get(_aps_enrolment_session(s, t), "name", "")
+        training_name = _session_get(_individual_course_session(s, t), "name", "")
         html = build_student_access_email(t.get("first_name", ""), training_name, link)[1]
         sms = f"Intégrale Academy : votre espace stagiaire est disponible : {link}"
         brevo_send_email(t.get("email", ""), subject, html, trainee=t)
@@ -36586,29 +36616,28 @@ def _automation_training_text(session_obj: Dict[str, Any]) -> str:
     return f"{_session_get(session_obj, 'training_type', '')} {_session_get(session_obj, 'name', '')}".strip().upper()
 
 
-APS_PATHWAYS = {"alternance": "Parcours alternance", "standard": "APS classique (hors alternance)"}
+def _separate_alternance_sales(session_obj):
+    # This flag controls the historical sales switch. A regular group excluded
+    # in full must not be re-included just because it now has a mode selector.
+    return enrolment_pathways.group_default(session_obj) == "alternance" and bool(enrolment_pathways.course(session_obj))
 
 
-def _offers_aps_pathways(session_obj):
-    return alternance_conventions.enabled(session_obj) and _automation_document_config(session_obj).get("slug") == "aps"
+def _standard_in_alternance_group(session_obj, trainee):
+    return _separate_alternance_sales(session_obj) and enrolment_pathways.selected(session_obj, trainee) == "standard"
 
 
-def _is_standalone_aps(session_obj, trainee):
-    return (trainee or {}).get("aps_pathway") == "standard" and _offers_aps_pathways(session_obj)
-
-
-def _aps_enrolment_session(session_obj, trainee):
+def _individual_course_session(session_obj, trainee):
     """Keep the group's dates and use the standalone course title and tariff for this enrolment."""
-    if not _is_standalone_aps(session_obj, trainee):
+    if not _standard_in_alternance_group(session_obj, trainee):
         return session_obj
-    title = formation_label("APS")
-    return {**session_obj, "training_type": "APS", "name": title, "training_title": title,
+    kind = enrolment_pathways.course(session_obj)
+    title = formation_label(kind) if kind != "SSIAP 1" else "Agent de sécurité incendie SSIAP 1"
+    return {**session_obj, "training_type": kind, "name": title, "training_title": title,
             "nom_pedagogique": title, "training_price": ""}
 
 
 def _is_alternance_convention(session_obj: Dict[str, Any], trainee=None) -> bool:
-    return (not afc_schedule.enabled(session_obj) and alternance_conventions.enabled(session_obj)
-            and not _is_standalone_aps(session_obj, trainee))
+    return enrolment_pathways.selected(session_obj, trainee) == "alternance"
 
 
 def _automation_document_config(session_obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -40219,7 +40248,9 @@ def _format_long_fr_date(value: str) -> str:
 
 
 def _certificate_realization_nature(session_obj: Dict[str, Any], trainee: Dict[str, Any]) -> str:
-    if _is_standalone_aps(session_obj, trainee):
+    if _is_alternance_convention(session_obj, trainee):
+        return "apprenticeship"
+    if _standard_in_alternance_group(session_obj, trainee):
         return "training"
     text = " ".join(
         str(value or "")
@@ -40332,7 +40363,7 @@ def _certificate_realization_dates(session_obj: Dict[str, Any], trainee: Dict[st
 
 
 def _certificate_realization_training_title(session_obj: Dict[str, Any], trainee: Dict[str, Any]) -> str:
-    session_obj = _aps_enrolment_session(session_obj, trainee)
+    session_obj = _individual_course_session(session_obj, trainee)
     pathway = ssiap_pathways.resolve(session_obj, trainee)
     if pathway:
         return pathway["title"]
@@ -41456,7 +41487,7 @@ def _aps_convention_replacements(session_obj: Dict[str, Any], trainee: Dict[str,
     generated copy receives its layout from convention_design after replacement;
     source templates and previously issued documents are never restyled.
     """
-    session_obj = _aps_enrolment_session(session_obj, trainee)
+    session_obj = _individual_course_session(session_obj, trainee)
     first_name = str(trainee.get("first_name") or trainee.get("prenom") or "").strip()
     last_name = str(trainee.get("last_name") or trainee.get("nom") or "").strip().upper()
     full_name = f"{last_name} {first_name}".strip()
@@ -41471,7 +41502,7 @@ def _aps_convention_replacements(session_obj: Dict[str, Any], trainee: Dict[str,
         catalogue_fee = _session_training_price(session_obj, trainee)
         if catalogue_fee is not None:
             training_price = _plain_amount(catalogue_fee)
-        elif _is_alternance_convention(session_obj) or afc_schedule.enabled(session_obj):
+        elif _is_alternance_convention(session_obj, trainee) or afc_schedule.enabled(session_obj):
             training_price = "0"
         else:
             raise ValueError("Renseignez le tarif de ce stagiaire avant de générer sa convention.")
@@ -41555,7 +41586,7 @@ def _aps_convention_replacements(session_obj: Dict[str, Any], trainee: Dict[str,
         if not pathway:
             replacements["detail_parcours"] = "Formation en présentiel " + periode + "."
     replacements.update(afc_schedule.document_context(session_obj, trainee, fr_date, strict=True))
-    if _is_alternance_convention(session_obj):
+    if _is_alternance_convention(session_obj, trainee):
         replacements.update(alternance_conventions.zero_contribution())
     return {key: str(replacements.get(key) or "") for key in replacements}
 
@@ -42265,7 +42296,9 @@ def admin_trainee_page(session_id: str, trainee_id: str):
         fr_date=fr_date,
         brevo_no_credit_notice=brevo_no_credit_notice,
         alternance_convention=_is_alternance_convention(s, t),
-        aps_pathway_label=APS_PATHWAYS.get(t.get("aps_pathway"), APS_PATHWAYS["alternance"]) if _offers_aps_pathways(s) else "",
+        enrolment_options=enrolment_pathways.options(s),
+        enrolment_mode=enrolment_pathways.selected(s, t),
+        pathway_signed=_trainee_convention_is_signed(t),
         company_convention_available=_automation_document_config(s).get("slug") in company_convention.COURSES,
         automation_status=_build_trainee_automation_status(s, t, session_id, trainee_id) if (_automation_document_config(s).get("enabled") or _automation_document_config(s).get("convocation_only")) else None,
         automation_module_locked=(bool(_automation_document_config(s).get("enabled")) or _is_aps_session(s)) and not _automation_partner_module_enabled(),
@@ -46544,7 +46577,7 @@ def build_registration_cancellation_email(
     calculation: Dict[str, Any],
 ) -> Tuple[str, str, str]:
     """Build the exact cancellation email shown in preview and sent by Brevo."""
-    session_obj = _aps_enrolment_session(session_obj, trainee)
+    session_obj = _individual_course_session(session_obj, trainee)
     first_name_raw = str(trainee.get("first_name") or "").strip() or "Madame, Monsieur"
     first_name = html.escape(first_name_raw)
     training_label_raw = _registration_cancellation_training_label(session_obj)
@@ -49657,7 +49690,7 @@ def build_cancellation_payment_reminder_email(
 
     first_name_raw = str(trainee.get("first_name") or "").strip() or "Madame, Monsieur"
     first_name = html.escape(first_name_raw)
-    session_obj = _aps_enrolment_session(session_obj, trainee)
+    session_obj = _individual_course_session(session_obj, trainee)
     training_raw = _registration_cancellation_training_label(session_obj)
     training = html.escape(training_raw)
     session_name_raw = str(_session_get(session_obj, "name", "") or training_raw).strip()
@@ -54409,6 +54442,8 @@ def _company_convention_form(session_id, trainee_id):
     if not s or not t:
         abort(404)
     slug = _automation_document_config(s).get("slug")
+    if _is_alternance_convention(s, t) and not t.get("company_convention"):
+        abort(409, "Cette inscription utilise la convention du parcours alternance.")
     if not _automation_is_enabled(s, t) or slug not in company_convention.COURSES:
         abort(403)
     back = url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id, _anchor="automationHub")
@@ -56520,6 +56555,7 @@ def admin_trainee_summary(session_id: str, trainee_id: str):
         formation_dates=formation_dates,
         is_vtc=("VTC" in (_session_get(s, "training_type", "") or "").upper()),
         summary_training_badge=summary_training_badge,
+        alternance_convention=_is_alternance_convention(s, t),
         summary_training_price=default_price if t.get("training_price") in (None, "") else t["training_price"],
     )
 
@@ -57228,10 +57264,11 @@ def _trainee_quick_summary(data: dict, session_obj: dict, trainee: dict) -> dict
         convention_card_state, convention_detail = "error", "Erreur"
     else:
         convention_card_state, convention_detail = "pending", "Non envoyée"
+    funding_validated = _is_alternance_convention(session_obj, trainee) or trainee.get("financement_status") == "validated"
     statuses = [
         status("convention", "Convention", convention_card_state, convention_detail),
         status("convocation", "Convocation", "complete" if convocation.get("status") == "sent" else "pending", convocation.get("label") or "À envoyer"),
-        status("financing", "Financement validé", "complete" if trainee.get("financement_status") == "validated" else "pending", "Validé" if trainee.get("financement_status") == "validated" else "À contrôler"),
+        status("financing", "Financement validé", "complete" if funding_validated else "pending", "Validé" if funding_validated else "À contrôler"),
         status("payment", "Paiement", payment_state, payment_label),
         status("cnaps", "CNAPS", "complete" if cnaps_ok else "pending", str(trainee.get("cnaps") or "À contrôler")) if cnaps_relevant else status("cnaps", "CNAPS", "neutral", "Non concerné"),
         status("test_fr", "Test de français", "complete" if trainee.get("test_fr_status") == "validated" else "pending", "Validé" if trainee.get("test_fr_status") == "validated" else "À valider") if test_fr_relevant else status("test_fr", "Test de français", "neutral", "Non concerné"),
@@ -58362,6 +58399,8 @@ def api_financement_rejet_send(session_id: str, trainee_id: str):
     s, t = _find_session_and_trainee(data, session_id, trainee_id)
     if not s or not t:
         return jsonify({"ok": False, "error": "not_found"}), 404
+    if _is_alternance_convention(s, t) and enrolment_pathways.course(s):
+        return jsonify(ok=False, error="Aucune relance de financement personnel pour un alternant."), 409
     if not _financing_partner_module_enabled():
         return jsonify({"ok": False, "error": "module_locked", "module": "financing"}), 403
 
@@ -58508,6 +58547,8 @@ def api_financement_pending_send(session_id: str, trainee_id: str):
     s, t = _find_session_and_trainee(data, session_id, trainee_id)
     if not s or not t:
         return jsonify({"ok": False, "error": "not_found"}), 404
+    if _is_alternance_convention(s, t) and enrolment_pathways.course(s):
+        return jsonify(ok=False, error="Aucune relance de financement personnel pour un alternant."), 409
     if not _financing_partner_module_enabled():
         return jsonify({"ok": False, "error": "module_locked", "module": "financing"}), 403
 

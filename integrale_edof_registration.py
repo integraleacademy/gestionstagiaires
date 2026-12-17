@@ -120,7 +120,8 @@ def create_registration(legacy, folder, session_id, fields):
         if not group:
             raise ValueError("La session sélectionnée n’est plus disponible.")
         choice = ssiap_pathways.suggested_choice(fields.get("title"))
-        trainee = legacy._new_session_trainee(group, {**fields, **({"ssiap_pathway": choice} if choice else {})})
+        trainee = legacy._new_session_trainee(group, {**fields, "edof_folder": folder,
+                                                      **({"ssiap_pathway": choice} if choice else {})})
         insert_registration(legacy, data, folder, session_id, fields, trainee)
         return data
     return legacy._atomic_update_data(apply)

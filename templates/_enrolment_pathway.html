@@ -1,0 +1,44 @@
+{% if enrolment_options %}
+  <span class="pill" id="enrolmentLabel">{{ enrolment_options[enrolment_mode] }}</span>
+  {% if not is_read_only and not financing_locked and not trainee.registration_cancelled %}
+    <button class="btn btn-outline" id="changeEnrolment" type="button" aria-haspopup="dialog" aria-controls="enrolmentDialog">Modifier le parcours</button>
+    <dialog id="enrolmentDialog" aria-labelledby="enrolmentTitle">
+      <form data-url="{{ url_for('api_enrolment_pathway', session_id=session.id, trainee_id=trainee.id) }}">
+        <h2 id="enrolmentTitle">Parcours du stagiaire</h2>
+        <p>{{ trainee.first_name }} {{ trainee.last_name }} · {{ session.name }}</p>
+        <label><span>Choisir le parcours</span>
+          <select name="enrolment_pathway">
+            {% for key in ('standard', 'alternance') %}
+              <option value="{{ key }}" {% if key == enrolment_mode %}selected{% endif %}>{{ enrolment_options[key] }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <p data-mode="alternance">Le financement sera validé. La part personnelle et le CPF seront ramenés à 0 €. Les montants saisis seront conservés pour un éventuel retour au parcours classique.</p>
+        <p data-mode="standard">Le financement classique sera rétabli. Vérifie le tarif et la répartition des montants avant tout envoi.</p>
+        {% if pathway_signed %}<p class="enrolment-warning">La convention déjà signée sera conservée. Il faudra générer une nouvelle version pour faire signer la convention correspondant au nouveau parcours.</p>{% endif %}
+        <p>Les dates et les documents déjà transmis seront conservés. Aucun message ne sera envoyé.</p>
+        <p role="alert" hidden></p>
+        <div class="enrolment-actions">
+          <button type="button" class="btn btn-outline" data-dismiss>Annuler</button>
+          <button type="submit" class="btn btn-primary" disabled>Enregistrer le parcours</button>
+        </div>
+      </form>
+    </dialog>
+    <style>
+      #enrolmentDialog{box-sizing:border-box;width:min(470px,94vw);padding:24px;border:0;border-radius:18px;background:white;color:#163651;white-space:normal;text-align:left;box-shadow:0 12px 60px #08294938}
+      #enrolmentDialog::backdrop{background:#102e48a6}
+      #enrolmentDialog form{display:grid;gap:14px;margin:0}
+      #enrolmentDialog h2,#enrolmentDialog p{margin:0;color:inherit;line-height:1.48}
+      #enrolmentDialog p{font-size:.92rem;font-weight:450}
+      #enrolmentDialog label{display:grid;gap:6px;font-weight:700}
+      #enrolmentDialog select{width:100%;padding:10px;border:1px solid #afc0cd;border-radius:10px;color:#153a60;background:#fff}
+      #enrolmentDialog [hidden]{display:none!important}
+      #enrolmentDialog [data-mode]{padding:12px;border-radius:10px;background:#eff6fc}
+      #enrolmentDialog [data-mode="alternance"]{background:#e8f7f0;color:#075b42}
+      #enrolmentDialog .enrolment-warning{color:#8f4c00}
+      #enrolmentDialog [role="alert"]{color:#a41425;font-weight:600}
+      #enrolmentDialog .enrolment-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px}
+      #enrolmentDialog [disabled]{opacity:.55}
+    </style>
+  {% endif %}
+{% endif %}

@@ -1099,7 +1099,7 @@
         <div class="label">Session</div>
         <select id="traineeTargetSession"></select>
       </label>
-      <div id="createApsPathwayWrap" hidden>{% include '_aps_pathway_select.html' %}</div>
+      {% include '_aps_pathway_select.html' %}
       <div id="createSsiapPathwayWrap" class="trainee-create-section" hidden>
         <label><span class="label">Parcours SSIAP</span><select id="createSsiapPathway"></select></label>
         <a id="sessionSsiapSettingsLink">Régler les journées des parcours</a>
@@ -1688,8 +1688,8 @@
   async function createTraineeFromSessions(send_access){
     const payload = getTraineeCreatePayload();
     const target = availableSessionsForCreate.find(s=>s.id===document.getElementById("traineeTargetSession")?.value);
-    if (target?.offers_aps_pathways) {
-      payload.aps_pathway = document.getElementById("apsPathway").value;
+    if (target?.enrolment_options?.field) {
+      payload.enrolment_pathway = document.getElementById("apsPathway").value;
     }
     if (target?.ssiap_options?.length) {
       const field = document.getElementById("createSsiapPathway");
@@ -1759,11 +1759,14 @@
 
   function updateSessionPathwayChoices(){
     const current = availableSessionsForCreate.find(item=>item.id === document.getElementById("traineeTargetSession")?.value);
-    const apsChoice = document.getElementById("apsPathway");
-    document.getElementById("createApsPathwayWrap").hidden = !current?.offers_aps_pathways;
-    if (apsChoice.dataset.sessionId !== (current?.id || "")) {
-      apsChoice.value = "alternance";
-      apsChoice.dataset.sessionId = current?.id || "";
+    const mode = document.getElementById("apsPathway");
+    const pathways = current?.enrolment_options;
+    document.getElementById("enrolmentChoice").hidden = !pathways?.field;
+    if (mode.dataset.sessionId !== (current?.id || "")) {
+      mode.dataset.sessionId = current?.id || "";
+      mode.name = pathways?.field || "enrolment_pathway";
+      mode.options[0].text = pathways?.standard || "Formation classique (hors alternance)";
+      mode.value = pathways?.default || "standard";
     }
     const dates = document.getElementById("sessionAfcDatesField");
     dates.style.display = current?.afc_enabled ? "" : "none";
@@ -1872,6 +1875,7 @@
   }
 
   function initializeTraineeCreateFromSessions(){
+    document.getElementById("apsPathway").removeAttribute("data-session-id");
     const first = document.querySelector("#trainingChooser .training-choice");
     selectedTrainingForCreate = first?.getAttribute("data-training") || "";
     const search = document.getElementById("traineeSessionSearch");

@@ -1,8 +1,15 @@
-<label>
+{% set modes = enrolment_options|default({}) %}
+<label class="enrolment-choice" id="enrolmentChoice" {% if not modes %}hidden{% endif %}>
   <span class="label">Parcours du stagiaire</span>
-  <select id="apsPathway" name="aps_pathway">
-    {% for value, label in aps_pathways.items() %}
-      <option value="{{ value }}">{{ label }}</option>
-    {% endfor %}
+  <select id="apsPathway" name="{{ modes.field or 'enrolment_pathway' }}" {% if edof_prefill %}disabled{% endif %}>
+    <option value="standard">{{ modes.standard or 'Formation classique (hors alternance)' }}</option>
+    <option value="alternance" {% if modes.default == 'alternance' %}selected{% endif %}>Parcours alternance</option>
   </select>
+  {% if edof_prefill %}<small>Inscription CPF depuis EDOF en parcours classique.</small>{% endif %}
+  <small class="enrolment-help">Financement validé · 0 € à la charge de l’apprenti</small>
 </label>
+<style>
+  #enrolmentChoice[hidden],#enrolmentChoice .enrolment-help{display:none!important}
+  #enrolmentChoice:has(option[value="alternance"]:checked) .enrolment-help{display:block!important;color:#07634b;font-weight:650;margin-top:6px;line-height:1.35}
+  #enrolmentChoice select{width:100%;min-width:0}
+</style>
