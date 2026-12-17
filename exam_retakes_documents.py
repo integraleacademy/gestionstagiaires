@@ -174,7 +174,8 @@ def build_convocation(row):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from academy_convocations import family
-    from academy_convocations.drawing import PALETTES, register_fonts, standalone_panel
+    from academy_convocations.drawing import PALETTES, Book, register_fonts, standalone_panel
+    from academy_convocations.guide import standalone_portal
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
@@ -185,12 +186,13 @@ def build_convocation(row):
     accent, tint, ink, _ = PALETTES[group]
     font = "Bar"
     navy, muted = colors.HexColor(ink), colors.HexColor("#506477")
-    body = ParagraphStyle("ConvocationBody", fontName=font, fontSize=10.5, leading=15, textColor=navy)
+    body = ParagraphStyle("ConvocationBody", fontName=font, fontSize=11.6, leading=15.3, textColor=navy)
     title = ParagraphStyle("ConvocationTitle", parent=body, fontName="Cond", fontSize=25, leading=31)
-    label = ParagraphStyle("ConvocationLabel", parent=body, fontSize=9, textColor=muted)
+    label = ParagraphStyle("ConvocationLabel", parent=body, fontSize=10.5, textColor=muted)
     strong = ParagraphStyle("ConvocationValue", parent=body, fontName="BarB")
+    date_style = ParagraphStyle("Appointment", parent=strong, fontName="Cond", fontSize=20, leading=24)
     heading = ParagraphStyle("ConvocationHeading", parent=strong, textColor=colors.HexColor(accent), fontSize=12, leading=16,
-                             spaceBefore=9, spaceAfter=4, keepWithNext=True)
+                             spaceBefore=10, spaceAfter=4, keepWithNext=True)
 
     def line(value, style=body):
         return Paragraph(escape(str(value or "")).replace("\n", "<br/>"), style)
@@ -200,23 +202,27 @@ def build_convocation(row):
     paris = desp_paris_venue.retake_at_paris_centre(row)
     entrance = desp_paris_venue.invitation_entrance() if paris else ""
     practice = row["kind"] == "VTC pratique"
+    jury = group == "vae"
+    heading_text = ("Passage devant le jury" if jury else "Épreuve pratique VTC" if practice
+                    else "Épreuve théorique VTC" if group == "vtc" else "Examen " + row["kind"])
     details = [
-        ("Candidat", full_name), ("Votre épreuve" if practice else "Votre rendez-vous", row["kind"] + " · " + exam_appointment(row)),
-        ("Lieu de l’examen", row["location"] + ("\n" + entrance if paris else "")), ("Session d’accueil", row["target_name"]),
+        ("Votre épreuve" if practice else "Votre rendez-vous", exam_appointment(row)),
+        ("Lieu du jury" if jury else "Lieu de l’examen", row["location"] + ("\n" + entrance if paris else "")),
+        ("Session d’accueil", row["target_name"]),
     ]
-    panel = Table([[line(key, label), line(value, strong)] for key, value in details],
-                  colWidths=[119, 363], hAlign="LEFT")
+    panel = Table([[line(key, label), line(value, date_style if i == 0 else strong)]
+                   for i, (key, value) in enumerate(details)], colWidths=[133, 451], hAlign="LEFT")
     panel.setStyle(TableStyle([
         ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.HexColor(tint), colors.white]),
         ("LINEBELOW", (0, 0), (-1, -1), .5, colors.HexColor("#D5DFE5")),
         ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor(accent)),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 12),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 12), ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12), ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
     ]))
     artwork = Path(__file__).parent / "static/images/convocations/certification.png"
-    banner = Table([[[line("Session de rattrapage", heading), line("Convocation à l’examen", title)],
-                     Image(str(artwork), width=92, height=48)]], colWidths=[380, 102], hAlign="LEFT")
+    banner = Table([[[line(full_name, title), line(heading_text, heading)],
+                     Image(str(artwork), width=92, height=48)]], colWidths=[482, 102], hAlign="LEFT")
     banner.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                                 ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
     if practice:
@@ -228,51 +234,47 @@ def build_convocation(row):
         invitation = "Nous avons le plaisir de vous convoquer devant le jury de validation des acquis de l’expérience pour votre certification."
     else:
         invitation = exam_opening(exam_qualification(row["kind"]))
-    story = [banner, Spacer(1, 15),
-             line(full_name + ","),
-             line(invitation)]
-    if not practice:
-        story.append(line("Conformément à votre convention de rattrapage, vous êtes attendu(e) à la nouvelle session ci-dessous."))
-    story.extend([Spacer(1, 8), panel])
+    story = [banner, Spacer(1, 8), line(invitation.removesuffix(" :").rstrip(".") + "."), Spacer(1, 12), panel]
     if not practice and not row.get("exam_time"):
-        story.extend([line("L’horaire reste à préciser. Contactez l’accueil avant le jour de l’examen."), Spacer(1, 8)])
-    if row.get("source_name") or row.get("failed_exam_date") or row.get("failed_exam_details"):
-        story.append(line("Votre parcours", heading))
+        story.append(line("L’horaire reste à préciser. Contactez l’accueil du centre de formation avant votre venue."))
+    history = []
     if row.get("source_name"):
         period = (" · du " + date_label(row["source_date_start"]) + " au " + date_label(row["source_date_end"])
                   if row.get("source_date_start") and row.get("source_date_end") else "")
-        story.append(line("Session initiale · " + row["source_name"] + period))
+        history.append("Session initiale · " + row["source_name"] + period)
     if row.get("failed_exam_date"):
-        story.append(line("Examen non validé · " + row["kind"] + " du " + date_label(row["failed_exam_date"])))
+        history.append("Épreuve non validée le " + date_label(row["failed_exam_date"]))
+    if history:
+        story.extend([Spacer(1, 9), line("     |     ".join(history), label)])
     if row.get("failed_exam_details"):
-        story.append(line("Épreuves ou compétences à retravailler · " + row["failed_exam_details"]))
+        story.append(line("À retravailler · " + row["failed_exam_details"]))
     story.append(line("Votre préparation", heading))
     if row.get("days"):
         cells = [[line(text, strong) for text in ("Date", "Horaires", "Programme")]]
         for day in row["days"]:
             cells.append([line(date_label(day["date"])), line(day["start"] + " – " + day["end"]), line(day["topic"])])
-        schedule = Table(cells, colWidths=[87, 100, 295], repeatRows=1, hAlign="LEFT")
+        schedule = Table(cells, colWidths=[103, 120, 361], repeatRows=1, splitInRow=1, hAlign="LEFT")
         schedule.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F5FA")),
             ("LINEBELOW", (0, 0), (-1, -1), .35, colors.HexColor("#D5DFE9")),
             ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
         story.append(schedule)
     else:
-        story.append(line("Votre convention prévoit uniquement la présentation à l’examen."))
-    story.append(line("Le jour de l’examen", heading))
-    story.append(line("Présentez-vous avec la convocation officielle de la CMA et une pièce d’identité." if practice
-                      else "Présentez-vous avec cette convocation et une pièce d’identité."))
+        story.append(line("Votre convention prévoit uniquement le passage devant le jury." if jury else "Votre convention prévoit uniquement la présentation à l’examen."))
+    story.append(line("Le jour du jury" if jury else "Le jour de l’examen", heading))
+    story.append(line("Présentez-vous avec la convocation officielle de la CMA et une pièce d’identité en cours de validité." if group == "vtc"
+                      else "Présentez-vous avec cette convocation et une pièce d’identité en cours de validité."))
     if row.get("notes"):
         story.append(line(row["notes"]))
-    story.extend([Spacer(1, 7), line("En cas de question ou d’empêchement, contactez l’équipe au "
-                  "04 22 47 07 68 ou à ecole@integraleacademy.com."), Spacer(1, 6), line(puget_model().pages[4][17])])
     from academy_convocations.agenda import Agenda, iso
-    from academy_convocations.drawing import Book
     from reportlab.platypus import Flowable, KeepTogether
     pen = puget_model().blocks[1][-1].pictures[0]
-    autograph = Image(BytesIO(pen.data), width=77, height=77 * pen.height / pen.width, hAlign="LEFT")
-    story.append(KeepTogether([line("Clément VAILLANT", strong), line("Directeur général Intégrale Academy", label),
-                                Spacer(1, 3), autograph]))
+    autograph = Image(BytesIO(pen.data), width=76, height=76 * pen.height / pen.width, hAlign="LEFT")
+    signature = Table([[autograph, [line("Clément VAILLANT", strong), line("Directeur général Intégrale Academy", label)]]],
+                      colWidths=[97, 470], hAlign="LEFT", style=[
+                          ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)])
+    story.append(KeepTogether([Spacer(1, 8), line("En cas d’empêchement, prévenez le centre de formation au "
+                                "04 22 47 07 68 ou à ecole@integraleacademy.com.", label), Spacer(1, 9), signature]))
     if paris:
         story.extend([PageBreak(), line("Venir au centre de formation", title),
                       line(desp_paris_venue.FULL_ADDRESS, strong), line(entrance, strong),
@@ -283,12 +285,11 @@ def build_convocation(row):
                       line("Bus " + desp_paris_venue.BUS), line(desp_paris_venue.PARKING),
                       Spacer(1, 8), Paragraph('<link href="' + escape(desp_paris_venue.DIRECTIONS_URL)
                                              + '"><u>Ouvrir l’itinéraire dans Google Maps</u></link>', body)])
-    story.append(Paragraph(f'<link href="{PORTAL_URL}" color="{accent}"><u>{PORTAL_URL}</u></link>', label))
     dates = sorted({iso(item.get("date")) for item in row.get("days", [])} - {""})
     events = [dict(kind="centre", label="Journées de préparation", days=dates)] if dates else []
     exam_day = iso(row.get("exam_date"))
     if exam_day and not practice:
-        events.append(dict(kind="exam", label="Examen de rattrapage", days=[exam_day], time=row.get("exam_time") or ""))
+        events.append(dict(kind="exam", label="Passage devant le jury" if jury else "Examen de rattrapage", days=[exam_day], time=row.get("exam_time") or ""))
     agenda = Agenda(events, practice_estimate=vtc_practice.exam_estimate(exam_day) if practice else None)
 
     class CalendarSheet(Flowable):
@@ -308,9 +309,14 @@ def build_convocation(row):
         story.extend([PageBreak(), CalendarSheet(months)])
     out = BytesIO()
     def frame(canvas, doc):
-        standout = "CONVOCATION " + row["id"][:12].upper()
-        standalone_panel(canvas, group, Path(__file__).parent / 'static/logo-integrale.png',
-                         [], "VOTRE RATTRAPAGE", standout)
+        standout = ("Convocation au jury" if jury else "Rattrapage VTC" if group == "vtc" else "Convocation à l’examen")
+        standalone_panel(canvas, group, Path(__file__).parent / "static/logo-integrale.png",
+                         ["INTÉGRALE ACADEMY", "Formation professionnelle"], "SESSION DE RATTRAPAGE", standout)
+        sheet = Book(puget_model(), None, group, canvas=canvas)
+        standalone_portal(sheet)
+        sheet.txt(24, 288, "Réf. " + row["id"][:12].upper(), "Bar", 9.3, "#FFFFFF")
+        sheet.link(110, 549, 75, 20, "tel:+33422470768")
+        sheet.link(185, 549, 135, 20, "mailto:ecole@integraleacademy.com")
         canvas.saveState()
         canvas.setStrokeColor(colors.HexColor("#DECEC1"))
         canvas.line(33,53,doc.pagesize[0]-33,53)

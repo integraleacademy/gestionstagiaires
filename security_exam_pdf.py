@@ -19,7 +19,7 @@ from ssiap_exam_pdf import (
     signature_assets,
 )
 
-STYLE_VERSION = "convocations-aps-textes-2027"
+STYLE_VERSION = "convocations-aps-a3p-parcours-2027"
 CONTACT = {"contact_email": "ecole@integraleacademy.com", "contact_phone": "04 22 47 07 68"}
 ADDRESS = "54 chemin du Carreou · 83480 Puget-sur-Argens (Var, 83)"
 PROFILES = {
@@ -187,78 +187,75 @@ def _footer(c, training, number, total):
 
 
 def _convocation(c, training, profile, context, root, assets, exam=False):
-    from academy_convocations.exams import exam_opening
-    from academy_convocations.source import puget_model
-    from academy_convocations.drawing import PALETTES, standalone_panel
-    from reportlab.lib.pagesizes import A4, landscape
-    from xml.sax.saxutils import escape
-    from reportlab.platypus import Paragraph
-    from reportlab.lib.styles import ParagraphStyle
+    from datetime import date as calendar_date
 
-    width, height = landscape(A4)
-    c.setPageSize((width, height))
+    from reportlab.lib.pagesizes import A4, landscape
+    from academy_convocations.agenda import Agenda, iso
+    from academy_convocations.aps_calendar import grid
+    from academy_convocations.drawing import Book, standalone_panel
+    from academy_convocations.exams import exam_opening, security_hours
+    from academy_convocations.guide import fit, standalone_portal
+    from academy_convocations.source import puget_model
+
+    c.setPageSize(landscape(A4))
     group = training.lower()
-    accent, light, _, _ = PALETTES[group]
+    sheet = Book(puget_model(), None, group, canvas=c)
     standalone_panel(c, group, os.path.join(root, "static", "logo-integrale.png"),
                      ["INTÉGRALE ACADEMY", "Intégrale Sécurité Formations",
                       "54 chemin du Carreou · 83480 Puget-sur-Argens"],
                      "Convocation officielle", "À L’EXAMEN" if exam else "EN FORMATION",
                      quality_box=(497, 38, 194))
-
-    def write(text, top, font="Bar", size=11, color="#282320", x=216, space=590):
-        style = ParagraphStyle("exam-invitation", fontName=font, fontSize=size, leading=size*1.24,
-                               textColor=colors.HexColor(color))
-        line = Paragraph(escape(text).replace("\n","<br/>"), style)
-        _, ht = line.wrap(space, 1000)
-        line.drawOn(c, x, height-top-ht)
-        return top+ht
-
-    y = write(context["nom_complet"], 26, "Cond", 23)
-    y = write(" ".join(filter(None, [context["code_postal"], context["ville"]])), y+4, size=10)
-    reference = puget_model()
-    y = write(context["nom_complet"] + ",", y+10, "BarB")
+    standalone_portal(sheet)
+    ink, accent = sheet.ink, sheet.accent
+    fit(sheet, 216, 18, 590, 34, context["nom_complet"], "Cond", 24, ink)
+    city = " ".join(filter(None, [context["code_postal"], context["ville"]]))
+    fit(sheet, 216, 54, 590, 17, city, "Bar", 11.5, "#506477")
     qualification = f"{profile['title']} ({training})"
-    y = write(exam_opening(qualification) if exam else reference.pages[1][4], y+8)
-    if not exam:
-        y = write(f"Titre à Finalité Professionnelle (TFP) {qualification}", y+5, "BarB", 14)
-    y = write("Session du " + context["periode_formation"], y+5)
-    rows = [("Date et heure", context["date_examen"] + " à 08h00"), ("Horaires de l’examen", "De 08h00 à 18h00")] if exam else [
-        ("Début de formation", context["date_debut_formation"] + " à 08h30"),
-        ("Durée de formation", f"{profile['hours']} heures")]
-    for label,value in rows + [("Lieu", "Intégrale Academy\n" + ADDRESS)]:
-        y+=6
-        c.setFillColor(colors.HexColor(light))
-        c.rect(216,height-y-(42 if "\n" in value else 29),590,42 if "\n" in value else 29,fill=1,stroke=0)
-        write(label,y+5,"BarB",10,accent,x=228,space=160)
-        y=write(value,y+5,"BarB",11,x=400,space=390)+7
+    period = "du " + context["periode_formation"]
+    appointment = context["date_examen"] if exam else context["date_debut_formation"]
     if exam:
-        note = ("Merci de vous présenter à l’examen en costume et cravate : chemise blanche, "
-                "veste noire, pantalon noir, chaussures noires et cravate noire.")
+        opening = exam_opening(qualification).removesuffix(" :") + "."
+        arrival = context.get("heure_examen") or "08h00"
+        second = ("clock", "Horaires de l’épreuve", security_hours(group, arrival, context.get("heure_fin_examen")))
+        note = ("Présentez cette convocation et une pièce d’identité en cours de validité. "
+                "Prévoyez une chemise blanche, une veste et un pantalon noirs, des chaussures noires et une cravate noire.")
     else:
-        note = ("En cas d’indisponibilité ou de renoncement, merci de nous prévenir au "
-                + CONTACT["contact_phone"] + " ou par e-mail à " + CONTACT["contact_email"] + ".")
-    y=write(note,y+18)
-    y=write(reference.pages[4][17],y+10)
-    date=context["date_15_jours_avant_examen"] if exam else context["date_un_mois_avant_debut_formation"]
-    y=write("Fait à Puget-sur-Argens, le " + date,y+15,size=10)
-    write("Clément VAILLANT",y+8,"BarB",12)
-    write("Directeur général Intégrale Academy",y+27,size=10)
-    for key,x,w in [("signature",216,79),("stamp",308,135)]:
-        c.drawImage(ImageReader(io.BytesIO(assets[key])),x,height-y-96,w,49,
-                    preserveAspectRatio=True,anchor="c",mask="auto")
-    from academy_convocations.agenda import Agenda, iso
-    from academy_convocations.aps_calendar import grid
-    from academy_convocations.drawing import Book
-    from datetime import date as calendar_date
-    appointment = iso(context["date_examen"] if exam else context["date_debut_formation"])
-    if appointment:
-        agenda = Agenda([dict(kind="exam" if exam else "centre", label="Votre rendez-vous", days=[appointment])])
-        day = calendar_date.fromisoformat(appointment)
-        sheet = Book(puget_model(), None, group, canvas=c)
-        grid(sheet, day.year, day.month, 554, max(365, min(y, 388)), 246, True, agenda)
-        sheet.txt(554, 530, "Sous réserve de modifications.", "Bar", 9.1, "#506477")
-    write(PORTAL_URL,538,"BarB",9,accent,x=216)
-    c.linkURL(PORTAL_URL,(216,height-552,216+pdfmetrics.stringWidth(PORTAL_URL,"BarB",9),height-536))
+        opening = f"Nous avons le plaisir de vous informer que votre formation {qualification} se déroulera {period}."
+        arrival = context.get("heure_convocation") or "08h30"
+        second = ("clock", "Durée de formation", f"{profile['hours']} heures")
+        note = ("En cas d’absence ou de retard, prévenez le centre de formation dès que possible au "
+                + CONTACT["contact_phone"] + " ou à " + CONTACT["contact_email"] + ".")
+    fit(sheet, 216, 79, 590, 37, opening, "Bar", 13.1, ink)
+    fit(sheet, 216, 121, 590, 23, "Session " + period if exam else "Titre à finalité professionnelle (TFP) " + training,
+        "BarB", 12.3, accent)
+    for x, (icon, label, value) in zip((216, 516), [
+        ("calendar", "Date et heure de convocation", f"{appointment} à {arrival}"), second
+    ]):
+        sheet.rect(x, 154, 290, 71, sheet.light)
+        sheet.icon(icon, x+12, 163, 19, accent)
+        sheet.txt(x+39, 178, label, "BarB", 11.4, accent)
+        fit(sheet, x+13, 184, 264, 36, value, "Cond", 23, ink)
+    sheet.rect(216, 234, 590, 51, sheet.light)
+    sheet.icon("pin", 228, 249, 21, accent)
+    fit(sheet, 256, 251, 540, 27, "Intégrale Academy · " + ADDRESS, "BarB", 12.6, ink)
+    sheet.link(216, 234, 590, 51, sheet.ref.maps)
+    sheet.icon("shirt" if exam else "mail", 216, 303, 21, accent)
+    fit(sheet, 248, 300, 555, 49, note, "Bar", 12.5, ink)
+    sheet.line(216, 353, 806, 353, "#D5DFE5")
+    day = context["date_15_jours_avant_examen"] if exam else context["date_un_mois_avant_debut_formation"]
+    sheet.txt(216, 381, "Fait à Puget-sur-Argens, le " + day, "Bar", 11, "#506477")
+    sheet.txt(216, 406, "Clément VAILLANT", "BarB", 13, ink)
+    sheet.txt(216, 422, "Directeur général Intégrale Academy", "Bar", 11.2, ink)
+    for key, x, w in [("signature", 216, 79), ("stamp", 308, 135)]:
+        c.drawImage(ImageReader(io.BytesIO(assets[key])), x, sheet.H-480, w, 49,
+                    preserveAspectRatio=True, anchor="c", mask="auto")
+    if day_iso := iso(appointment):
+        agenda = Agenda([dict(kind="exam" if exam else "centre", label="Votre rendez-vous", days=[day_iso])])
+        day = calendar_date.fromisoformat(day_iso)
+        grid(sheet, day.year, day.month, 554, 361, 246, True, agenda)
+        sheet.txt(554, 523, "Sous réserve de modifications.", "Bar", 9.5, "#506477")
+    sheet.txt(216, 517, PORTAL_URL, "BarB", 11.2, accent)
+    sheet.link(216, 501, 308, 24, PORTAL_URL)
 
 
 def _attestation(c, training, profile, context, root, assets, epi=False):

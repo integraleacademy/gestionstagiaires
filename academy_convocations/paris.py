@@ -80,9 +80,15 @@ def access(p):
 
 
 def make(ref, out):
-    p = Book(ref, out)
+    from . import guide
+    p = guide.book(ref, out, "desp")
     p.total += len(ref.agenda.groups) if ref.agenda else 0
-    cover(p, calendar_page=4 if ref.agenda else 3)
+    if isinstance(p, guide.GuideBook):
+        p.targets = dict(course=2, calendar=4, exam=p.total-3, docs=p.total-2, rules=p.total-1, map=p.total)
+        p.source_page += 1
+        guide.cover(p)
+    else:
+        cover(p, calendar_page=4 if ref.agenda else 3)
     letter(p)
     calendar(p)
     if ref.agenda:

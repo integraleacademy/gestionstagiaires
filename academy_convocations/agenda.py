@@ -99,7 +99,7 @@ def entries(training, trainee, context, slug):
         paris = slug == "desp_paris"
         days(
             "opening",
-            "Lancement sur Zoom" if paris else "Accueil au centre",
+            "Lancement sur Zoom" if paris else "Accueil au centre de formation",
             [context.get("date_ouverture")],
             context.get("heure_convocation") or ("09h00" if paris else "08h30"),
         )
@@ -108,7 +108,7 @@ def entries(training, trainee, context, slug):
         period("period", "Période individuelle AFC", first, last)
         days(
             "opening",
-            "Accueil au centre",
+            "Accueil au centre de formation",
             [context.get("date_convocation")],
             context.get("heure_convocation"),
         )
@@ -138,7 +138,7 @@ def entries(training, trainee, context, slug):
             "exam",
             "Jury VAE" if slug == "vae" else "Examen",
             [exam],
-            "08h00" if slug == "a3p" else "",
+            (context.get("heure_examen") or "08h00") if slug == "a3p" else "",
         )
     # Cover, calendar and personalised letters draw from the same examinations.
     letters = context.get("convocations_examens")
@@ -254,6 +254,9 @@ class Agenda:
 
     def organisation(self, p, overview, calendar_number):
         """Course-specific counterpart to the APS page preceding the monthly calendar."""
+        if getattr(p.ref, "guide", None):
+            from .guide import organisation
+            return organisation(p, overview, calendar_number)
         from .flow import fitted
 
         p.begin(items=[p.ref.course_label, "Modalités de formation"], outline="Modalités de formation")

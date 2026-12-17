@@ -317,7 +317,10 @@ def cpf_logo_asset():
 def add_no_store_headers(response):
     """Avoid serving stale admin/API data after autosaved changes."""
     if request.path.startswith(("/admin", "/api/")):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        # Retain the individual exam PDF's explicit private, no-store directive.
+        if not (request.endpoint == "admin_security_exam_dossier" and response.cache_control.private
+                and response.cache_control.no_store):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
     elif (request.endpoint == "static" and request.args.get("v") == "20261104"
@@ -25861,7 +25864,7 @@ def admin_security_exam_dossier(session_id: str, training_slug: str, trainee_id:
     if not trainee:
         abort(404)
     config = _a3p_exam_dossier_public_config(training, profile["storage_key"])
-    context = _a3p_exam_context(trainee, config)
+    context = _a3p_exam_context(trainee, config, training)
     draft = not all(config[key] for key in ("training_start_date", "training_end_date", "exam_date", "epi_training_date"))
     if draft:
         for key in ("date_debut_formation", "date_fin_formation", "date_examen", "date_formation_epi",
@@ -25924,7 +25927,7 @@ def admin_download_security_exam_convocations(session_id: str, training_slug: st
     try:
         documents = []
         for index, trainee in enumerate(selected, 1):
-            context = _a3p_exam_context(trainee, calendar)
+            context = _a3p_exam_context(trainee, calendar, training)
             raw = security_exam_pdf.exam_invitation(profile["training"], context, app.root_path)
             filename = secure_filename(f"{index:03d} Convocation examen {profile['training']} {context['nom']} {context['prenom']}") + ".pdf"
             documents.append((filename, raw))
@@ -25951,7 +25954,8 @@ def admin_download_security_exam_convocations(session_id: str, training_slug: st
     return response
 
 
-def _a3p_exam_context(trainee: Dict[str, Any], values: Dict[str, str]) -> Dict[str, str]:
+def _a3p_exam_context(trainee: Dict[str, Any], values: Dict[str, str], training=None) -> Dict[str, str]:
+    training = training or {}
     first_name = normalize_first_name(trainee.get("first_name") or "")
     last_name = normalize_last_name(trainee.get("last_name") or "")
     address = trainee.get("address") if isinstance(trainee.get("address"), dict) else {}
@@ -25967,6 +25971,9 @@ def _a3p_exam_context(trainee: Dict[str, Any], values: Dict[str, str]) -> Dict[s
         "date_fin_formation": fr_date(values["training_end_date"]),
         "date_un_mois_avant_debut_formation": _fr_date_offset(values["training_start_date"], months=-1),
         "periode_formation": f"{fr_date(values['training_start_date'])} au {fr_date(values['training_end_date'])}",
+        "heure_examen": training.get("exam_time") or training.get("heure_examen") or "08h00",
+        "heure_fin_examen": training.get("exam_end_time") or training.get("heure_fin_examen") or "",
+        "heure_convocation": training.get("convocation_time") or training.get("heure_convocation") or "08h30",
         "date_examen": fr_date(values["exam_date"]),
         "date_15_jours_avant_examen": _fr_date_offset(values["exam_date"], days=-15),
         "date_formation_epi": fr_date(values["epi_training_date"]),
@@ -26198,7 +26205,7 @@ def api_generate_a3p_exam_dossiers(session_id: str):
             download_name = f"{index:02d} - {base_name}.pdf"
             pdf_path = os.path.join(output_dir, f"{index:02d}-{safe_base}.pdf")
             raw = security_exam_pdf.dossier(
-                profile["training"], trainee, _a3p_exam_context(trainee, values),
+                profile["training"], trainee, _a3p_exam_context(trainee, values, session_item),
                 app.root_path, _ssiap_diploma_photo_path(trainee),
             )
             with open(pdf_path, "wb") as pdf_file:
@@ -40889,6 +40896,11 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
     session_obj = _trainee_training_session(dict(session_obj), trainee)
     config = _automation_document_config(session_obj)
     is_dirigeant = str(config.get("slug") or "").startswith("desp_")
+    if config.get("slug") == "vae":
+        from academy_convocations.agenda import iso
+        jury = trainee.get("vae_jury_date") or (trainee.get("vae_action_dates") or {}).get("jury_date")
+        if iso(jury):
+            session_obj["exam_date"] = iso(jury)
     required = [
         (trainee.get("email"), "email du stagiaire manquant"),
         (trainee.get("first_name") or trainee.get("prenom"), "prénom du stagiaire manquant"),
@@ -40910,7 +40922,10 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         if not str(value or "").strip():
             raise ValueError(f"Impossible de générer la convocation APS : {message}")
 
-    _sync_aps_period_dates(session_obj)
+    # In a combined course the APS exam can precede the end of the SSIAP module.
+    # Applying the standalone APS calculation would overwrite the actual exam day.
+    if config.get("convocation_template") == "convocationaps.docx":
+        _sync_aps_period_dates(session_obj)
     first_name = str(trainee.get("first_name") or trainee.get("prenom") or "").strip()
     last_name = str(trainee.get("last_name") or trainee.get("nom") or "").strip().upper()
     civility = str(trainee.get("civility") or trainee.get("civilite") or "").strip()
@@ -40931,10 +40946,7 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         in_person_end = str(_session_get(session_obj, "aps_in_person_end", "") or _session_get(session_obj, "date_end", "")).strip()
     date_start = str(_session_get(session_obj, "date_start", "")).strip()
     date_end = str(_session_get(session_obj, "date_end", "")).strip()
-    exam_date = str(
-        _session_get(session_obj, "exam_date", "")
-        or (in_person_end if is_dirigeant else "")
-    ).strip()
+    exam_date = str(_session_get(session_obj, "exam_date", "") or "").strip()
     default_opening_time = "09h00" if config.get("slug") == "desp_paris" else "08h30"
     convocation_time = str(_session_get(session_obj, "convocation_time") or session_obj.get("heure_convocation") or "").strip() or default_opening_time
     exam_time = str(_session_get(session_obj, "exam_time", "") or session_obj.get("heure_examen") or "08h00").strip() or "08h00"
@@ -41094,6 +41106,13 @@ def _build_aps_convocation_context(session_obj: Dict[str, Any], trainee: Dict[st
         context["convocation_examen"] = ""
     from academy_convocations.agenda import entries
     context["calendrier_session"] = json.dumps(entries(session_obj, trainee, context, config.get("slug") or ""), ensure_ascii=False)
+    if config.get("slug") != "vtc" and config.get("convocation_template"):
+        from academy_convocations.guide import profile
+        context["convocation_organisation"]["guide"] = profile(
+            session_obj, trainee, context, config,
+            signed=_trainee_convention_is_signed(trainee),
+            complete=dossier_is_complete_total(trainee, _session_get(session_obj, "training_type", ""), date_start),
+        )
     return context
 
 
@@ -41212,7 +41231,11 @@ def _render_aps_convocation_pair(template_path: str, context: Dict[str, Any], ba
         staged_pdf = os.path.join(staging, base + ".pdf")
         shutil.copyfile(template_path, protected_template_path)
         anchor_replacements = _protect_yousign_smart_anchors_in_docx(protected_template_path)
-        _render_docx_with_python_template(protected_template_path, staged_docx, context)
+        fields = context
+        if context.get("convocation_famille") == "desp" and not context.get("date_examen"):
+            # Preserve the date cell in the Word timetable without creating a calendar event.
+            fields = dict(context, date_examen="Date à confirmer")
+        _render_docx_with_python_template(protected_template_path, staged_docx, fields)
         _restore_yousign_smart_anchors_in_docx(staged_docx, anchor_replacements)
         if not os.path.isfile(staged_docx) or os.path.getsize(staged_docx) <= 0:
             raise RuntimeError("Le DOCX final de convocation APS est introuvable ou vide.")

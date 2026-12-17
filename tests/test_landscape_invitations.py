@@ -41,7 +41,7 @@ def test_course_palette(name, group):
         ("SST", "Sauveteur secouriste du travail", "sst"),
     ],
 )
-def test_published_pair_keeps_the_source_text_and_course_color(
+def test_published_pair_keeps_personal_fields_and_links_the_course_sections(
     tmp_path, monkeypatch, course, title, group
 ):
     session = dict(
@@ -84,49 +84,48 @@ def test_published_pair_keeps_the_source_text_and_course_color(
         assert len(book) == len(source.pages) + int(added_page is not None) + (2 if group == "sst" else 0)
         links = {link.get("uri") for page in book for link in page.get_links()}
         assert PORTAL in links
-        original_pages = iter(source.pages)
+        assert len(book.get_toc()) == len(book)
+        assert {"mailto:ecole@integraleacademy.com", "tel:+33422470768"} <= links
         for i, page in enumerate(book, 1):
             assert page.rect.width > page.rect.height
             assert any(im[2:4] == (2048, 2048) for im in page.get_images())
-            if group == "sst" and i == 3:
-                assert page.search_for("Modalités de formation") and page.search_for("Calendrier prévisionnel")
-                continue
-            if group == "sst" and i == 5:
-                assert page.search_for("Documents administratifs") and page.search_for("7 jours")
-                continue
-            if i == added_page:
-                assert page.search_for("Sous réserve de modifications.")
-                assert page.search_for("Janvier 2027")
-                continue
-            rows = list(next(original_pages))
-            # The approved sidebar uses sentence case, independently of the source Word's capitals.
-            if i > 1 and rows[1].casefold() in {
-                "documents administratifs",
-                "règles de vie en formation",
-                "distanciel & présentiel",
-                "convocation officielle en formation",
-                "convocation officielle à l’examen",
-            }:
-                rows[1] = rows[1].capitalize()
-            if group == "desp" and rows[1] == "Convocation officielle à l’examen":
-                rows[5] = "Nous avons le plaisir de vous convoquer à l’examen final de votre formation Dirigeant d’entreprise de sécurité privée (DESP) :"
-                rows[6], rows[8] = "Examen", "Date et heure de convocation"
-            expected = [
-                *source.header,
-                *source.footer_contact,
-                f"{i}/{len(book)}",
-                *source.legal,
-                *rows,
-            ]
-            printed = "".join(page.get_text().split())
-            if (group == "aps" and i == 4) or (added_page and i == 1):
-                # The calendar adds the names of the months and the individual days.
-                offset = 0
-                for original_field in expected:
-                    needle = "".join(original_field.split())
-                    offset = printed.index(needle, offset) + len(needle)
-            else:
-                assert "".join("".join(expected).split()) == printed
+            text = "".join(page.get_text().split())
+            for field in [*source.header, *source.footer_contact, f"{i}/{len(book)}", *source.legal]:
+                if group == "sst" and ("CNAPS" in field or "ADEF" in field):
+                    assert "".join(field.split()) not in text
+                else:
+                    assert "".join(field.split()) in text
+            assert "[:AFs]" not in text
+            if i > 1:
+                assert page.search_for("Retour au parcours")
+                assert any(link.get("page") in (0, "1") for link in page.get_links())
+        assert book[0].search_for("Vos dates clés")
+        sections = [("Convocation", 2), ("Calendrier", 4), ("Mon dossier", 5 if group == "sst" else 6),
+                    ("Règles de vie", 6 if group == "sst" else 7)]
+        if group != "sst":
+            sections.append(("Accès", len(book)))
+        else:
+            assert not book[0].search_for("Accès")
+        for label, destination in sections:
+            caption = [box for box in book[0].search_for(label) if box.y0 > 365]
+            assert len(caption) == 1
+            assert any(link["from"].intersects(caption[0]) and link.get("page") in (destination-1,str(destination))
+                       for link in book[0].get_links())
+        assert book[1].get_text().count("Alix & Lou EXEMPLE") == 1
+        assert book[1].search_for("Nous avons le plaisir de vous informer")
+        assert book[1].search_for("04/01/2027") and book[1].search_for("18/02/2027")
+        assert book[1].search_for("Clément VAILLANT") and len(book[1].get_images()) >= (2 if group == "sst" else 3)
+        assert book[3].search_for("Sous réserve de modifications.") and book[3].search_for("Janvier 2027")
+        docs = book[4 if group == "sst" else 5]
+        assert docs.search_for("Documents administratifs") and docs.search_for("28/12/2026")
+        rules = book[5 if group == "sst" else 6]
+        assert rules.search_for("Règles de vie en formation") and rules.search_for("ATTITUDE & RESPECT")
+        if group == "sst":
+            assert book[2].search_for("Modalités de formation") and book[2].search_for("Calendrier prévisionnel")
+            assert not any(page.search_for("Examen final") for page in book)
+        else:
+            assert book[4].search_for("19/02/2027") and book[4].search_for("Horaires de l’épreuve")
+            assert book[4].get_text().count("Alix & Lou EXEMPLE") == 1
         assert "Alix & Lou EXEMPLE" in book[0].get_text()
         fill = book[1].get_drawings()[1]["fill"]
         assert (

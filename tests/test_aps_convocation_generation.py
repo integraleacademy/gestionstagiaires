@@ -1,4 +1,5 @@
 import hashlib
+import json
 from html import unescape
 import os
 import re
@@ -92,7 +93,8 @@ class ApsConvocationGenerationTests(unittest.TestCase):
 
         self.assertEqual(context["periode_elearning"], "du 01/09/2026 au 10/09/2026")
         self.assertEqual(context["periode_presentiel"], "du 14/09/2026 au 30/09/2026")
-        self.assertEqual(context["date_examen"], "30/09/2026")
+        self.assertEqual(context["date_examen"], "")
+        self.assertFalse(any(row["kind"] == "exam" for row in json.loads(context["calendrier_session"])))
 
     def test_yousign_signature_request_payload_uses_sanitized_external_id(self):
         session = {"id": "2ebec35a", "training_type": "APS", "name": "Formation APS"}

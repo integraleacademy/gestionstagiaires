@@ -235,7 +235,7 @@ def include_training_rules(source, family):
     if family == "vae":
         # These rules apply when the candidate actually visits the training centre.
         blocks[0] = Block(
-            [[Cell(["LORS DE VOTRE VENUE AU CENTRE", original[0].text[-1]], [])]]
+            [[Cell(["LORS DE VOTRE VENUE AU CENTRE DE FORMATION", original[0].text[-1]], [])]]
         )
     index = len(source.pages) - int(source.puget_parking)
     source.blocks.insert(index, blocks)

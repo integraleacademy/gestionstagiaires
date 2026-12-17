@@ -85,7 +85,11 @@ def test_all_training_rules_follow_aps_geometry_and_keep_local_wording(
             assert rect.x0 == pytest.approx(x, abs=0.5) and rect.y0 == pytest.approx(
                 y, abs=0.5
             )
-        assert words(body_text(rules)) == words(" ".join(original_rules[2:]))
+        expected = " ".join(original_rules[2:]).replace(
+            "Se présenter avec une tenue correcte et adaptée à la formation", "Se présenter en formation avec une tenue adaptée"
+        )
+        expected = re.sub(r"\b(le|au|du) centre\b(?! de formation)", r"\1 centre de formation", expected)
+        assert words(body_text(rules)) == words(expected)
         assert all(
             "Les journées de présence figurent" not in p.get_text() for p in book
         )
@@ -101,7 +105,7 @@ def test_all_training_rules_follow_aps_geometry_and_keep_local_wording(
             ):
                 page_no = next(n for _, title, n in book.get_toc() if title == heading)
                 assert words(body_text(book[page_no - 1])) == words(
-                    " ".join(original_page[2:])
+                    " ".join(original_page[2:]).replace("personnes étrangères à la formation", "personnes extérieures au groupe")
                 )
         else:
             assert not any(p.search_for("dortoir collectif") for p in book)

@@ -283,6 +283,21 @@ def paginate(story, available):
 
 def interior(section, book):
     items = [text for block in section for text in block.text]
+    if (getattr(book.ref, "guide", None) and book.group == "ssiap"
+            and (not book.details["generic"] or book.details["maintenance"]) and len(items) > 14
+            and items[1].casefold() == "convocation officielle en formation"
+            and section[-1].pictures):
+        from .guide import module_letter
+        modules = []
+        for block in section:
+            if len(block.rows) == 3 and all(len(r) == 4 for r in block.rows):
+                modules = [["\n".join(cell.paragraphs) for cell in row] for row in block.rows[1:]]
+        if not modules and items[7] == "Intitulé" and items[13] == "Lieu":
+            end = next((i for i, t in enumerate(items) if t.startswith("En cas d’indisponibilité")), 15)
+            address = items[14:end]
+            modules = [[items[8], items[10], items[12], " ".join(line for line in address if line != "[:AFs]")]]
+        if modules:
+            return [partial(module_letter, items=items, pictures=section[-1].pictures, modules=modules)]
     if book.ref.course_label == "CHAUFFEUR VTC" and (loan := vehicle.loan_page(section)):
         return [loan]
     designs = {
@@ -427,7 +442,8 @@ def cover(p, blocks, calendar_number=None):
 
 
 def render(ref, out, family):
-    p = Book(ref, out, family)
+    from . import guide
+    p = guide.book(ref, out, family)
     phase_cover = family in {"desp", "vae"} and any(
         title in ref.pages[0]
         for title in ("Vos dates de formation", "Vos dates de parcours")
@@ -440,8 +456,12 @@ def render(ref, out, family):
         sections = sections[:-1]
     after_section = 2 if family == "desp" and standard else int(standard)
     before, after = [], []
+    sections_at = []
     for i, section in sections:
-        (before if i <= after_section else after).extend(interior(section, p))
+        target = before if i <= after_section else after
+        if len(ref.pages[i]) > 1:
+            sections_at.append((ref.pages[i][1], ref.pages[i][0], target is after, len(target)))
+        target.extend(interior(section, p))
     agenda_pages = ref.agenda.groups if ref.agenda else []
     existing_overview = any(len(page) > 1 and page[1].casefold() == "distanciel & présentiel" for page in ref.pages)
     if agenda_pages and ref.overview and not existing_overview:
@@ -450,7 +470,19 @@ def render(ref, out, family):
     plans = before + after
     p.total = len(plans) + int(standard) + len(agenda_pages) + int(ref.puget_parking)
     calendar_number = len(before) + 2 if agenda_pages else None
-    if phase_cover:
+    if standard and isinstance(p, guide.GuideBook):
+        for title, label, later, offset in sections_at:
+            p.index(title, 2 + offset + (len(before) + len(agenda_pages) if later else 0), label)
+        if calendar_number:
+            p.targets["calendar"] = calendar_number
+        if ref.puget_parking:
+            p.targets["map"] = p.total
+        elif p.details.get("paris_plan"):
+            plans.append(guide.paris_access)
+            p.total += 1
+            p.targets["map"] = p.total
+        guide.cover(p)
+    elif phase_cover:
         cover_items = ref.pages[0]
         if family == "vae" and ref.puget_parking:
             cover_items = [*cover_items, f"Voir le plan des parkings en page {p.total}"]

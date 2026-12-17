@@ -137,14 +137,28 @@ def sign(p, idx, y, pictures=None):
 
 
 def letters(p, exam=False, *, items=None, pictures=None, instruction_icon="shirt"):
+    if not exam and getattr(p.ref, "guide", None):
+        from .guide import training_letter
+        return training_letter(p, items, pictures)
     p.begin(items=items)
     p.side("badge" if exam else "building")
     half = (BW - 10) / 2
     if exam:
         fitted(p, 2, L, 18, BW, 19, "BarB", 11.5, p.accent)
         name_and_city(p, 3, 39)
-        fitted(p, 4, L, 88, BW, 18, "BarB", 11.5)
-        fitted(p, 5, L, 109, BW, 38, "Bar", 11.5, TEXT)
+        if getattr(p.ref, "guide", None):
+            p.next = 5
+            p.items[5] = p.items[5].removesuffix(" :").rstrip(".") + "."
+            p.items[10] = "Horaires de l’épreuve"
+            if p.group == "vae":
+                p.items[6] = "Certification"
+                p.items[10] = "Horaires du jury"
+                p.items[15] = "Le jour du jury"
+
+            fitted(p, 5, L, 96, BW, 46, "Bar", 13, TEXT)
+        else:
+            fitted(p, 4, L, 88, BW, 18, "BarB", 11.5)
+            fitted(p, 5, L, 109, BW, 38, "Bar", 11.5, TEXT)
         first, y, rows = 6, 151, 2
     else:
         name_and_city(p, 2, 17)
@@ -210,6 +224,9 @@ def schedule(p, calendar_page=4):
 
 
 def documents(p, items=None):
+    if getattr(p.ref, "guide", None):
+        from .guide import paperwork
+        return paperwork(p, items)
     p.begin(items=items, outline="Documents administratifs")
     p.side("paper")
     wash = WASH if p.accent == BLUE else p.light
@@ -341,13 +358,20 @@ def make(source, path):
     source.blocks[calendar_page : calendar_page + 1] = [
         source.blocks[calendar_page]
     ] * len(groups)
-    p = Book(source, path, "aps")
+    from . import guide
+    p = guide.book(source, path, "aps")
     training = letter_pages(p, 1)
     exam = letter_pages(p, calendar_page + len(groups), exam=True)
     p.total += len(training) + len(exam) - 2
     source.pages[0][-1] = f"Voir le plan des parkings en page {p.total}"
     first_calendar = 3 + len(training)
-    cover(p, calendar_page=first_calendar)
+    if isinstance(p, guide.GuideBook):
+        p.targets = dict(course=2, calendar=first_calendar, exam=first_calendar + len(groups),
+                         docs=p.total-2, rules=p.total-1, map=p.total)
+        p.source_page += 1
+        guide.cover(p)
+    else:
+        cover(p, calendar_page=first_calendar)
     p.source_page += 1
     for draw in training:
         draw(p)

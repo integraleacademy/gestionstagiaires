@@ -64,6 +64,8 @@ def publish(
     add_pages(source, exams, recipient)
     if template_name != "vtc-vehicule":
         include_administrative_page(source, ssiap_level)
+    from .guide import prepare
+    prepare(source, group)
     if template_name == "convocationaps.docx":
         from . import aps
 

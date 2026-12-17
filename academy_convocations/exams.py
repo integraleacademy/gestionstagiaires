@@ -12,6 +12,15 @@ def exam_hours(settings):
     return f"{start} – {end}" if start and end else ""
 
 
+def security_hours(group, arrival, end=""):
+    """Use one timetable for the booklet, the exam invitation and dossier inserts."""
+    if not end:
+        if arrival not in ("08:00", "08h00", "8h00", "08 h 00"):
+            return "Fin à confirmer"
+        end = {"aps":"16h00", "a3p":"18h00"}[group]
+    return f"{arrival} – {end}"
+
+
 def invitations(training, trainee, context, config, fr_date):
     template = config.get("convocation_template")
     family = context["convocation_famille"]
