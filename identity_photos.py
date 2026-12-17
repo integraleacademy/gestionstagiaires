@@ -4,9 +4,9 @@ import hmac
 import io
 import json
 import math
-import os
+import trainee_attachments as attachments
 import secrets
-from pathlib import Path
+from contextlib import nullcontext
 
 from flask import abort, jsonify, request, send_file, session, url_for
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -119,11 +119,63 @@ def render_crop(photo, crop):
 
 def photo_metadata(services, session_id, trainee):
     token = str(trainee.get('identity_photo') or '')
-    available = bool(token and os.path.isfile(services._detokenize_path(token)))
+    available = bool(token and attachments.available(services, token))
     rev = revision(trainee)
     base = url_for('admin_identity_photo', session_id=session_id, trainee_id=trainee['id'])
     return {'id': str(trainee['id']), 'revision': rev, 'photo_available': available,
             'photo_api': base, 'photo_url': base + '/image?v=' + rev if available else ''}
+
+
+def _jpeg(photo):
+    output = io.BytesIO()
+    try:
+        photo.save(output, 'JPEG', quality=95)
+    finally:
+        photo.close()
+    output.seek(0)
+    return FileStorage(output, filename='portrait.jpg')
+
+
+def prepare_portrait(upload):
+    content = upload.stream.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ValueError('La photo ne doit pas dépasser 10 Mo.')
+    return _jpeg(decode_photo(content))
+
+
+def save_portrait(services, original, tid, expected, upload, operation, crop=None):
+    if upload is not None:
+        dest = attachments.directory(services, original, tid, 'identity_photo')
+        staged = attachments.stage(services, dest, upload)
+    else:
+        staged = nullcontext()
+    with staged as file:
+        def update(data):
+            training, trainee = attachments.current(services, data, original, tid)
+            if expected != revision(trainee):
+                raise PhotoConflict('La photo a changé. Rouvrez le portrait avant de réessayer.')
+            previous = source_token(trainee)
+            if operation == 'reset':
+                if not attachments.available(services, previous):
+                    raise PhotoConflict('La photo d’origine est introuvable. Vérifiez le portrait.')
+                token, label = previous, 'Portrait d’origine rétabli'
+            else:
+                token = services._tokenize_path(str(file[1]))
+                label = 'Portrait remplacé' if previous else 'Portrait ajouté'
+            if operation == 'crop':
+                trainee['identity_photo_original'] = previous
+                trainee['identity_photo_crop'] = crop
+                label = 'Portrait recadré'
+            else:
+                trainee.pop('identity_photo_original', None)
+                trainee.pop('identity_photo_crop', None)
+            trainee['identity_photo'] = token
+            trainee['updated_at'] = services._now_iso()
+            services.append_trainee_history_event(trainee, label, 'Administration', 'action')
+            if file:
+                attachments.publish([file])
+            return dict(ok=True, **photo_metadata(services, training['id'], trainee))
+        return services._atomic_update_data(update)
 
 
 def register(app, services):
@@ -187,26 +239,6 @@ def register(app, services):
             response.headers['X-Photo-Crop'] = json.dumps(crop)
         return response
 
-    def persist(session_id, trainee_id, expected, updater):
-        def update(data):
-            training, trainee = find(data, session_id, trainee_id)
-            if expected != revision(trainee):
-                raise PhotoConflict('La photo a changé depuis son ouverture. Rouvrez le recadrage avant de réessayer.')
-            updater(trainee)
-            trainee['updated_at'] = services._now_iso()
-            training['trainees'] = services._session_trainees_list(training)
-            training.pop('stagiaires', None)
-            return dict(ok=True, **photo_metadata(services, session_id, trainee))
-        return services._atomic_update_data(update)
-
-    def store_photo(photo, session_id, trainee_id):
-        output = io.BytesIO()
-        photo.save(output, 'JPEG', quality=95)
-        photo.close()
-        output.seek(0)
-        path = services._store_file(session_id, trainee_id, 'identity_photo', FileStorage(output, filename='portrait.jpg'))
-        return path, services._tokenize_path(path)
-
     @app.post('/api/admin/sessions/<session_id>/trainees/<trainee_id>/identity-photo/crop')
     @services.admin_login_required
     @services.admin_write_required
@@ -215,8 +247,7 @@ def register(app, services):
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return respond({'ok': False, 'error': 'Cadrage invalide.'}, 400)
-        trainee = read(session_id, trainee_id)
-        path = None
+        training, trainee = find(services.load_data(run_background_tasks=False), session_id, trainee_id)
         try:
             photo, source_hash = load_photo(services, source_token(trainee))
             if data.get('source_hash') != source_hash or data.get('revision') != revision(trainee):
@@ -224,38 +255,29 @@ def register(app, services):
                 raise PhotoConflict('La photo a changé. Rouvrez le recadrage.')
             if data.get('reset') is True:
                 photo.close()
-                def updater(current):
-                    current['identity_photo'] = source_token(current)
-                    current.pop('identity_photo_original', None)
-                    current.pop('identity_photo_crop', None)
+                result = save_portrait(services, training, trainee_id, data.get('revision'), None, 'reset')
             else:
                 try:
                     crop = validate_crop(data, photo)
                     cropped = render_crop(photo, crop)
                 finally:
                     photo.close()
-                path, token = store_photo(cropped, session_id, trainee_id)
-                def updater(current):
-                    current['identity_photo_original'] = source_token(current)
-                    current['identity_photo'] = token
-                    current['identity_photo_crop'] = dict(crop, source_hash=source_hash)
-            result = persist(session_id, trainee_id, data.get('revision'), updater)
-            path = None
+                result = save_portrait(services, training, trainee_id, data.get('revision'), _jpeg(cropped),
+                                       'crop', dict(crop, source_hash=source_hash))
             return respond(result)
-        except PhotoConflict as exc:
-            return respond({'ok': False, 'error': str(exc)}, 409)
+        except (PhotoConflict, attachments.Changed) as exc:
+            return respond({'ok': False, 'error': str(exc) or attachments.RELOAD}, 409)
         except ValueError as exc:
             return respond({'ok': False, 'error': str(exc)}, 400)
-        finally:
-            if path:
-                Path(path).unlink(missing_ok=True)
+        except OSError:
+            return respond({'ok': False, 'error': attachments.FAILED}, 503)
 
     @app.post('/api/admin/sessions/<session_id>/trainees/<trainee_id>/identity-photo/upload')
     @services.admin_login_required
     @services.admin_write_required
     def admin_identity_photo_upload(session_id, trainee_id):
         check_csrf()
-        read(session_id, trainee_id)
+        training, _ = find(services.load_data(run_background_tasks=False), session_id, trainee_id)
         if request.content_length and request.content_length > MAX_UPLOAD_BYTES + 65536:
             return respond({'ok': False, 'error': 'La photo ne doit pas dépasser 10 Mo.'}, 413)
         uploaded = request.files.get('photo')
@@ -264,21 +286,13 @@ def register(app, services):
         content = uploaded.stream.read(MAX_UPLOAD_BYTES + 1)
         if len(content) > MAX_UPLOAD_BYTES:
             return respond({'ok': False, 'error': 'La photo ne doit pas dépasser 10 Mo.'}, 413)
-        path = None
         try:
-            photo = decode_photo(content)
-            path, token = store_photo(photo, session_id, trainee_id)
-            def updater(current):
-                current['identity_photo'] = token
-                current.pop('identity_photo_original', None)
-                current.pop('identity_photo_crop', None)
-            result = persist(session_id, trainee_id, request.form.get('revision'), updater)
-            path = None
+            result = save_portrait(services, training, trainee_id, request.form.get('revision'),
+                                   _jpeg(decode_photo(content)), 'upload')
             return respond(result)
-        except PhotoConflict as exc:
-            return respond({'ok': False, 'error': str(exc)}, 409)
+        except (PhotoConflict, attachments.Changed) as exc:
+            return respond({'ok': False, 'error': str(exc) or attachments.RELOAD}, 409)
         except ValueError as exc:
             return respond({'ok': False, 'error': str(exc)}, 400)
-        finally:
-            if path:
-                Path(path).unlink(missing_ok=True)
+        except OSError:
+            return respond({'ok': False, 'error': attachments.FAILED}, 503)

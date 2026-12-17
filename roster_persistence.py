@@ -4,6 +4,9 @@ The baseline is private, ephemeral, and never written to the JSON document.
 PostgreSQL partner bundles keep their own optimistic version checks.
 """
 from copy import deepcopy
+from datetime import datetime
+
+from trainee_attachments import tokens as attachment_tokens
 import json
 
 try:
@@ -90,6 +93,14 @@ def _row(old, proposed, stored, owner, is_session):
         if (is_session and k in _ROSTERS and isinstance(local, list) and isinstance(disk, list)
                 and (isinstance(before, list) or before is _MISSING)):
             value = _collection([] if before is _MISSING else before, local, disk, owner, False)
+        elif (not is_session and k == 'updated_at' and local != disk and before not in (local, disk)
+              and all(isinstance(v, str) and v.endswith("Z") for v in (local, disk))):
+            # Two independent edits both stamp _now_iso(). Resolve only this derived
+            # timestamp. Disagreements on business fields still raise Conflict.
+            try:
+                value = max((local, disk), key=lambda v: datetime.fromisoformat(v[:-1] + "+00:00"))
+            except ValueError:
+                raise Conflict() from None
         elif not is_session and k == 'activity_history':
             value = _merge_activity(before, local, disk)
         else:
@@ -150,14 +161,45 @@ def _adopt(target, merged, owner, is_session):
     target[:] = revised
 
 
+def _guard_untracked(proposed, stored, default_owner, platform_only):
+    """A plain dict lacks a read revision. It cannot safely detach a linked file."""
+    def rows(sessions):
+        for session in sessions:
+            if not isinstance(session, dict) or not session.get("id"):
+                continue
+            owner = session.get("partner_id") or default_owner
+            if platform_only and owner != default_owner:
+                continue
+            for t in session.get("trainees", session.get("stagiaires")) or []:
+                if isinstance(t, dict) and t.get("id"):
+                    yield (owner, session["id"], t["id"]), t
+
+    def links(t):
+        result = {(k, t[k]) for k in ("identity_photo", "identity_photo_original") if isinstance(t.get(k), str) and t[k]}
+        for doc in t.get("documents") or []:
+            if isinstance(doc, dict):
+                result.update((doc.get("key"), token) for token in attachment_tokens(doc))
+        result.update(("complementary_documents", token) for token in
+                      t.get("scotia_complementary_documents") or [] if isinstance(token, str))
+        return result
+
+    targets = dict(rows(proposed))
+    for key, t in rows(stored):
+        if key in targets and not links(t).issubset(links(targets[key])):
+            raise Conflict()
+
+
 def merge(payload, canonical, default_owner, *, platform_only=False, preserve_reports=None):
     """Merge using the committed disk image while holding both storage locks."""
     snapshot = getattr(payload, '_roster_baseline', None)
-    if snapshot is None or 'sessions' not in payload:
+    if 'sessions' not in payload:
         return
     proposed, stored = payload['sessions'], canonical.get('sessions', [])
     if not isinstance(proposed, list) or not isinstance(stored, list):
         raise Conflict()
+    if snapshot is None:
+        _guard_untracked(proposed, stored, default_owner, platform_only)
+        return
     if not platform_only and snapshot == _encode(stored):
         return
     old = _decode(snapshot)
