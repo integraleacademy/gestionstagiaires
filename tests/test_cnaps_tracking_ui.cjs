@@ -5,9 +5,9 @@ const fs=require('node:fs');
 const source=fs.readFileSync('templates/admin_cnaps_tracking.html','utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const card=fs.readFileSync('static/js/cnaps-card.js','utf8');
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-function runtime(boxes=[]){
+function runtime(boxes=[],reviews=[]){
   const context=vm.createContext({
-    document:{querySelectorAll:s=>s==='[data-card-pro-followup]'?boxes:[],getElementById:()=>null,addEventListener:()=>{}},
+    document:{querySelectorAll:s=>s==='[data-card-pro-followup]'?boxes:s==='[data-cnaps-cassandre]'?reviews:[],getElementById:()=>null,addEventListener:()=>{}},
     window:{cnapsRead(){throw new Error('unexpected request');}},URLSearchParams,queueMicrotask:()=>{},
     setTimeout,clearTimeout
   });
@@ -16,6 +16,35 @@ function runtime(boxes=[]){
   vm.runInContext('cnapsFollowupQueue.delayMs=0;',context);
   return context;
 }
+test('Cassandre checkbox saves the requested value and restores the last confirmed state after a failure',async()=>{
+  const status={textContent:''},requests=[];
+  const checkbox={
+    dataset:{cnapsCassandre:'row-token'},checked:false,defaultChecked:false,disabled:false,
+    closest:()=>({querySelector:()=>status}),
+    addEventListener(event,handler){this[event]=handler;}
+  };
+  const context=runtime([], [checkbox]);
+  context.fetch=async (url,options)=>{
+    requests.push([url,options.method,JSON.parse(options.body)]);
+    if(requests.length===2)throw new Error('offline');
+    return {ok:true,json:async()=>({ok:true,seen:JSON.parse(options.body).seen})};
+  };
+  checkbox.checked=true;
+  const pending=checkbox.change();
+  assert.equal(checkbox.disabled,true);
+  await checkbox.change();
+  await pending;
+  assert.deepEqual(requests,[['/api/admin/cnaps-tracking/seen-by-cassandre','POST',{token:'row-token',seen:true}]]);
+  checkbox.checked=false;
+  await checkbox.change();
+  assert.equal(checkbox.checked,true);
+  assert.equal(checkbox.disabled,false);
+  assert.match(status.textContent,/Enregistrement impossible/);
+  checkbox.checked=false;
+  await checkbox.change();
+  assert.equal(checkbox.defaultChecked,false);
+  assert.equal(status.textContent,'');
+});
 function box(name,{hidden=false,saved=null,nub='1234567'}={}){
   const result={textContent:'Aucune vérification enregistrée',innerHTML:'',className:''};
   const message={textContent:''},date={textContent:''};

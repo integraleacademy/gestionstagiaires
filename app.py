@@ -4424,6 +4424,7 @@ PARTNER_SCOPED_VALUE_KEYS = {
     "cnaps_public_annuaire_statuses",
     "cnaps_status_change_notifications",
     "cnaps_tracking_manual_nubs",
+    "cnaps_tracking_cassandre_reviews",
 }
 PARTNER_VISIBLE_FIELDS = {
     "account_type",
@@ -10226,6 +10227,7 @@ def _preserve_cnaps_tracking_state(payload, canonical):
     for collection, timestamp_fields in (
         ("cnaps_public_annuaire_statuses", ("checked_at",)),
         ("cnaps_status_change_notifications", ("updated_at", "email_last_attempt_at", "reviewed_at", "sent_at", "created_at")),
+        ("cnaps_tracking_cassandre_reviews", ("updated_at",)),
     ):
         current = canonical.get(collection)
         if not isinstance(current, dict):
@@ -18309,15 +18311,43 @@ def admin_cnaps_unknown():
     return response
 
 
+def _cnaps_cassandre_review_key(row):
+    tracking_id = str(row.get("tracking_id") or "").strip()
+    if tracking_id:
+        return f"TRACKING|{tracking_id}"
+    # Legacy rows can lack an ID. Use the source identity before any local NUB
+    # correction, without exposing email or date of birth in the page.
+    name = _cnaps_tracking_match_key(row.get("last_name"), row.get("first_name"))
+    if not any(name):
+        return ""
+    identity = (*name, _cnaps_tracking_nub(row.get("nub")),
+                str(row.get("email") or "").strip().casefold(), row.get("birth_date") or "")
+    return "LEGACY|" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _cnaps_cassandre_signer():
+    partner = _current_partner_id() or INTEGRALE_PARTNER_ID
+    return URLSafeTimedSerializer(app.secret_key, salt=f"cnaps-cassandre-{partner}")
+
+
 @app.get("/admin/sessions/suivi-cnaps")
 @admin_login_required
 def admin_cnaps_tracking():
     requests_rows, fetch_error = fetch_cnapsv3_tracking_requests()
     data = load_data()
+    requests_rows = [dict(row, review_key=_cnaps_cassandre_review_key(row)) for row in requests_rows]
     requests_rows = enrich_cnaps_tracking_rows_with_enrollment(requests_rows, data)
+    review_keys = Counter(row["review_key"] for row in requests_rows)
+    reviews = data.get("cnaps_tracking_cassandre_reviews") or {}
+    signer = _cnaps_cassandre_signer()
     annuaire_statuses = data.get("cnaps_public_annuaire_statuses") or {}
     today = datetime.date.today()
     for row in requests_rows:
+        key = row["review_key"]
+        if key and review_keys[key] == 1:
+            row["cassandre_token"] = signer.dumps(key)
+            review = reviews.get(key) if isinstance(reviews, dict) else None
+            row["seen_by_cassandre"] = isinstance(review, dict) and review.get("seen") is True
         nub = re.sub(r"\D+", "", str(row.get("nub") or ""))[-7:]
         status = annuaire_statuses.get(
             _cnaps_public_annuaire_status_key(str(row.get("last_name") or ""), nub)
@@ -18353,6 +18383,38 @@ def admin_cnaps_tracking():
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     return response
+
+
+@app.post("/api/admin/cnaps-tracking/seen-by-cassandre")
+@admin_login_required
+@admin_write_required
+def api_admin_cnaps_seen_by_cassandre():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("seen"), bool):
+        return jsonify(ok=False, error="invalid_seen"), 400
+    token = payload.get("token")
+    if not isinstance(token, str) or not token:
+        return jsonify(ok=False, error="missing_identity"), 400
+    try:
+        key = _cnaps_cassandre_signer().loads(token)
+    except BadSignature:
+        return jsonify(ok=False, error="invalid_identity"), 400
+    seen = payload["seen"]
+
+    def save_review(data):
+        if not isinstance(data.get("cnaps_tracking_cassandre_reviews"), dict):
+            data["cnaps_tracking_cassandre_reviews"] = {}
+        reviews = data["cnaps_tracking_cassandre_reviews"]
+        previous = reviews.get(key)
+        if isinstance(previous, dict) and previous.get("seen") is seen:
+            return
+        # Keep a dated record when unchecked so an older save cannot restore it.
+        reviews[key] = {"seen": seen, "updated_at": _now_iso()}
+        _append_activity_log(data, "cnaps_tracking_cassandre_review", "cnaps_tracking",
+                             key, details={"seen": seen})
+
+    update_data(save_review)
+    return jsonify(ok=True, seen=seen)
 
 
 @app.post("/api/admin/cnaps-status-changes/toggle-reviewed")

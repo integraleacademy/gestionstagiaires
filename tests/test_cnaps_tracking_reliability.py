@@ -3,6 +3,7 @@ import json
 
 import app as gestion_app
 import pytest
+from lxml import html
 
 
 ACTIVE = {"check_status": "success", "active_titles": [{"display_status": "AP A3P ACTIF", "date_fin_validite": "2027-03-22"}]}
@@ -200,7 +201,65 @@ def test_tracking_page_embeds_last_success_before_live_requests(cnaps_data, monk
     assert '2027-03-22' in html
 
 
-@pytest.mark.parametrize('key', ['cnaps_public_annuaire_statuses', 'cnaps_status_change_notifications', 'cnaps_tracking_manual_nubs'])
+def _cassandre_checkboxes(client):
+    response = client.get("/admin/sessions/suivi-cnaps")
+    assert response.status_code == 200
+    return html.fromstring(response.get_data(as_text=True)).xpath('//input[@data-cnaps-cassandre]')
+
+
+def test_cassandre_review_is_shared_per_dossier_and_independent_of_alerts(cnaps_data, monkeypatch):
+    name = {"last_name": "TEST", "first_name": "Jane"}
+    rows = [dict(name, tracking_id="101", nub="1234567"), dict(name, tracking_id="102", nub="")]
+    monkeypatch.setattr(gestion_app, "fetch_cnapsv3_tracking_requests", lambda: (rows, None))
+    alert = {"signature": "AP SH • ACTIF", "tracking_id": "101"}
+    cnaps_data["cnaps_status_change_notifications"]["TEST|1234567"] = alert.copy()
+    admin, viewer = gestion_app.app.test_client(), gestion_app.app.test_client()
+    for client, role in [(admin, "admin"), (viewer, "viewer")]:
+        with client.session_transaction() as session:
+            session.update(admin_logged_in=True, admin_role=role)
+
+    boxes = _cassandre_checkboxes(admin)
+    assert len(boxes) == 2 and not any("checked" in box.attrib for box in boxes)
+    url = "/api/admin/cnaps-tracking/seen-by-cassandre"
+    payload = {"token": boxes[1].get("data-cnaps-cassandre"), "seen": True}
+    for _ in range(2):
+        assert admin.post(url, json=payload).json == {"ok": True, "seen": True}
+    stale = copy.deepcopy(cnaps_data)
+    cnaps_data["cnaps_tracking_manual_nubs"] = {"TRACKING|102": "7654321"}
+    boxes = _cassandre_checkboxes(viewer)
+    assert ["checked" in box.attrib for box in boxes] == [False, True]
+    assert all("disabled" in box.attrib for box in boxes)
+    assert viewer.post(url, json=dict(payload, seen=False)).status_code == 403
+    assert gestion_app.app.test_client().post(url, json=payload).status_code == 401
+    assert admin.post(url, json=dict(payload, seen="false")).status_code == 400
+    assert admin.post(url, json=dict(payload, token="invalid")).status_code == 400
+    assert len(cnaps_data["activity_logs"]) == 1
+    assert admin.post(url, json=dict(payload, seen=False)).json == {"ok": True, "seen": False}
+    assert not any("checked" in box.attrib for box in _cassandre_checkboxes(admin))
+    gestion_app._preserve_cnaps_tracking_state(stale, cnaps_data)
+    assert stale["cnaps_tracking_cassandre_reviews"]["TRACKING|102"]["seen"] is False
+    assert cnaps_data["cnaps_status_change_notifications"] == {"TEST|1234567": alert}
+    assert gestion_app._cnaps_pending_status_change_count(cnaps_data) == 1
+
+
+def test_cassandre_review_handles_missing_and_ambiguous_ids(cnaps_data, monkeypatch):
+    legacy = {"last_name": "TEST", "first_name": "Jane", "nub": ""}
+    rows = [legacy]
+    monkeypatch.setattr(gestion_app, "fetch_cnapsv3_tracking_requests", lambda: (rows, None))
+    client = gestion_app.app.test_client()
+    with client.session_transaction() as session:
+        session.update(admin_logged_in=True, admin_role="admin")
+    token = _cassandre_checkboxes(client)[0].get("data-cnaps-cassandre")
+    response = client.post("/api/admin/cnaps-tracking/seen-by-cassandre", json={"token": token, "seen": True})
+    assert response.status_code == 200
+    cnaps_data["cnaps_tracking_manual_nubs"] = {"TEST|JANE": "7654321"}
+    assert "checked" in _cassandre_checkboxes(client)[0].attrib
+    rows.append(legacy.copy())
+    assert all("disabled" in box.attrib and "checked" not in box.attrib for box in _cassandre_checkboxes(client))
+
+
+@pytest.mark.parametrize('key', ['cnaps_public_annuaire_statuses', 'cnaps_status_change_notifications',
+                                 'cnaps_tracking_manual_nubs', 'cnaps_tracking_cassandre_reviews'])
 def test_partner_overlay_never_erases_integrale_cnaps_maps(key):
     internal = {'TEST|1234567': {'known': True}} if key != 'cnaps_tracking_manual_nubs' else {'TEST|JANE': '1234567'}
     external = {'EXTERNAL|7654321': {'known': False}} if key != 'cnaps_tracking_manual_nubs' else {'EXTERNAL|JANE': '7654321'}
