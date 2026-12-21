@@ -75,8 +75,13 @@ body.endpoint-public-trainee-space{
 #ia-space .ia-eye{padding:7px;width:37px;min-height:37px;--ia-icon:19px;border-radius:10px}
 .ia-cards,.ia-calendar{display:grid;grid-template-columns:minmax(0,1.36fr) minmax(0,1fr);gap:var(--ia-gap)}
 .ia-box,.ia-support{background:#fff;border:1px solid var(--ia-line);border-radius:21px;padding:25px;box-shadow:0 3px 10px #0d1b3c07}
-.ia-next{grid-column:2;grid-row:1/span 2;display:flex;flex-direction:column}
-.ia-documents{grid-column:1;grid-row:2}
+.ia-next{align-self:start}
+@media(min-width:851px){
+  .ia-documents{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--ia-gap)}
+  .ia-documents>:not(.ia-doc){grid-column:1/-1}
+  .ia-documents .ia-doc{padding-block:8px 0}
+  .ia-documents .ia-doc+.ia-doc{border-top:0;border-left:1px solid #e9edf1;padding-left:var(--ia-gap)}
+}
 .ia-card-heading{justify-content:space-between;gap:10px;margin-bottom:8px}
 #ia-space .ia-box h2{color:var(--ia-ink);font-size:1.375rem;line-height:1.15;letter-spacing:-.036em;font-weight:700}
 #ia-space .ia-link,#ia-space .ia-card-heading a{min-height:32px;display:inline-flex;align-items:center;color:#3b536d;font-size:.9rem;font-weight:700;letter-spacing:-.01em;background:none;padding:0;border:0}
@@ -96,11 +101,12 @@ body.endpoint-public-trainee-space{
 .ia-rose{background:#ffedeb;color:#bd5050}
 .ia-support{gap:15px;background:#e8eef5;border-color:#e4ebf2}
 .ia-support .ia-tile{background:white}
-.ia-next [data-next]{display:flex;flex-direction:column;flex:1}
 .ia-next [data-next]:empty{display:none}
 .ia-next [data-next]:not(:empty)+[data-vtc-estimate]{border-top:1px solid #e9edf1;margin-top:15px}
 .ia-next [data-vtc-estimate] strong{display:block;color:var(--event-ink);line-height:1.4;margin-top:4px}
-.ia-next .ia-event{flex:1}
+.ia-next .ia-event{padding-top:12px}
+.ia-next .ia-event:not(:last-child){padding-bottom:12px}
+.ia-next .ia-copy small{text-wrap:balance}
 .ia-next a:hover .ia-copy b{color:#365e94;text-decoration:underline}
 .ia-event{padding:15px 0}
 .ia-square{align-content:center;gap:1px;width:52px;height:56px;line-height:1.1;--ia-icon:18px}
@@ -162,7 +168,7 @@ body.endpoint-public-trainee-space{
   .ia-tools>a:first-child span{display:inline}
   .ia-bar{min-height:70px}
   .ia-cards,.ia-calendar{grid-template-columns:minmax(0,1fr)}
-  .ia-documents,.ia-next{grid-column:auto;grid-row:auto}
+  .ia-next .ia-event:first-child{padding-top:6px}
   .ia-doc .ia-tile{display:grid}
   #ia-space{padding-bottom:calc(95px + env(safe-area-inset-bottom))}
   #ia-space .ia-hero-body{padding-right:15px}

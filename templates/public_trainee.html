@@ -829,7 +829,7 @@
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/public-trainee-components.css', v='20261022-vtc-spacing') }}">
 
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261221-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261221-2') }}">
 {% set tt = (session.training_type or '')|string|upper %}
 {% set is_vtc_training = 'VTC' in tt %}
 {% set vtc_individual_offer = (trainee.vtc_offer or 'full') if is_vtc_training else 'full' %}
