@@ -21,6 +21,7 @@ import quality_dashboard
 import billing_persistence
 import roster_persistence
 import trainee_attachments as attachments
+import trainee_account
 import sessions_dashboard
 import billing_debit_scheduling
 import re
@@ -527,7 +528,7 @@ def _stamp_authenticated_session() -> None:
 def _session_has_authentication_marker() -> bool:
     return any(
         key in session or any(str(existing_key).startswith(key) for existing_key in session.keys())
-        for key in ("admin_logged_in", "scotia_logged_in", "public_auth_")
+        for key in ("admin_logged_in", "scotia_logged_in", "public_auth_", trainee_account.ACCOUNT)
     )
 
 def _current_session_is_still_valid() -> bool:
@@ -9706,12 +9707,10 @@ def _inject_vtc_exam_results_notifications(data: Dict[str, Any]) -> bool:
 
     return changed
 
-def _mark_public_login(data: Dict[str, Any], session_data: Dict[str, Any], trainee: Dict[str, Any]) -> None:
+def _mark_public_login(data: Dict[str, Any], trainee: Dict[str, Any]) -> None:
     if not trainee.get("public_has_logged_in"):
         trainee["public_has_logged_in"] = True
     trainee["public_last_login_at"] = _now_iso()
-    session_data["trainees"] = _session_trainees_list(session_data)
-    session_data.pop("stagiaires", None)
     save_data(data)
 
 
@@ -15111,6 +15110,7 @@ def public_vae_desp_submit():
         "zip_code": "",
         "city": "",
         "comment": "Inscription via formulaire public VAE DESP",
+        "public_vae_request": True,
         "cnaps": "INCONNU",
         "convention_status": "soon",
         "test_fr_status": "soon",
@@ -28371,7 +28371,7 @@ def api_create_trainee(session_id: str):
         t = _new_session_trainee(s, payload)
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
-    trainee_id, public_token = t["id"], t["public_token"]
+    trainee_id = t["id"]
     first_name, email, phone = t["first_name"], t["email"], t["phone"]
     training_type = _session_get(s, "training_type", "")
     show_vae = training_type == "DIRIGEANT VAE"
@@ -28410,10 +28410,12 @@ def api_create_trainee(session_id: str):
             data["crm_prefill_transfers"] = [item for item in data.get("crm_prefill_transfers", [])
                                                if not hmac.compare_digest(str(item.get("id") or ""), crm_prefill_id)]
         increment_partner_trainee_usage(data, s.get("partner_id") or _current_partner_id() or INTEGRALE_PARTNER_ID, t)
+        host = sys.modules[__name__]
+        trainee_account.fill_missing(host, s, t, trainee_account.group(host, data, s, t))
         save_data(data)
 
     # ✅ ENVOI MAIL + SMS à la création (optionnel)
-    link = f"{PUBLIC_STUDENT_PORTAL_BASE.rstrip('/')}/espace/{public_token}"
+    link = trainee_account.access_link(sys.modules[__name__], data, s, t)
 
     if send_access:
         training_type = _session_get(s, "training_type", "")
@@ -32034,6 +32036,11 @@ def public_download_file(token: str, file_token: str):
     if not s or not t:
         abort(404)
 
+    # Reused supporting files must remain behind the selected course's login.
+    if not _public_is_authed(token) and any(
+            file_token.strip() in attachments.tokens(doc) for doc in t.get("documents") or [] if isinstance(doc, dict)):
+        abort(403)
+
     # Old download links must resolve to the current convocation as well.
     if training_convocations.owns_download(t, file_token):
         values = {"token": token}
@@ -32160,9 +32167,10 @@ def _find_public_trainee_matches_by_identity(data: Dict[str, Any], last_name: st
 
     matches: list[tuple[Dict[str, Any], Dict[str, Any]]] = []
     for session_obj in data.get("sessions", []) or []:
-        for trainee in _session_trainees_list(session_obj):
-            trainee_token = (trainee.get("public_token") or trainee.get("token") or "").strip()
-            if trainee_token and _public_trainee_identity_matches(trainee, last_name, birth):
+        for trainee in session_obj.get("trainees") or session_obj.get("stagiaires") or []:
+            if (expected_last in _public_trainee_last_names(trainee)
+                    and expected_birth in _public_trainee_birth_dates(trainee)
+                    and trainee_account.eligible(sys.modules[__name__], session_obj, trainee)):
                 matches.append((session_obj, trainee))
     return matches
 
@@ -32174,63 +32182,25 @@ def _find_public_trainee_by_identity(data: Dict[str, Any], last_name: str, birth
         return matches[0]
     return None, None
 
-def _public_login_debug_summary(
-    data: Dict[str, Any], last_name: str, birth: str, *, limit: int = 8
-) -> Dict[str, Any]:
-    expected_last = _norm_lastname(last_name)
-    expected_birth = _birth_to_ddmmyyyy(birth)
-    summary: Dict[str, Any] = {
-        "input_last_norm": expected_last,
-        "input_birth_norm": expected_birth,
-        "sessions_count": len(data.get("sessions", []) or []),
-        "trainees_count": 0,
-        "name_matches_count": 0,
-        "birth_matches_count": 0,
-        "name_birth_matches_count": 0,
-        "matched_trainee_id": "",
-        "matched_session_id": "",
-        "matched_token_present": False,
-        "near_matches": [],
-    }
+trainee_account.register(sys.modules[__name__])
 
-    near_matches = summary["near_matches"]
-    for session_obj in data.get("sessions", []) or []:
-        session_id = session_obj.get("id") or session_obj.get("name") or ""
-        for trainee in _session_trainees_list(session_obj):
-            summary["trainees_count"] += 1
-            names = sorted(_public_trainee_last_names(trainee))
-            dates = sorted(_public_trainee_birth_dates(trainee))
-            name_match = bool(expected_last and expected_last in names)
-            birth_match = bool(expected_birth and expected_birth in dates)
-            if name_match:
-                summary["name_matches_count"] += 1
-            if birth_match:
-                summary["birth_matches_count"] += 1
-            if name_match and birth_match:
-                summary["name_birth_matches_count"] += 1
-                if not summary["matched_trainee_id"]:
-                    summary["matched_trainee_id"] = trainee.get("id") or ""
-                    summary["matched_session_id"] = session_id
-                    summary["matched_token_present"] = bool((trainee.get("public_token") or trainee.get("token") or "").strip())
-            if name_match or birth_match:
-                if len(near_matches) < limit:
-                    near_matches.append({
-                        "session_id": session_id,
-                        "trainee_id": trainee.get("id") or "",
-                        "token_present": bool((trainee.get("public_token") or trainee.get("token") or "").strip()),
-                        "name_match": name_match,
-                        "birth_match": birth_match,
-                        "names_norm": names,
-                        "births_norm": dates,
-                        "raw_last_name": trainee.get("last_name") or trainee.get("nom") or "",
-                        "raw_birth_date": (
-                            trainee.get("birth_date")
-                            or trainee.get("date_naissance")
-                            or trainee.get("dateNaissance")
-                            or ""
-                        ),
-                    })
-    return summary
+
+def _start_trainee_session(data, training, person, token):
+    # Existing direct links remain valid, including the legacy token alias.
+    host = sys.modules[__name__]
+    selected_training, selected_person = find_session_and_trainee_by_token(data, token)
+    if (selected_training is not training or selected_person is not person
+            or not trainee_account.eligible(host, training, person)):
+        abort(404)
+    members = trainee_account.group(host, data, training, person)
+    if members:
+        return trainee_account.begin(host, members)
+    _mark_public_login(data, person)
+    trainee_account.clear()
+    session[f"public_auth_{token}"] = True
+    _stamp_authenticated_session()
+    session.permanent = True
+    return redirect(url_for("public_trainee_space", token=token))
 
 
 @app.get("/espacestagiaire")
@@ -32243,251 +32213,64 @@ def public_trainee_global_login():
         action_url=url_for("public_trainee_global_login_post"),
         error=(request.args.get("error") or "").strip() == "1",
         multiple=(request.args.get("error") or "").strip() == "multiple",
-        last_name=request.args.get("last_name", ""),
+        changed=request.args.get("error") == "changed",
     )
 
 
 @app.post("/espacestagiaire")
 def public_trainee_global_login_post():
+    if session.get("admin_logged_in"):
+        return redirect(url_for("admin_sessions"))
     data = load_data()
     last_in = (request.form.get("last_name") or "").strip()
     birth_in = (request.form.get("birth") or "").strip()
 
     matches = _find_public_trainee_matches_by_identity(data, last_in, birth_in)
-    if len(matches) != 1:
-        log_label = "PUBLIC_GLOBAL_LOGIN_AMBIGUOUS" if len(matches) > 1 else "PUBLIC_GLOBAL_LOGIN_FAIL"
-        app.logger.warning(
-            "[%s] last_name=%r birth_input=%r debug=%s",
-            log_label,
-            last_in,
-            birth_in,
-            _public_login_debug_summary(data, last_in, birth_in),
-        )
-        error_code = "multiple" if len(matches) > 1 else "1"
-        return redirect(url_for("public_trainee_global_login", error=error_code, last_name=last_in))
+    if len(matches) == 1:
+        training, person = matches[0]
+        return _start_trainee_session(data, training, person, trainee_account.token(person))
+    if matches:
+        host = sys.modules[__name__]
+        members = trainee_account.group(host, data, *matches[0])
+        if members and {trainee_account.token(t) for _, t in matches} == {
+                trainee_account.token(t) for _, t in members}:
+            return trainee_account.begin(host, members)
+        app.logger.warning("[PUBLIC_GLOBAL_LOGIN_AMBIGUOUS] matches=%d", len(matches))
+        return redirect(url_for("public_trainee_global_login", error="multiple"))
 
-    session_obj, trainee = matches[0]
-    token = (trainee.get("public_token") or trainee.get("token") or "").strip()
-    app.logger.info(
-        "[PUBLIC_GLOBAL_LOGIN_OK] session_id=%s trainee_id=%s last_name=%r birth_norm=%s",
-        session_obj.get("id") or session_obj.get("name") or "",
-        trainee.get("id") or "",
-        last_in,
-        _birth_to_ddmmyyyy(birth_in),
-    )
-    session[f"public_auth_{token}"] = True
-    _stamp_authenticated_session()
-    session.permanent = True
-    _mark_public_login(data, session_obj, trainee)
-    return redirect(url_for("public_trainee_space", token=token))
+    app.logger.warning("[PUBLIC_GLOBAL_LOGIN_FAIL] input_last_norm_present=%s trainees_count=%d",
+                       bool(_norm_lastname(last_in)), sum(len(s.get("trainees") or s.get("stagiaires") or [])
+                                                        for s in data.get("sessions") or []))
+    return redirect(url_for("public_trainee_global_login", error="1"))
 
 
 @app.get("/espace/<token>/login")
 def public_trainee_login(token: str):
-    # ✅ si admin connecté, bypass
-    if session.get("admin_logged_in"):
+    if _public_is_authed(token):
         return redirect(url_for("public_trainee_space", token=token))
-
     data = load_data()
     s, t = find_session_and_trainee_by_token(data, token)
-    if not s or not t:
+    host = sys.modules[__name__]
+    if not s or not t or not trainee_account.eligible(host, s, t):
         abort(404)
-
-    # si déjà auth, go direct
-    if session.get(f"public_auth_{token}"):
-        return redirect(url_for("public_trainee_space", token=token))
-
-    error = (request.args.get("error") or "").strip()
-
-    # mini page HTML (sans template) pour aller vite
-    return f"""
-    <!doctype html>
-    <html lang="fr">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Accès espace stagiaire</title>
-
-<style>
-  *, *::before, *::after {{
-    box-sizing: border-box;
-  }}
-
-  body {{
-    margin: 0;
-    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial;
-    background: linear-gradient(180deg, #f6f8fb, #eef2f7);
-    min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-  }}
-
-  .card {{
-    width: 100%;
-    max-width: 420px;
-    background: #fff;
-    border-radius: 18px;
-    padding: 28px 26px;
-    box-shadow: 0 20px 50px rgba(2,6,23,0.12);
-    border: 1px solid #e5e7eb;
-    overflow: hidden;
-  }}
-
-  .logo {{
-    display: block;
-    margin: 0 auto 14px auto;
-    max-height: 70px;
-    max-width: 100%;
-  }}
-
-  h2 {{
-    text-align: center;
-    margin: 10px 0 6px 0;
-    font-size: 22px;
-    color: #0f172a;
-  }}
-
-  p {{
-    text-align: center;
-    margin: 0 0 22px 0;
-    font-size: 14px;
-    color: #64748b;
-  }}
-
-  label {{
-    display: block;
-    font-weight: 600;
-    font-size: 14px;
-    margin: 14px 0 6px 0;
-    color: #0f172a;
-  }}
-
-  input {{
-    width: 100%;
-    max-width: 100%;
-    padding: 12px 14px;
-    border-radius: 12px;
-    border: 1px solid #d1d5db;
-    font-size: 15px;
-    outline: none;
-  }}
-
-  input:focus {{
-    border-color: #1f8f4a;
-    box-shadow: 0 0 0 2px rgba(31,143,74,0.15);
-  }}
-
-  .btn {{
-    margin-top: 22px;
-    width: 100%;
-    padding: 13px;
-    border-radius: 14px;
-    border: none;
-    background: linear-gradient(135deg, #1f8f4a, #167a3e);
-    color: #fff;
-    font-size: 16px;
-    font-weight: 700;
-    cursor: pointer;
-  }}
-
-  .btn:hover {{
-    filter: brightness(1.05);
-  }}
-
-  .hint {{
-    margin-top: 12px;
-    text-align: center;
-    font-size: 13px;
-    color: #6b7280;
-  }}
-
-  .err {{
-    margin: 0 0 12px 0;
-    padding: 10px 12px;
-    border-radius: 12px;
-    background: #fff1f2;
-    border: 1px solid #fecdd3;
-    color: #9f1239;
-    font-size: 13px;
-    text-align: center;
-  }}
-</style>
-
-    </head>
-
-    <body>
-      <div class="card">
-
-        <!-- 🔰 LOGO -->
-        <img src="/static/logo-integrale.png" class="logo" alt="Intégrale Academy">
-
-        <h2>Accès à votre espace stagiaire</h2>
-        <p>Veuillez saisir votre nom de famille et votre date de naissance pour continuer.</p>
-
-        <form method="post" action="/espace/{token}/login">
-          <label>Nom de famille</label>
-          <input name="last_name" autocomplete="family-name" required>
-
-          <label>Date de naissance</label>
-          <input name="birth" inputmode="numeric" placeholder="JJMMYYYY" required>
-          <div class="hint" style="margin-top:8px;">Exemple : <strong>08/01/2004</strong></div>
-
-          <button class="btn">Se connecter</button>
-        </form>
-
-        <div class="hint">Formats acceptés : <strong>08/01/2004</strong>, <strong>08012004</strong>, <strong>08-01-2004</strong> ou <strong>2004-01-08</strong>.</div>
-      </div>
-    </body>
-    </html>
-    """
-
+    if any(other is t for _, other in trainee_account.verified(host, data)):
+        return redirect(url_for("public_trainee_courses"))
+    return render_template("public_trainee_login.html", action_url=url_for("public_trainee_login_post", token=token),
+                           error=request.args.get("error") == "1")
 
 
 @app.post("/espace/<token>/login")
 def public_trainee_login_post(token: str):
-    # ✅ si admin connecté, bypass
     if session.get("admin_logged_in"):
         return redirect(url_for("public_trainee_space", token=token))
-
     data = load_data()
     s, t = find_session_and_trainee_by_token(data, token)
     if not s or not t:
         abort(404)
-
-    last_in = (request.form.get("last_name") or "").strip()
-    birth_in = (request.form.get("birth") or "").strip()
-
-    app.logger.debug(
-        "[PUBLIC_TOKEN_LOGIN_ATTEMPT] trainee_id=%s session_id=%s token_present=%s",
-        t.get("id") or "",
-        s.get("id") or s.get("name") or "",
-        bool(token),
-    )
-
-    # 🔒 contrôle strict
-    if _public_trainee_identity_matches(t, last_in, birth_in):
-        session[f"public_auth_{token}"] = True
-        _stamp_authenticated_session()
-        session.permanent = True  # cookie persistant (comme admin)
-        _mark_public_login(data, s, t)
-        return redirect(url_for("public_trainee_space", token=token))
-
-    app.logger.warning(
-        "[PUBLIC_TOKEN_LOGIN_FAIL] token=%s trainee_id=%s last_name=%r birth_input=%r debug=%s",
-        token,
-        t.get("id") or "",
-        last_in,
-        birth_in,
-        _public_login_debug_summary(
-            {"sessions": [{"id": s.get("id") or s.get("name") or "", "trainees": [t]}]},
-            last_in,
-            birth_in,
-        ),
-    )
+    if _public_trainee_identity_matches(t, request.form.get("last_name", ""), request.form.get("birth", "")):
+        return _start_trainee_session(data, s, t, token)
+    app.logger.warning("[PUBLIC_TOKEN_LOGIN_FAIL]")
     return redirect(url_for("public_trainee_login", token=token, error="1"))
-
 
 
 def _record_vae_deposit(data, s, t, doc, public):
@@ -33388,7 +33171,7 @@ def admin_send_access(session_id: str, trainee_id: str):
     if not t:
         abort(404)
 
-    link = f"{PUBLIC_STUDENT_PORTAL_BASE.rstrip('/')}/espace/{t.get('public_token','')}"
+    link = trainee_account.access_link(sys.modules[__name__], data, s, t)
     training_type = _session_get(s, "training_type", "")
     if "VTC" in (training_type or "").upper():
         first_name = t.get("first_name", "")
@@ -35521,7 +35304,29 @@ def public_trainee_space(token):
     if not _public_is_authed(token):
         return redirect(url_for("public_trainee_login", token=token))
 
+    host = sys.modules[__name__]
+    switch_url = ""
+    if session.get("admin_logged_in"):
+        members = trainee_account.group(host, data, s, t)
+        if members:
+            switch_url = url_for("admin_trainee_courses", session_id=s["id"], trainee_id=t["id"])
+    else:
+        if not trainee_account.eligible(host, s, t):
+            abort(404)
+        members = trainee_account.verified(host, data)
+        if session.get(trainee_account.ACCOUNT):
+            if not any(member is t for _, member in members):
+                return trainee_account.reauthenticate()
+            switch_url = url_for("public_trainee_courses")
+        elif trainee_account.group(host, data, s, t):
+            # A previously issued single-course cookie has no proof for the other enrolments.
+            switch_url = url_for("public_trainee_global_login")
     t = _public_space_trainee(token, s, t)
+    dates = _public_trainee_birth_dates(t)
+    birth_value = ""
+    if len(dates) == 1:
+        birth = next(iter(dates))
+        birth_value = f"{birth[4:]}-{birth[2:4]}-{birth[:2]}"
     training_type = _session_get(s, "training_type", "")
     convention_signature = _yousign_state(t)
 
@@ -35587,6 +35392,9 @@ def public_trainee_space(token):
 
     return render_template(
         "public_trainee.html",
+        course_switch_url=switch_url,
+        birth_value=birth_value,
+        experience_draft=trainee_account.experience_draft(members, t) if show_professional_experience_sheet else {},
         convention_preparation_failed=_convention_preparation_failed(convention_signature),
         desp_project=desp_jury_projects.view(sys.modules[__name__], s, t, token=token),
         exam_retakes=exam_retakes.views(sys.modules[__name__], s['id'], t['id'], public=True, token=token),
@@ -36129,7 +35937,10 @@ def public_infos_update(token: str):
             for legacy in training["trainees"]:
                 for name, value in _convert_old_stagiaire_to_trainee(legacy).items():
                     legacy.setdefault(name, value)
+        previous_values = {key: trainee.get(key) for key in pending}
         trainee.update(pending)
+        if pending and "birth_date" not in pending:
+            trainee_account.share_changes(sys.modules[__name__], current, training, trainee, previous=previous_values)
         complete = dossier_is_complete_total(trainee, _session_get(training, "training_type", ""),
                                              _session_get(training, "date_start", ""))
         if not pending:
@@ -42082,6 +41893,8 @@ def admin_trainee_page(session_id: str, trainee_id: str):
     prepared = time.monotonic()
     html_page = render_template(
         "admin_trainee.html",
+        linked_courses=trainee_account.course_cards(sys.modules[__name__],
+            trainee_account.group(sys.modules[__name__], data, s, t), admin=True),
         cnaps_annuaire_snapshot=_cnaps_annuaire_snapshots(data),
         can_resolve_cnaps_nub=_session_allows_cnaps_nub_lookup(s),
         desp_project=desp_jury_projects.view(sys.modules[__name__], s, t),

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mes formations · Intégrale Academy</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-courses.css', v='20261221-1') }}">
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="{{ url_for('static', filename='images/espace/academy.webp') }}" width="62" height="62" alt="">
+      <strong>Intégrale Academy<small>Espace stagiaire</small></strong>
+      {% if back %}<a href="{{ back }}">Retour à la fiche</a>{% else %}
+      <form method="post" action="{{ url_for('public_trainee_sign_out') }}">
+        <input type="hidden" name="nonce" value="{{ nonce }}">
+        <button type="submit">Se déconnecter</button>
+      </form>
+      {% endif %}
+    </div>
+  </header>
+  <main>
+    <h1>Mes formations<span>.</span></h1>
+    <p>Choisissez la formation que vous souhaitez consulter.</p>
+    {% if back %}<div class="courses">{% else %}
+    <form class="courses" action="{{ url_for('public_trainee_courses') }}" method="post">
+    {% endif %}
+      {% for item in cards %}
+        {% if back %}<a href="{{ item.preview }}">{% else %}
+        <button type="submit" name="choice" value="{{ item.choice }}" {% if item.selected %}aria-current="true"{% endif %}>
+        {% endif %}
+          <img alt="" src="{{ url_for('static', filename='images/espace/accueil-' ~ item.scene ~ '.webp') }}" width="118" height="98">
+          <span class="copy">
+            <span class="title"><strong>{{ item.title }}</strong>
+              {% if item.selected %}<span class="badge current">Ouverte</span>
+              {% elif item.status %}<span class="badge{% if item.status == 'En cours' %} active{% endif %}">{{ item.status }}</span>{% endif %}
+            </span>
+            {% if item.name %}<span class="name">{{ item.name }}</span>{% endif %}
+            <span class="period">{{ item.period }}</span>
+          </span>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        {% if back %}</a>{% else %}</button>{% endif %}
+      {% endfor %}
+    {% if back %}</div>{% else %}</form>{% endif %}
+    <aside><strong>Un seul dépôt pour vos pièces communes</strong>
+      <p>Votre pièce d’identité, votre photo et votre carte Vitale peuvent compléter vos autres dossiers. Le centre les vérifie pour chaque formation.</p>
+    </aside>
+  </main>
+</body>
+</html>

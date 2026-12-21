@@ -829,7 +829,7 @@
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/public-trainee-components.css', v='20261022-vtc-spacing') }}">
 
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261217-4') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261221-1') }}">
 {% set tt = (session.training_type or '')|string|upper %}
 {% set is_vtc_training = 'VTC' in tt %}
 {% set vtc_individual_offer = (trainee.vtc_offer or 'full') if is_vtc_training else 'full' %}
@@ -1076,6 +1076,12 @@
       <span class="ia-filename" aria-live="polite"></span>
     </span>
   </template>
+  {% if course_switch_url %}
+    <div class="ia-switch-course">
+      <strong>{{ course }}{% if period %} <small>{{ period }}</small>{% endif %}</strong>
+      <a class="ia-button" href="{{ course_switch_url }}">{{ icon('cap') }} Changer de formation</a>
+    </div>
+  {% endif %}
   {% include 'partials/trainee_home.html' %}
   <div id="cours" data-space-panel>
     {{ heading(course_title) }}
@@ -1561,6 +1567,7 @@
 {% endif %}
   <div class="saas-helper">
     <strong>Vos modifications sont enregistrées automatiquement.</strong><br>
+    {% if course_switch_url %}Vos informations personnelles complètent les champs vides de vos autres dossiers en cours ou à venir.<br>{% endif %}
     ⚠️ Ces informations sont <strong>obligatoires</strong>. Les champs incomplets restent clairement signalés.
   </div>
 
@@ -1602,7 +1609,7 @@
     <input id="birth_date"
            type="date"
            data-saved-value="{{ trainee.birth_date or '' }}"
-           value="{{ trainee.birth_date or '' }}"
+           value="{{ birth_value or trainee.birth_date or '' }}"
            style="flex:1;">
     <span id="ok_birth_date" class="saved show" style="min-width:110px;text-align:right;{% if (trainee.birth_date or '') %}color:#16a34a;{% else %}color:#dc2626;{% endif %}">
       {% if (trainee.birth_date or '') %}✅{% else %}⚠️ À compléter{% endif %}
@@ -1882,6 +1889,7 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
       </summary>
       <div class="docmeta">
         <div class="label">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc and not d.key.startswith("ssiap3_") %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</div>
+        {% if d.reused %}<span class="muted">Pièce reprise d’une autre formation.{% if is_pending_review %} Le centre doit encore la vérifier pour cette inscription.{% endif %}</span>{% endif %}
         {% if d.key == "candidate_info_sheet" %}
           {% set candidate_sheet_pending_review = up not in ["NON DÉPOSÉ", "NON DEPOSE", "", "NON CONFORME", "CONFORME"] %}
           <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">

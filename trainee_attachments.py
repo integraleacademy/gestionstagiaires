@@ -164,6 +164,8 @@ def store(host, original, trainee, key, uploads, *, public="", checked=None):
                     checks[token] = dict(checked["results"][index], checked_at=checked["checked_at"])
                 doc["auto_check_summary"] = dict(checked["summary"], checked_at=checked["checked_at"], files=all_files[:])
             doc.update(files=all_files, file=all_files[0], status="A CONTRÔLER", auto_checks=checks)
+            doc.pop("reused", None)
+            doc.pop("reuse_blocked", None)
             for k in ("file_token", "file_tokens"):
                 doc.pop(k, None)
             event = None
@@ -173,6 +175,8 @@ def store(host, original, trainee, key, uploads, *, public="", checked=None):
             finish(host, s, t, "Document remplacé" if replace else "Document ajouté",
                    f"{doc.get('label') or key} · {source} · {len(added)} fichier(s)")
             publish(files)
+            # Share references only after publishing the files, under the same lock.
+            host.trainee_account.share_changes(host, data, s, t, key=key)
             return {"event": event, "session": s, "trainee": t} if event else {}
 
         return host._atomic_update_data(attach)
@@ -199,6 +203,9 @@ def remove(host, original, trainee, key, token, expected):
         remaining = [v for v in existing if v != token]
         doc.update(files=remaining, file=remaining[0] if remaining else "",
                    status="A CONTRÔLER" if remaining else "NON DÉPOSÉ")
+        if key in host.trainee_account.DOCUMENTS:
+            doc.pop("reused", None)
+            doc["reuse_blocked"] = True
         for field in ("file_token", "file_tokens", "auto_check_summary"):
             doc.pop(field, None)
         if isinstance(doc.get("auto_checks"), dict):

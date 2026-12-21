@@ -574,10 +574,28 @@
       </form>
 
 <a class="btn btn-outline btn-uniform btn-admin-trainee-side-action"
-   href="{{ PUBLIC_STUDENT_PORTAL_BASE.rstrip('/') }}/espace/{{ trainee.public_token }}"
+   href="{% if linked_courses %}{{ url_for('admin_trainee_courses', session_id=session.id, trainee_id=trainee.id) }}{% else %}{{ PUBLIC_STUDENT_PORTAL_BASE.rstrip('/') }}/espace/{{ trainee.public_token }}{% endif %}"
    target="_blank" rel="noopener">
   👁️ Espace stagiaire
 </a>
+{% if linked_courses %}
+  <details class="linked-trainee-courses">
+    <summary>{{ linked_courses|length }} formations dans cet espace</summary>
+    {% for item in linked_courses %}
+      <a href="{{ url_for('admin_trainee_page',session_id=item.sid,trainee_id=item.tid) }}"
+         {% if item.sid == session.id and item.tid == trainee.id %}aria-current="page"{% endif %}>
+        <strong>{{ item.title }}</strong><br>{{ item.period }}
+      </a>
+    {% endfor %}
+  </details>
+  <style>
+    .linked-trainee-courses{font-size:13px;width:100%;text-align:left;overflow-wrap:anywhere}
+    .linked-trainee-courses summary{cursor:pointer;font-weight:700;padding:10px 0}
+    .linked-trainee-courses a{display:block;color:#193454;border-top:1px solid #dee5ee;padding:9px 5px;text-decoration:none}
+    .linked-trainee-courses a[aria-current]{background:#fff5da}
+    .linked-trainee-courses a:hover{text-decoration:underline}
+  </style>
+{% endif %}
     </div>
   </div>
 </div>
