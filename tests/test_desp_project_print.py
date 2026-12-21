@@ -133,3 +133,33 @@ def test_unusual_export_keeps_all_pages_if_normalisation_fails(monkeypatch):
             monkeypatch.setattr(printing, "_basic_reader", unsupported)
         reader = PdfReader(BytesIO(assemble(buf.getvalue())))
         assert [p.extract_text().strip() for p in reader.pages] == ["First", "Second"]
+
+
+def test_inline_photo_credit_links_do_not_cancel_the_whole_presentation():
+    with fitz.open() as doc:
+        page = doc.new_page(width=960, height=540)
+        ref = doc.get_new_xref()
+        doc.update_object(ref, "<<>>")
+        doc.update_stream(ref, (
+            b"q 1.0 0 0 -1.0 0 540 cm q 0.001968504 0 0 0.001968504 0 0 cm "
+            b"q 381.0 0 0 381.0 0 0 cm q 1.0 0 0 1.0 1000 700 cm "
+            b"10 3 30 8 re f 40 14 15 10 re f Q Q Q Q"
+        ))
+        page.set_contents(ref)
+        # Direct dictionary annotations, deliberately without indirect object IDs.
+        doc.xref_set_key(page.xref, "Annots", """[
+            << /Subtype /Link /Rect [758 6 780 13]
+               /A << /S /URI /URI (https://example.org/photo) >> >>
+            << /Subtype /Link /Rect [780 -4 792 5]
+               /A << /S /URI /URI (https://creativecommons.org/licenses/by/3.0/) >> >>
+        ]""")
+        raw = doc.tobytes()
+    with fitz.open(stream=raw, filetype="pdf") as source:
+        assert [link["xref"] for link in source[0].get_links()] == [0, 0]
+    with fitz.open(stream=assemble(raw), filetype="pdf") as out:
+        p = out[0]
+        assert p.rotation == 90
+        links = p.get_links()
+        assert len(links) == 2
+        slide_bottom = (p.rect.height + (p.rect.width - 2 * printing._MARGIN) * 540 / 960) / 2
+        assert max(link["from"].y1 for link in links) < slide_bottom - 1
