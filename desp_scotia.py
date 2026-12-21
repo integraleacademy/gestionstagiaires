@@ -10,6 +10,7 @@ from werkzeug.exceptions import HTTPException
 import desp_jury_projects as projects
 import desp_scotia_covers
 import desp_scotia_sheet
+from desp_project_print import project_reader
 from document_conversion import convert_upload, _validate_pdf
 
 GROUPS = (
@@ -128,10 +129,10 @@ def _assemble(host, training, trainee, parts):
     output = BytesIO()
     with PdfWriter() as writer:
         writer.add_page(next(cover_pages))
-        for group_index, (_, files) in enumerate(sections, 1):
-            for index, raw in enumerate(files, 1):
+        for group_index, (key, _) in enumerate(GROUPS, 1):
+            for index, raw in enumerate(parts[key], 1):
                 writer.add_page(next(cover_pages))
-                reader = PdfReader(BytesIO(raw))
+                reader = project_reader(raw) if key == "project" else PdfReader(BytesIO(raw))
                 # Field names must remain independent, including for two files of one project.
                 reader.add_form_topname(f"piece{group_index}_{index}")
                 writer.append(reader, import_outline=False)
