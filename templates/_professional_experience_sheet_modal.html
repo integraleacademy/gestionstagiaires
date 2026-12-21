@@ -1,4 +1,4 @@
-{% set experience_sheet = trainee.professional_experience_sheet or {} %}
+{% set experience_sheet = trainee.professional_experience_sheet or experience_draft or {} %}
 {% set saved_experiences = experience_sheet.experiences or [{}] %}
 <div class="pro-sheet-modal" id="professionalExperienceModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="professionalExperienceTitle">
   <div class="pro-sheet-backdrop" data-pro-sheet-close></div>
@@ -7,6 +7,7 @@
       <div>
         <span class="pro-sheet-eyebrow">Intégrale Connect</span>
         <h2 id="professionalExperienceTitle">Fiche expérience professionnelle</h2>
+        {% if experience_draft %}<p>Nous avons repris les réponses de votre dernière fiche. Vérifiez-les et confirmez-les pour cette formation.</p>{% endif %}
         <p>Tous les champs marqués d’un * sont obligatoires pour transmettre la fiche.</p>
       </div>
       <button class="pro-sheet-close" type="button" data-pro-sheet-close aria-label="Fermer la fenêtre">×</button>

@@ -1,0 +1,49 @@
+@font-face{font-family:AcademyDM;src:url("../fonts/espace/400Regular.woff") format("woff");font-weight:400;font-display:swap}
+@font-face{font-family:AcademyDM;src:url("../fonts/espace/700Bold.woff") format("woff");font-weight:700;font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;color:#111f35;background:#f4f6f9;font:16px/1.45 AcademyDM,system-ui,sans-serif}
+header{background:white;border-bottom:1px solid #e1e6eb}
+.bar{margin:auto;max-width:1160px;display:flex;align-items:center;gap:12px;padding:14px 5%;font-size:1.2rem;letter-spacing:-.03em}
+.bar img{border-radius:11px}
+small{display:block;color:#536478;font-weight:400;letter-spacing:0;font-size:.84rem}
+.bar :is(form,a){margin-left:auto}
+a{text-decoration:none;color:inherit;background:white}
+button{color:inherit;font:inherit;cursor:pointer;background:white}
+.bar :is(button,a){font-weight:700;font-size:.9rem;border:0;padding:12px 0;color:#405676}
+.bar button:hover{text-decoration:underline}
+:is(button,a):focus-visible{outline:3px solid #3279c2;outline-offset:3px}
+main{width:min(720px,100% - 40px);margin:clamp(28px,6vh,68px) auto}
+h1,p{margin:0}
+h1{font-size:clamp(2rem,4vw,2.65rem);letter-spacing:-.045em;line-height:1.15}
+h1 span{color:#e8a426}
+p{margin-top:8px;color:#536478}
+.courses{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);margin:28px 0}
+.courses :is(button,a){border:1px solid #dfe5ec;box-shadow:0 3px 12px #0d1b3c05;display:flex;align-items:center;gap:22px;border-radius:20px;text-align:left;padding:13px 22px 13px 13px}
+.courses :is(button,a):hover,.courses :is(button,a)[aria-current]{border-color:#e5ad39;background:#fffdf7}
+.courses img{object-fit:cover;object-position:58% 30%;border-radius:12px;flex:none}
+.copy{display:grid;gap:4px;flex:1;overflow-wrap:anywhere;min-width:0}
+.title{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;line-height:1.25}
+.title strong{font-size:1.28rem;letter-spacing:-.03em}
+.badge{font-size:.77rem;line-height:1.35;color:#415774;background:#eef3f9;padding:4px 10px;border-radius:20px;font-weight:700}
+.active{color:#107557;background:#e5f6ef}
+.current{background:#ffedc8;color:#805207}
+.name{color:#536478;font-size:.95rem}
+.period{font-size:.92rem;font-weight:700}
+svg{box-sizing:content-box;border-radius:50%;flex:none;padding:10px;background:#ffcc62}
+aside{background:#e8eef5;padding:20px 24px;border-radius:16px;font-size:.94rem}
+aside p{margin-top:4px;color:#405471}
+@media(max-width:570px){
+  .bar{font-size:.95rem;gap:8px;padding:12px 16px}
+  .bar img{width:44px;height:44px}
+  .bar button,small{font-size:.76rem}
+  main{width:calc(100% - 32px)}
+  .courses :is(button,a){padding:10px;gap:12px;border-radius:15px}
+  .courses img{width:64px;height:82px;border-radius:9px}
+  .title strong{font-size:1.05rem}
+  .name,.period{font-size:.83rem}
+  .title{gap:4px 8px}
+  .badge{font-size:.7rem;padding:3px 7px}
+  svg{padding:6px;width:16px;height:16px}
+  aside{padding:16px;font-size:.87rem}
+}
+@media(max-width:365px){.courses img{display:none}.bar{padding:10px}.bar img{width:36px;height:36px}}

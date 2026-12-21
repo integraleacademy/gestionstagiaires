@@ -403,3 +403,8 @@ body.endpoint-public-trainee-space{
   #ia-space .ia-choose,#ia-space .upload-form .btn.upload-cta{width:100%;padding:11px 8px;gap:6px;font-size:.9rem}
   #ia-space .ia-filename{text-align:center;font-size:.81rem}
 }
+
+#ia-space .ia-switch-course{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 0;border-bottom:1px solid var(--ia-line)}
+.ia-switch-course small{display:block;color:var(--ia-muted);font-weight:400}
+#ia-space .ia-switch-course .ia-button{font-size:.9rem;min-height:40px;padding:8px 14px}
+@media(max-width:620px){#ia-space .ia-switch-course .ia-button{width:100%}}
