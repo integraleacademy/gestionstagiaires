@@ -2,10 +2,10 @@
 {% block extra_head %}
   <meta name="referrer" content="same-origin">
   <link rel="preload" href="{{ url_for('static', filename='fonts/espace/700Bold.woff') }}" as="font" type="font/woff" crossorigin>
-  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261217-4') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261221-pj2') }}"></script>
 {% endblock %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/professional-experience.css', v='20261106-visible-checkbox') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/professional-experience.css', v='20261221-pj2') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-document-checks.css') }}">
 {% set token_safe = token or trainee.public_token or '' %}
 
@@ -86,44 +86,6 @@
     .form-grid{grid-template-columns:1fr 1fr;}
   }
 
-  .docrow{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 0;border-top:1px dashed #edf2f7}
-  .docrow:first-child{border-top:none;padding-top:0}
-  .docmeta{display:flex;flex-direction:column;gap:2px}
-
-.docrow.missing{
-  border:1px dashed #fecaca;
-  background:#fff1f2;
-  border-radius:12px;
-  padding:10px;
-}
-.docrow.pending{
-  border:1px solid #fed7aa;
-  background:#fff7ed;
-  border-radius:12px;
-  padding:10px;
-}
-  .doctag{
-    display:inline-flex;
-    align-items:center;
-    gap:8px;
-    padding:8px 12px;
-    border-radius:999px;
-    font-weight:900;
-    font-size:12px;
-    border:1px solid #e5e7eb;
-    background:#fff;
-  }
-  .doctag.missing{
-    border-color:#fecaca;
-    color:#b91c1c;
-    background:#fff;
-  }
-  .doctag.pending{
-    border-color:#fed7aa;
-    color:#9a3412;
-    background:#fff;
-  }
-
   @media (max-width: 640px){
     .public-wrap{padding:12px;}
     .public-grid{gap:12px;}
@@ -131,143 +93,17 @@
     .row{gap:8px;}
     .line{flex-direction:column;align-items:flex-start;gap:4px;}
     .line .value{text-align:left;}
-    .docrow{flex-direction:column;align-items:flex-start;}
-    .docrow .pill,
-    .docrow .btn{width:100%;justify-content:center;}
     .field > div{flex-direction:column;align-items:flex-start;gap:6px;}
     .field-date > div{flex-direction:column;align-items:flex-start;gap:6px;}
     .saved{min-width:auto !important;text-align:left;}
     .field-date input[type="date"]{width:100%;}
     .field-date .saved{width:100%;text-align:left;}
-    .public-wrap .upload-form{flex-direction:column;align-items:stretch;}
-    .public-wrap .upload-form .btn{width:100%;}
-    .public-wrap .upload-form input[type="file"]{width:100% !important;}
-    .public-wrap .docs-stack .doctag{white-space:normal;text-align:left;}
-    .public-wrap .docs-stack .docmeta .label{font-size:14px;line-height:1.3;}
-    .public-wrap .docs-stack .muted{word-break:break-word;}
   }
-
-  /* ✅ évite les doubles cadres : on enlève la séparation "border-top" quand c’est missing/pending */
-.docrow.missing,
-.docrow.pending{
-  border-top: none !important;
-}
 
   /* ✅ Page stagiaire : ne pas forcer les file inputs en full width */
 .public-wrap input[type="file"]{
   width:auto !important;
   max-width:100% !important;
-}
-
-/* ✅ Form upload aligné propre */
-.public-wrap .upload-form{
-  display:flex;
-  align-items:center;
-  gap:10px;
-  flex-wrap:wrap;
-  margin-top:10px;
-}
-
-  /* ❌ enlève les styles globaux sur .docrow */
-/* .public-wrap .docrow{ ... } */
-/* .public-wrap .docrow:not(.missing):not(.pending){ ... } */
-/* .public-wrap .docrow{ ... } */
-
-/* ✅ styles "cartes" UNIQUEMENT pour Mes documents */
-.public-wrap .docs-stack .docrow{
-  border-top:none !important;
-  border-radius:14px;
-}
-.public-wrap .docs-stack .docrow:not(.missing):not(.pending){
-  background:#f9fafb;
-  border:1px solid #e5e7eb;
-  padding:14px;
-}
-
-  /* =========================
-   ✅ MES DOCUMENTS (PROPRE)
-   ========================= */
-
-/* stack avec vrai espacement */
-.public-wrap .docs-stack{
-  display:flex;
-  flex-direction:column;
-  gap:16px;
-  margin-top:12px;
-}
-
-/* 1 document = 1 carte verticale */
-.public-wrap .docs-stack > .docrow{
-  display:flex !important;
-  flex-direction:column !important;
-  align-items:stretch !important;
-  justify-content:flex-start !important;
-  gap:10px !important;
-
-  padding:14px !important;
-  border-radius:14px !important;
-
-  border-top:none !important;     /* on vire l’effet “liste” */
-}
-
-/* on évite l’impression “tout collé” dans la carte */
-.public-wrap .docs-stack .docmeta{
-  gap:6px;
-}
-.public-wrap .docs-stack .doctag{
-  margin-top:6px;
-}
-.public-wrap .docs-stack .doc-format-box{
-  margin-top:8px;
-  padding:12px 14px;
-  border-radius:12px;
-  border:1px solid #bfdbfe;
-  background:linear-gradient(135deg,#eff6ff 0%,#ffffff 100%);
-}
-.public-wrap .docs-stack .doc-format-title{
-  display:flex;
-  align-items:center;
-  gap:8px;
-  font-weight:800;
-  color:#1d4ed8;
-  margin-bottom:8px;
-}
-.public-wrap .docs-stack .doc-format-list{
-  margin:0;
-  padding-left:18px;
-  color:#334155;
-}
-.public-wrap .docs-stack .doc-format-list li + li{
-  margin-top:4px;
-}
-.public-wrap .docs-stack .upload-selection-feedback{
-  display:none;
-  width:100%;
-  margin-top:8px;
-  padding:10px 12px;
-  border-radius:12px;
-  border:1px solid #fecaca;
-  background:#fff1f2;
-  color:#b91c1c;
-  font-weight:700;
-}
-.public-wrap .docs-stack .upload-selection-feedback.show{
-  display:block;
-}
-
-/* le form upload respire */
-.public-wrap .docs-stack .upload-form{
-  margin-top:6px;
-  display:flex;
-  gap:10px;
-  align-items:center;
-  flex-wrap:wrap;
-}
-
-/* évite les cadres qui se chevauchent */
-.public-wrap .docs-stack .docrow.missing,
-  .public-wrap .docs-stack .docrow.pending{
-  padding:14px !important;
 }
 
   .vtc-credentials-card{
@@ -781,55 +617,33 @@
   .info-completion-card .field + .field{margin-top:10px;}
   .info-completion-card .field input,.info-completion-card .field select{border-color:#dbe3ee;border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.03);}
   .info-completion-card .saved.show{padding:6px 10px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;}
-  .documents-summary-progress,.infos-summary-progress{display:flex;align-items:center;gap:10px;min-width:220px;padding:8px 10px;border:1px solid #bfdbfe;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-size:13px;font-weight:1000;}
-  .documents-summary-progress-track,.infos-summary-progress-track{width:92px;height:7px;border-radius:999px;background:#dbeafe;overflow:hidden;}
-  .documents-summary-progress-fill,.infos-summary-progress-fill{height:100%;width:0%;border-radius:inherit;background:linear-gradient(90deg,#2563eb,#22c55e);transition:width .25s ease;}
-  .documents-summary-progress.is-complete,.infos-summary-progress.is-complete{border-color:#bbf7d0;background:#f0fdf4;color:#047857;}
-  .documents-summary-progress.is-complete .documents-summary-progress-track,.infos-summary-progress.is-complete .infos-summary-progress-track{background:#dcfce7;}
-  .documents-upload-progress,.infos-completion-progress{margin:0 0 16px;padding:14px 16px;border:1px solid #dbeafe;border-radius:18px;background:linear-gradient(135deg,#eff6ff 0%,#ffffff 100%);box-shadow:0 8px 20px rgba(37,99,235,.06);}
-  .documents-upload-progress-head,.infos-completion-progress-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px;}
-  .documents-upload-progress-title,.infos-completion-progress-title{font-weight:1000;color:#0f172a;line-height:1.2;}
-  .documents-upload-progress-text,.infos-completion-progress-text{margin-top:3px;color:#64748b;font-size:13px;font-weight:800;line-height:1.35;}
-  .documents-upload-progress-badge,.infos-completion-progress-badge{padding:7px 11px;border:1px solid #bfdbfe;border-radius:999px;background:#fff;color:#1d4ed8;font-size:13px;font-weight:1000;white-space:nowrap;}
-  .documents-upload-progress-track,.infos-completion-progress-track{height:10px;border-radius:999px;background:#dbeafe;overflow:hidden;}
-  .documents-upload-progress-fill,.infos-completion-progress-fill{height:100%;width:0%;border-radius:inherit;background:linear-gradient(90deg,#2563eb,#22c55e);transition:width .25s ease;}
-  .documents-upload-progress.is-complete,.infos-completion-progress.is-complete{border-color:#bbf7d0;background:linear-gradient(135deg,#ecfdf5 0%,#ffffff 100%);}
-  .documents-upload-progress.is-complete .documents-upload-progress-badge,.infos-completion-progress.is-complete .infos-completion-progress-badge{border-color:#bbf7d0;color:#047857;background:#f0fdf4;}
-  .documents-upload-progress.is-complete .documents-upload-progress-track,.infos-completion-progress.is-complete .infos-completion-progress-track{background:#dcfce7;}
-  .documents-upload-card .docs-stack{display:grid;gap:12px;margin-top:14px;}
-  .documents-upload-card .docs-stack > .docrow{position:relative;display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:12px!important;padding:16px!important;border:1px solid #e6edf5!important;border-radius:18px!important;background:#fbfdff!important;box-shadow:0 8px 20px rgba(15,23,42,.04);}
-  .documents-upload-card .docs-stack > .docrow:before{content:"✕";position:absolute;left:16px;top:18px;width:38px;height:38px;border-radius:14px;display:grid;place-items:center;background:#eff6ff;color:#1d4ed8;font-size:18px;font-weight:1000;line-height:1;}
-  .documents-upload-card .docs-stack > .docrow.valid:before{content:"✓";background:#ecfdf5;color:#047857;}
-  .documents-upload-card .docs-stack > .docrow.missing{border-color:#fecaca!important;background:#fffafa!important;}
-  .documents-upload-card .docs-stack > .docrow.missing:before{content:"✕";background:#fef2f2;color:#b91c1c;}
-  .documents-upload-card .docs-stack > .docrow.pending{border-color:#fed7aa!important;background:#fffdf8!important;}
-  .documents-upload-card .docs-stack > .docrow.pending:before{content:"⌛";background:#fff7ed;color:#9a3412;font-size:16px;}
-  .documents-upload-card .docs-stack > details.docrow:not([open]){cursor:pointer;}
-  .documents-upload-card .docs-stack > details.docrow:not([open]) .docmeta{display:none;}
-  .documents-upload-card .docs-stack .docrow-summary{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding-left:52px;list-style:none;cursor:pointer;}
-  .documents-upload-card .docs-stack .docrow-summary::-webkit-details-marker{display:none;}
-  .documents-upload-card .docs-stack .docrow-summary:after{content:"⌄";flex:0 0 auto;width:30px;height:30px;border-radius:999px;display:grid;place-items:center;background:#eff6ff;color:#1d4ed8;font-weight:1000;transition:transform .18s ease;}
-  .documents-upload-card .docs-stack details[open] .docrow-summary:after{transform:rotate(180deg);}
-  .documents-upload-card .docs-stack .docrow-summary-title{font-weight:1000;color:#0f172a;font-size:16px;line-height:1.25;}
-  .documents-upload-card .docs-stack .docrow-summary-status{margin-left:auto;padding:7px 10px;border-radius:999px;border:1px solid #dbeafe;background:#fff;color:#1e40af;font-size:12px;font-weight:1000;white-space:nowrap;}
-  .documents-upload-card .docs-stack .docrow.missing .docrow-summary-status{border-color:#fecaca;color:#b91c1c;background:#fff5f5;}
-  .documents-upload-card .docs-stack .docrow.pending .docrow-summary-status{border-color:#fed7aa;color:#9a3412;background:#fff7ed;}
-  .documents-upload-card .docs-stack .docmeta{padding-left:52px;gap:8px;}
-  .documents-upload-card .docs-stack .docmeta > .label{font-size:16px;color:#0f172a;letter-spacing:-.01em;}
-  .documents-upload-card .docs-stack .docmeta > .label:before{content:"📄";position:absolute;left:25px;top:26px;font-size:18px;z-index:1;}
-  .documents-upload-card .docs-stack .doc-format-box{border-color:#dbeafe;background:linear-gradient(135deg,#eff6ff,#fff);}
-  .documents-upload-card .docs-stack .upload-form{padding:12px;border:1px dashed #bfdbfe;border-radius:14px;background:#f8fbff;}
+  .infos-summary-progress{display:flex;align-items:center;gap:10px;min-width:220px;padding:8px 10px;border:1px solid #bfdbfe;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-size:13px;font-weight:1000;}
+  .infos-summary-progress-track{width:92px;height:7px;border-radius:999px;background:#dbeafe;overflow:hidden;}
+  .infos-summary-progress-fill{height:100%;width:0%;border-radius:inherit;background:linear-gradient(90deg,#2563eb,#22c55e);transition:width .25s ease;}
+  .infos-summary-progress.is-complete{border-color:#bbf7d0;background:#f0fdf4;color:#047857;}
+  .infos-summary-progress.is-complete .infos-summary-progress-track{background:#dcfce7;}
+  .infos-completion-progress{margin:0 0 16px;padding:14px 16px;border:1px solid #dbeafe;border-radius:18px;background:linear-gradient(135deg,#eff6ff 0%,#ffffff 100%);box-shadow:0 8px 20px rgba(37,99,235,.06);}
+  .infos-completion-progress-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px;}
+  .infos-completion-progress-title{font-weight:1000;color:#0f172a;line-height:1.2;}
+  .infos-completion-progress-text{margin-top:3px;color:#64748b;font-size:13px;font-weight:800;line-height:1.35;}
+  .infos-completion-progress-badge{padding:7px 11px;border:1px solid #bfdbfe;border-radius:999px;background:#fff;color:#1d4ed8;font-size:13px;font-weight:1000;white-space:nowrap;}
+  .infos-completion-progress-track{height:10px;border-radius:999px;background:#dbeafe;overflow:hidden;}
+  .infos-completion-progress-fill{height:100%;width:0%;border-radius:inherit;background:linear-gradient(90deg,#2563eb,#22c55e);transition:width .25s ease;}
+  .infos-completion-progress.is-complete{border-color:#bbf7d0;background:linear-gradient(135deg,#ecfdf5 0%,#ffffff 100%);}
+  .infos-completion-progress.is-complete .infos-completion-progress-badge{border-color:#bbf7d0;color:#047857;background:#f0fdf4;}
+  .infos-completion-progress.is-complete .infos-completion-progress-track{background:#dcfce7;}
   .deliverables-list{display:grid;gap:12px;margin-top:14px;}
   .deliverable-row{display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:14px;border:1px solid #e6edf5;border-radius:18px;background:#fbfdff;}
   .deliverable-icon{width:40px;height:40px;border-radius:14px;display:grid;place-items:center;background:#f5f3ff;color:#7c3aed;}
   .deliverable-icon svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
   .deliverable-title{font-weight:1000;color:#0f172a;}.deliverable-subtitle{margin-top:2px;color:#64748b;font-size:13px;font-weight:700;}
-  @media(max-width:640px){.saas-card-header{flex-direction:column;}.saas-section-card .collapse-summary{padding:16px;}.saas-section-card .collapse-content{padding:16px;}.deliverable-row{grid-template-columns:auto 1fr;}.deliverable-row .pill,.deliverable-row .btn{grid-column:1/-1;width:100%;justify-content:center;}.documents-summary-progress,.infos-summary-progress{width:100%;}.documents-summary-progress-track,.infos-summary-progress-track{flex:1;width:auto;}.documents-upload-card .docs-stack .docrow-summary{padding-left:48px;align-items:flex-start;}.documents-upload-card .docs-stack .docrow-summary-status{margin-left:0;}.documents-upload-card .docs-stack .docmeta{padding-left:0;padding-top:50px;}.documents-upload-card .docs-stack .docmeta > .label:before{top:25px;}}
+  @media(max-width:640px){.saas-card-header{flex-direction:column;}.saas-section-card .collapse-summary{padding:16px;}.saas-section-card .collapse-content{padding:16px;}.deliverable-row{grid-template-columns:auto 1fr;}.deliverable-row .pill,.deliverable-row .btn{grid-column:1/-1;width:100%;justify-content:center;}.infos-summary-progress{width:100%;}.infos-summary-progress-track{flex:1;width:auto;}}
 
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/public-trainee-components.css', v='20261022-vtc-spacing') }}">
 
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261221-2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261221-pj2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-justificatifs.css', v='20261221-pj2') }}">
 {% set tt = (session.training_type or '')|string|upper %}
 {% set is_vtc_training = 'VTC' in tt %}
 {% set vtc_individual_offer = (trainee.vtc_offer or 'full') if is_vtc_training else 'full' %}
@@ -1762,378 +1576,8 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
     </section>
   {% endif %}
 
-  {% if not trainee.public_hide_docs and not show_vtc %}
-  
-<!-- Encadré 3 : mes documents (upload) -->
-{% if show_vae or is_security_training %}
-<details id="documentsDetails" class="collapse-card saas-section-card documents-upload-card">
-  <summary id="documentsSummary" class="collapse-summary">
-    <span class="collapse-summary-main">
-      <span class="saas-title-row"><span class="saas-title-icon green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><span><span class="card-kicker">Documents à déposer</span>{% if not is_security_training %}<span class="card-title">Mes pièces justificatives <span id="documentsLockIcon" hidden>🔒</span></span>{% else %}<span id="documentsLockIcon" hidden>🔒</span>{% endif %}</span></span>
-      <span id="documentsAlert" class="infos-warning" role="status" aria-live="polite" hidden>
-        ⚠️ Ouvrez cet onglet pour déposer vos documents
-      </span>
-      <span id="documentsSummaryProgress" class="documents-summary-progress" role="status" aria-live="polite" hidden>
-        <span id="documentsSummaryProgressLabel">0/0 déposé</span>
-        <span class="documents-summary-progress-track" aria-hidden="true"><span id="documentsSummaryProgressFill" class="documents-summary-progress-fill"></span></span>
-        <span id="documentsSummaryProgressPercent">0%</span>
-      </span>
-    </span>
-  </summary>
-  <div class="collapse-content">
-{% else %}
-<div id="justificatifs" class="saas-section-card documents-upload-card" style="padding:20px 22px;">
-  <div class="saas-card-header"><div class="saas-title-row"><span class="saas-title-icon green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><p class="card-kicker">Documents à déposer</p><h2 class="card-title">Mes pièces justificatives</h2></div></div></div>
-{% endif %}
-  <div id="documentsHint" class="saas-helper">⚠️ Ouvrez cet onglet pour déposer vos documents. Chaque ligne indique le format attendu, le statut et l’action disponible.</div>
-
-  <div id="documentsProgress" class="documents-upload-progress" role="status" aria-live="polite">
-    <div class="documents-upload-progress-head">
-      <div>
-        <div class="documents-upload-progress-title">Avancement du dépôt</div>
-        <div id="documentsProgressText" class="documents-upload-progress-text">Chargement de votre progression…</div>
-      </div>
-      <div id="documentsProgressBadge" class="documents-upload-progress-badge">0%</div>
-    </div>
-    <div class="documents-upload-progress-track" aria-hidden="true">
-      <div id="documentsProgressFill" class="documents-upload-progress-fill"></div>
-    </div>
-  </div>
-
-  <p class="tdc-notice"><strong>Vos documents sont vérifiés dès leur sélection.</strong> Format, lisibilité, photo et faces de la pièce d’identité : une alerte vous aide à corriger votre fichier. Les documents sont transmis au service d’analyse OpenAI pour ce contrôle indicatif. Notre équipe confirme ensuite leur conformité.</p>
-  {% include "_ssiap3_admission.html" %}
-  <div class="docs-stack">
-
-  {% for d in (trainee.documents or []) if not (is_dirigeant_vae and d.key == "livret_2") and d.key != "prerequis_interview_sheet" %}
-{% set ns = namespace(file_tokens=[]) %}
-{% if d.files is defined and d.files is sequence %}
-  {% for f in d.files %}
-    {% if f %}
-      {% set _ = ns.file_tokens.append(f) %}
-    {% endif %}
-  {% endfor %}
-{% endif %}
-{% if d.file and d.file not in ns.file_tokens %}
-  {% set _ = ns.file_tokens.insert(0, d.file) %}
-{% endif %}
-{% set file_tokens = ns.file_tokens %}
-{% set has_file = (file_tokens|length) > 0 %}
-{% set candidate_sheet_saved = trainee.candidate_sheet_saved_at or trainee.candidate_sheet %}
-    {% set st = (d.status if d and d.status else ("NON DÉPOSÉ" if not has_file else "A CONTRÔLER")) %}
-    {% set up = (st|string)|upper %}
-{% set candidate_sheet_sent = d.key == "candidate_info_sheet" and up not in ["NON DÉPOSÉ", "NON DEPOSE", ""] %}
-  {% set scotia_added_documents = trainee.scotia_added_documents or [] %}
-  {% set complementary_documents_new_expected = d.key == "complementary_documents" and trainee.scotia_complementary_documents_review_status == "complement_documents_new_expected" and not scotia_added_documents %}
-{% set is_optional_doc = d.optional|default(false) %}
-{% set has_submission = has_file or candidate_sheet_sent %}
-  {% set can_replace = (has_file and up == "NON CONFORME") %}
-  {% set is_pending_review = (has_submission and up != "CONFORME" and up != "NON CONFORME") %}
-  {% set max_files = 2 if d.key == "id" else (0 if d.key in ["livret_2", "complementary_documents"] else 1) %}
-  {% set can_add_more = (d.key in ["livret_2", "complementary_documents"]) or ((file_tokens|length) < max_files) %}
-{% set permit_waived = d.key == "permis" and (trainee.no_permis|string|lower|trim in ["1", "true", "oui", "on"]) %}
-{% set show_upload = ((not has_file) or can_replace or complementary_documents_new_expected or (d.key in ["livret_2", "complementary_documents"] and can_add_more and not is_pending_review)) %}
-
-    {% set row_cls = "" if is_optional_doc else "missing" %}
-    {% if has_submission %}
-      {% if up == "CONFORME" %}
-        {% set row_cls = "valid" %}
-      {% elif up == "NON CONFORME" %}
-        {% set row_cls = "missing" %}
-      {% else %}
-        {% set row_cls = "pending" %}
-      {% endif %}
-    {% endif %}
-
-    {% if complementary_documents_new_expected %}{% set row_cls = "missing" %}{% endif %}
-    {% set accept = trainee_document_upload_accept(d.key) %}
-    {% set hint = trainee_document_upload_hint(d.key) %}
-    {% set format_examples = [] %}
-    {% if d.key == "id" %}
-      {% set format_examples = [
-        "PDF, photos et fichiers bureautiques : la conversion en PDF est automatique.",
-        "Carte d’identité ou titre de séjour : recto + verso obligatoires.",
-        "Vous pouvez envoyer 1 document complet ou 2 fichiers séparés (recto puis verso), y compris des photos.",
-        "Passeport : envoyez la page d’identité lisible.",
-        "Les fichiers déjà en PDF sont conservés tels quels."
-      ] %}
-    {% elif d.key == "photo" %}
-      {% set format_examples = [
-        "Formats image acceptés : JPEG, PNG, WebP, HEIC, HEIF, TIFF, BMP, GIF fixe et AVIF.",
-        "Photo nette, de face, visage bien visible.",
-        "Fond uni / neutre, sans filtre, sans capture d’écran.",
-        "La photo reste une image ; elle n’est pas convertie en PDF.",
-        "Cette photo pourra apparaître sur votre diplôme."
-      ] %}
-    {% elif d.key != "candidate_info_sheet" %}
-      {% set format_examples = [
-        "PDF, photos et fichiers bureautiques : la conversion en PDF est automatique.",
-        "Le document doit être complet, lisible et non coupé.",
-        "Les fichiers déjà en PDF sont conservés tels quels.",
-        "Si un fichier ne peut pas être converti, un message vous invite à choisir une autre copie."
-      ] %}
-    {% endif %}
-
-<details class="docrow {{ 'valid' if permit_waived else row_cls }}" id="doc_{{ d.key }}"
-  {% if d.key == "permis" %}data-permit-class="{{ row_cls }}" data-permit-submitted="{{ 'true' if has_submission else 'false' }}"{% endif %} data-doc-required="{{ 'false' if is_optional_doc else 'true' }}" data-doc-submitted="{{ 'true' if has_submission or permit_waived else 'false' }}">
-      <summary class="docrow-summary">
-        <span class="docrow-summary-title">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc and not d.key.startswith("ssiap3_") %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</span>
-        <span class="docrow-summary-status">
-          {% if d.key == "permis" %}
-            <span data-permit-waived {% if not permit_waived %}hidden{% endif %}>Permis non requis</span>
-            <span data-permit-required {% if permit_waived %}hidden{% endif %}>
-          {% endif %}
-          {% if has_submission %}{% if up == "CONFORME" %}Conforme{% elif up == "NON CONFORME" %}À corriger{% else %}Déposé{% endif %}
-          {% else %}À déposer{% endif %}
-          {% if d.key == "permis" %}</span>{% endif %}
-        </span>
-      </summary>
-      <div class="docmeta">
-        <div class="label">{{ "Fiche de renseignement candidat à compléter" if d.key == "candidate_info_sheet" else d.label }}{% if is_optional_doc and not d.key.startswith("ssiap3_") %} <span class="doctag" style="margin-left:8px;">Facultatif</span>{% endif %}</div>
-        {% if d.reused %}<span class="muted">Pièce reprise d’une autre formation.{% if is_pending_review %} Le centre doit encore la vérifier pour cette inscription.{% endif %}</span>{% endif %}
-        {% if d.key == "candidate_info_sheet" %}
-          {% set candidate_sheet_pending_review = up not in ["NON DÉPOSÉ", "NON DEPOSE", "", "NON CONFORME", "CONFORME"] %}
-          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            {% if not candidate_sheet_pending_review %}
-              <a class="btn small outline" href="{{ url_for('public_trainee_candidate_sheet', token=token_safe) }}" target="_blank" rel="noopener">
-                📝 Compléter la fiche candidat (HTML imprimable)
-              </a>
-            {% endif %}
-            {% if up in ["NON DÉPOSÉ", "NON DEPOSE", ""] and candidate_sheet_saved %}
-              <form action="{{ url_for('public_candidate_sheet_validate', token=token_safe) }}" method="post" style="margin:0;">
-                <button class="btn small" type="submit">Envoyer ma fiche candidat</button>
-              </form>
-            {% endif %}
-          </div>
-          {% if up in ["NON DÉPOSÉ", "NON DEPOSE", ""] and not candidate_sheet_saved %}
-            <div class="doctag missing">📌 Complétez puis enregistrez votre fiche candidat avant l'envoi</div>
-          {% elif up in ["NON DÉPOSÉ", "NON DEPOSE", ""] and candidate_sheet_saved %}
-            <div class="muted" style="margin-top:8px;">📌 Cliquez sur « Envoyer ma fiche candidat » pour soumettre votre fiche au contrôle.</div>
-          {% elif up == "CONFORME" %}
-            <div class="doctag" style="margin-top:8px;border-color:#bbf7d0;color:#065f46;background:#fff;">✅ Document conforme</div>
-          {% elif up == "NON CONFORME" %}
-            <div class="doctag missing" style="margin-top:8px;">❌ Document non conforme — à corriger</div>
-          {% else %}
-            <div class="doctag pending" style="margin-top:8px;">⏳ Document déposé — en attente de contrôle</div>
-          {% endif %}
-        {% endif %}
-        {% if d.key == "desp_exam_sworn_statement" %}
-          <div class="doc-format-box">
-            <div class="doc-format-title">📥 Modèle obligatoire</div>
-            <a
-              class="btn upload-cta"
-              href="{{ url_for('public_dirigeant_initial_attestation_template') }}"
-              target="_blank"
-              rel="noopener"
-              style="margin:4px 0 10px;">
-              Ouvrir le modèle PDF à compléter
-            </a>
-            <ul class="doc-format-list">
-              <li>Étape 1 : ouvrez le modèle PDF avec le bouton ci-dessus, puis enregistrez-le.</li>
-              <li>Étape 2 : complétez l’attestation, signez-la, puis déposez le document signé ici.</li>
-            </ul>
-          </div>
-        {% endif %}
-        {% if d.key in ["certificat_medical_ssiap", "certificat_medical_ssiap_afc"] %}
-          <div class="doc-format-box">
-            <div class="doc-format-title">📥 Modèle obligatoire</div>
-            <ul class="doc-format-list">
-              <li>Téléchargez le modèle, faites-le compléter par votre médecin, puis déposez-le ici.</li>
-              <li><a href="{{ url_for('public_ssiap_medical_certificate_template') }}" target="_blank" rel="noopener" style="color:#0d6efd;font-weight:800;text-decoration:underline;text-underline-offset:2px;">Ouvrir le modèle officiel du certificat médical</a></li>
-            </ul>
-          </div>
-          {% if ssiap_pathway and ssiap_pathway.short %}<div class="doctag pending">Le certificat médical est obligatoire. Il doit dater de moins de trois mois à l’entrée en stage.</div>
-          {% elif ssiap_exam_date and ssiap_medical_from_date %}
-            <div class="doctag pending" style="margin-top:8px;">
-              ⚠️ Le certificat médical doit être daté de moins de 3 mois le jour de votre examen SSIAP.
-              Votre examen SSIAP se déroulera le {{ ssiap_exam_date|frdate }}.
-              Vous pourrez donc vous rendre chez le médecin à compter du {{ ssiap_medical_from_date|frdate }}.
-            </div>
-          {% else %}
-            <div class="doctag pending" style="margin-top:8px;">
-              ⚠️ Le certificat médical doit être daté de moins de 3 mois le jour de votre examen SSIAP.
-            </div>
-          {% endif %}
-        {% endif %}
-        {% if d.key == "permis" %}
-  <label style="margin-top:8px;display:flex;align-items:center;gap:8px;font-weight:800;">
-    <input
-      type="checkbox"
-      id="no_permis_checkbox"
-      {% if permit_waived %}checked{% endif %}
-    >
-    Je n’ai pas le permis de conduire
-  </label>
-  <span role="status" data-info-save-status></span> <button type="button" class="btn small outline" data-info-save-retry hidden>Réessayer</button>
-
-  <div class="muted" style="margin-top:4px;">
-    Cochez cette case si vous n'êtes pas titulaire du permis de conduire.
-  </div>
-{% endif %}
-
-        {% if d.key == "permis" %}
-  <div data-permit-waived {% if not permit_waived %}hidden{% endif %} class="doctag"
-       style="margin-top:8px;border-color:#bbf7d0;color:#065f46;">
-    ✅ Permis non requis (déclaré)
-  </div>
-{% endif %}
-        
-        {% if d.key != "candidate_info_sheet" %}
-          <div class="muted">{{ hint }}</div>
-          {% if format_examples %}
-            <div class="doc-format-box">
-              <div class="doc-format-title">📄 Préparer votre document</div>
-              <ul class="doc-format-list">
-                {% for item in format_examples %}
-                  <li>{{ item }}</li>
-                {% endfor %}
-              </ul>
-            </div>
-          {% endif %}
-        {% endif %}
-
-{% if not has_file and d.key != "candidate_info_sheet" %}
-  <div {% if d.key == "permis" %}data-permit-required {% if permit_waived %}hidden{% endif %}{% endif %} class="doctag missing">📌 Document à déposer (obligatoire)</div>
-{% else %}
-    {% if has_file %}
-      {% if up == "CONFORME" %}
-      <div class="doctag" style="border-color:#bbf7d0;color:#065f46;background:#fff;">✅ Document conforme</div>
-    {% elif up == "NON CONFORME" %}
-      <div class="doctag missing">❌ Document non conforme — à remplacer</div>
-      {% if d.comment %}
-        <div class="muted" style="margin-top:6px;color:#b91c1c;font-weight:700;">
-          Motif : {{ d.comment }}
-        </div>
-      {% endif %}
-    {% else %}
-      {% if complementary_documents_new_expected %}
-        <div class="doctag missing">📎 Nouveaux compléments attendus — déposez les nouveaux documents demandés</div>
-      {% elif d.key == "complementary_documents" %}
-        <div class="doctag pending">📎 Documents complémentaires déposés</div>
-      {% else %}
-        <div class="doctag pending">⏳ Document déposé — en attente de contrôle</div>
-      {% endif %}
-    {% endif %}
-  {% endif %}
-{% endif %}
-
-{% if show_upload and d.key != "candidate_info_sheet" %}
-<form class="upload-form"
-id="upload_{{ d.key }}"
-  {% if d.key == "permis" %}data-permit-required {% if permit_waived %}hidden{% endif %}{% endif %}
-  action="/espace/{{ token_safe }}/documents/{{ d.key }}/upload"
-  method="post"
-  enctype="multipart/form-data"
-  data-accept-label="{{ hint }}"
-  data-document-check-url="{{ url_for('public_doc_check', token=token_safe, doc_key=d.key) }}"
-  data-document-key="{{ d.key }}"
-  data-document-label="{{ d.label }}"
-  data-max-bytes="{{ document_upload_max_bytes }}"
-  data-max-files="{{ 0 if d.key in ['livret_2', 'complementary_documents'] else (2 if d.key == 'id' else 1) }}">
-<input type="hidden" name="document_check_token" value="{{ trainee_document_check_token() }}">
-<input type="hidden" name="document_check_receipt" value="">
-
-{% if d.key == "id" %}
-  <div class="muted" style="font-weight:900;color:#111;margin-bottom:6px;">
-    📌 Attention Carte d'identité OU Titre de séjour :
-    <span style="color:#b91c1c;">RECTO + VERSO (vous pouvez déposer 1 fichier si votre document contient recto/verso, sinon 2 fichiers)</span>
-  </div>
-
-  <input type="file"
-         name="files"
-         multiple
-         accept="{{ accept }}"
-         required>
-  <div id="id_files_summary" class="muted" style="margin-top:4px;">Aucun fichier sélectionné.</div>
-  <ul id="id_files_list" class="muted" style="margin:4px 0 0 18px;"></ul>
-  <div class="muted" style="margin-top:4px;">Vous pouvez sélectionner 1 ou 2 fichiers avant de cliquer sur “Déposer”.</div>
-{% elif d.key in ["livret_2", "complementary_documents"] %}
-  <input type="file"
-         name="files"
-         multiple
-         accept="{{ accept }}"
-         {% if not is_optional_doc %}required{% endif %}>
-{% else %}
-  <input type="file"
-         name="file"
-         accept="{{ accept }}"
-         {% if not is_optional_doc %}required{% endif %}>
-{% endif %}
-
-<button class="btn small upload-cta" type="submit">
-  {% if d.key == "livret_2" %}Déposer mon Livret 2{% elif d.key == "complementary_documents" %}Déposer un document complémentaire{% elif can_replace %}Remplacer{% elif d.key == "id" and has_file %}Ajouter un autre{% else %}Déposer{% endif %}
-</button>
-<ul class="tdc-files" aria-label="Fichiers sélectionnés"></ul>
-<div class="tdc-feedback" role="status" aria-live="polite"></div>
-<p class="tdc-hint">Moins de 5 Mo par fichier conseillé pour la vérification visuelle. Maximum {{ document_upload_max_bytes // (1024 * 1024) }} Mo par envoi.</p>
-
-<div class="uploading-msg" style="display:none;margin-top:8px;font-weight:900;">
-  ⏳ Envoi en cours…
-</div>
-</form>
-{% else %}
-  {% if d.key == "candidate_info_sheet" and candidate_sheet_sent %}
-    <span class="pill green">📎 Fichier déjà envoyé</span>
-  {% elif d.key != "candidate_info_sheet" %}
-    <span class="pill green">📎 Fichier déjà envoyé</span>
-  {% endif %}
-{% endif %}
-
-{% if has_file %}
-  <div style="margin-top:10px;">
-    {% if d.auto_check_summary and d.auto_check_summary.files == file_tokens %}
-      {% set check = d.auto_check_summary %}
-      <div class="tdc-saved tdc-{{ check.status }}"><strong>Contrôle automatique : {{ 'critères vérifiés' if check.status == 'success' else ('point à vérifier' if check.status == 'warning' else 'non concluant') }}</strong>{% if check.message %}<p>{{ check.message }}</p>{% endif %}</div>
-    {% endif %}
-    <div class="muted" style="font-weight:700;">Fichier(s) déposé(s) : {{ file_tokens|length }}</div>
-    <ul style="margin:6px 0 0 18px;">
-      {% for ft in file_tokens %}
-        <li>
-          <a href="/espace/{{ token_safe }}/download/{{ ft }}" target="_blank" rel="noopener">
-            Voir le fichier {{ loop.index }}
-          </a>
-        </li>
-      {% endfor %}
-    </ul>
-  </div>
-{% endif %}
-
-      </div>  <!-- ferme .docmeta -->
-    </details>    <!-- ferme .docrow -->
-  {% endfor %}
-  {% if show_professional_experience_sheet %}
-    <div class="docrow professional-experience-docrow {{ 'valid' if trainee.professional_experience_sheet else 'missing' }}" id="doc_professional_experience_sheet" data-doc-required="true" data-doc-submitted="{{ 'true' if trainee.professional_experience_sheet else 'false' }}">
-      <div class="docmeta">
-        <button class="pro-sheet-launch{% if not trainee.professional_experience_sheet %} needs-attention{% else %} is-sent{% endif %}" type="button"{% if trainee.professional_experience_sheet %} disabled aria-disabled="true"{% else %} data-pro-sheet-open{% endif %}>
-          <span class="pro-sheet-launch-icon" aria-hidden="true">✦</span>
-          <span class="pro-sheet-launch-copy">
-            <strong>Fiche expérience professionnelle <span class="pro-sheet-required-label">Obligatoire</span></strong>
-            <small>{% if trainee.professional_experience_sheet %}Votre fiche a bien été transmise. Elle ne peut plus être modifiée.{% else %}Complétez et transmettez votre parcours professionnel.{% endif %}</small>
-            <span class="pro-sheet-launch-status {% if trainee.professional_experience_sheet %}sent{% else %}required{% endif %}">{% if trainee.professional_experience_sheet %}Fichier envoyé{% else %}À compléter{% endif %}</span>
-          </span>
-          {% if trainee.professional_experience_sheet %}<span class="pro-sheet-launch-arrow" aria-hidden="true">✓</span>{% endif %}
-        </button>
-      </div>
-    </div>
-  {% endif %}
-</div>
-{% if show_vae or is_security_training %}
-  </div>
-</details>
-{% else %}
-</div>
-{% endif %}
-
-  {% endif %}
-  {% if show_professional_experience_sheet and (trainee.public_hide_docs or show_vtc) %}
-  <button class="pro-sheet-launch{% if not trainee.professional_experience_sheet %} needs-attention{% else %} is-sent{% endif %}" type="button"{% if trainee.professional_experience_sheet %} disabled aria-disabled="true"{% else %} data-pro-sheet-open{% endif %}>
-    <span class="pro-sheet-launch-icon" aria-hidden="true">✦</span>
-    <span class="pro-sheet-launch-copy">
-      <strong>Fiche expérience professionnelle <span class="pro-sheet-required-label">Obligatoire</span></strong>
-      <small>{% if trainee.professional_experience_sheet %}Votre fiche a bien été transmise. Elle ne peut plus être modifiée.{% else %}Complétez et transmettez votre parcours professionnel.{% endif %}</small>
-      <span class="pro-sheet-launch-status {% if trainee.professional_experience_sheet %}sent{% else %}required{% endif %}">{% if trainee.professional_experience_sheet %}Fichier envoyé{% else %}À compléter{% endif %}</span>
-    </span>
-    {% if trainee.professional_experience_sheet %}<span class="pro-sheet-launch-arrow" aria-hidden="true">✓</span>{% endif %}
-  </button>
+  {% if upload_visible or show_professional_experience_sheet %}
+    {% include 'partials/trainee_justificatifs.html' %}
   {% endif %}
   {% if show_professional_experience_sheet and not trainee.professional_experience_sheet %}
     {% include "_professional_experience_sheet_modal.html" %}
@@ -2608,11 +2052,7 @@ function closeUploadSuccessModal(event) {
   const infosWarning = document.getElementById("infosToCompleteAlert");
   const infosOk = document.getElementById("infosToCompleteOk");
   const documentsDetails = document.getElementById("documentsDetails");
-  const documentsWarning = document.getElementById("documentsAlert");
-  const documentsOk = document.getElementById("documentsOkTag");
-  const documentsHint = document.getElementById("documentsHint");
   const documentsSummary = document.getElementById("documentsSummary");
-  const documentsLockIcon = document.getElementById("documentsLockIcon");
   const vtcCredentialsHint = document.getElementById("vtcCredentialsHint");
   const documentsLockEnabled = {{ "false" if is_security_training or trainee.public_hide_infos else "true" }};
 
@@ -2704,79 +2144,11 @@ function closeUploadSuccessModal(event) {
   };
 
   const updateDocumentsWarning = () => {
-    const docRows = Array.from(document.querySelectorAll(".documents-upload-card .docs-stack .docrow[data-doc-required=\"true\"]"));
-    const submittedRows = docRows.filter((row) => row.dataset.docSubmitted === "true" && !row.classList.contains("missing"));
-    const totalDocs = docRows.length;
-    const submittedDocs = submittedRows.length;
-    const missingDocs = totalDocs - submittedDocs;
-    const pendingDocs = docRows.filter((row) => row.classList.contains("pending")).length;
-    const progressPercent = totalDocs ? Math.round((submittedDocs / totalDocs) * 100) : 100;
-    const hasMissing = missingDocs > 0;
-    const infosComplete = infosAreComplete();
-    const locked = documentsLockEnabled && !infosComplete;
-
-    if (documentsDetails) {
-      documentsDetails.classList.toggle("is-locked", locked);
-      if (locked && documentsDetails.open) documentsDetails.open = false;
-    }
-    if (documentsSummary) {
-      documentsSummary.setAttribute("aria-disabled", locked ? "true" : "false");
-    }
-    if (documentsLockIcon) documentsLockIcon.hidden = !locked;
-
-    const documentsProgress = document.getElementById("documentsProgress");
-    const documentsProgressText = document.getElementById("documentsProgressText");
-    const documentsProgressBadge = document.getElementById("documentsProgressBadge");
-    const documentsProgressFill = document.getElementById("documentsProgressFill");
-    const documentsSummaryProgress = document.getElementById("documentsSummaryProgress");
-    const documentsSummaryProgressLabel = document.getElementById("documentsSummaryProgressLabel");
-    const documentsSummaryProgressFill = document.getElementById("documentsSummaryProgressFill");
-    const documentsSummaryProgressPercent = document.getElementById("documentsSummaryProgressPercent");
-
-    const progressComplete = !locked && totalDocs > 0 && submittedDocs === totalDocs && !hasMissing;
-
-    if (documentsProgress) {
-      documentsProgress.hidden = locked || totalDocs === 0;
-      documentsProgress.classList.toggle("is-complete", progressComplete);
-    }
-    if (documentsProgressFill) documentsProgressFill.style.width = `${progressPercent}%`;
-    if (documentsProgressBadge) documentsProgressBadge.textContent = `${progressPercent}%`;
-    if (documentsSummaryProgress) {
-      documentsSummaryProgress.hidden = totalDocs === 0;
-      documentsSummaryProgress.classList.toggle("is-complete", progressComplete);
-    }
-    if (documentsSummaryProgressLabel) documentsSummaryProgressLabel.textContent = locked ? "Verrouillé" : `${submittedDocs}/${totalDocs} déposé${submittedDocs > 1 ? "s" : ""}`;
-    if (documentsSummaryProgressFill) documentsSummaryProgressFill.style.width = `${progressPercent}%`;
-    if (documentsSummaryProgressPercent) documentsSummaryProgressPercent.textContent = `${progressPercent}%`;
-    if (documentsProgressText) {
-      if (totalDocs === 0) {
-        documentsProgressText.textContent = "Aucun document obligatoire à déposer pour le moment.";
-      } else if (submittedDocs === totalDocs && !hasMissing) {
-        documentsProgressText.textContent = `Tous les documents sont déposés (${submittedDocs}/${totalDocs}). ${pendingDocs ? `${pendingDocs} en attente de contrôle.` : ""}`.trim();
-      } else {
-        documentsProgressText.textContent = `${submittedDocs}/${totalDocs} document${totalDocs > 1 ? "s" : ""} déposé${submittedDocs > 1 ? "s" : ""}. ${missingDocs} restant${missingDocs > 1 ? "s" : ""} à déposer.`;
-      }
-    }
-
-    if (documentsHint) {
-      if (locked) {
-        documentsHint.textContent = "🔒 Vous pourrez déposer vos documents quand vous aurez saisi vos informations.";
-      } else if (hasMissing) {
-        documentsHint.textContent = "Ouvrez uniquement la ligne que vous souhaitez consulter ou compléter.";
-      } else {
-        documentsHint.textContent = "Ouvrez une ligne pour consulter les détails ou les fichiers déposés.";
-      }
-    }
-
-    if (documentsWarning && documentsDetails) {
-      if (locked) {
-        documentsWarning.hidden = documentsDetails.open;
-        documentsWarning.textContent = "🔒 Vous pourrez déposer vos documents quand vous aurez saisi vos informations";
-      } else {
-        documentsWarning.hidden = !hasMissing || documentsDetails.open;
-        documentsWarning.textContent = "⚠️ Déposez maintenant vos documents";
-      }
-    }
+    if (!documentsDetails) return;
+    const locked = documentsLockEnabled && !infosAreComplete();
+    documentsDetails.classList.toggle("is-locked", locked);
+    documentsSummary.setAttribute("aria-disabled", String(locked));
+    if (locked) documentsDetails.open = false;
   };
 
   const syncVtcPanel = () => {
@@ -3139,7 +2511,8 @@ function normalizePRE(s){
 
   if(uploaded){
     const row = document.getElementById("doc_" + uploaded);
-    window.lastUploadedDocRow = row || null;
+    // The receipt is folded. Continue at the next action without reopening the sent list.
+    window.lastUploadedDocRow = document.querySelector("#pj-actions > .docrow") || row?.closest("#pj-sent") || row;
     window.traineeUploadComplete = true;
 
     if (documentsDetails instanceof HTMLDetailsElement) {
@@ -3149,7 +2522,7 @@ function normalizePRE(s){
     // 1) Texte de la modale = label du doc
     let label = null;
     if(row){
-      const lab = row.querySelector(".docmeta .label");
+      const lab = row.querySelector(".docrow-summary-title");
       if(lab) label = lab.textContent.trim();
     }
 
@@ -3162,9 +2535,9 @@ function normalizePRE(s){
     openModal("uploadSuccessModal");
 
     // 3) Scroll sur le doc
-    if(row){
+    if(window.lastUploadedDocRow){
       setTimeout(()=>{
-        row.scrollIntoView({ behavior:"smooth", block:"center" });
+        window.lastUploadedDocRow.scrollIntoView({ behavior:"smooth", block:"center" });
       }, 150);
     }
 
@@ -3188,6 +2561,6 @@ function normalizePRE(s){
   }
 })();
 </script>
-{% if show_professional_experience_sheet %}<script src="{{ url_for('static', filename='js/professional-experience.js', v='20261106-visible-checkbox') }}" defer></script>{% endif %}
+{% if show_professional_experience_sheet %}<script src="{{ url_for('static', filename='js/professional-experience.js', v='20261221-pj2') }}" defer></script>{% endif %}
 <script src="{{ url_for('static', filename='js/postal_city_lookup.js') }}"></script>
 {% endblock %}
