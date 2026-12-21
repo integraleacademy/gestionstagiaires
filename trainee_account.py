@@ -29,9 +29,24 @@ from campus.identity import (
 )
 
 ACCOUNT = "trainee_account"
-PROFILE_FIELDS = ("birth_city", "birth_country", "nationality", "carte_vitale", "address", "zip_code", "city")
+PROFILE_FIELDS = (
+    "birth_city",
+    "birth_country",
+    "nationality",
+    "carte_vitale",
+    "address",
+    "zip_code",
+    "city",
+)
 ADDRESS = ("address", "zip_code", "city")
-DOCUMENTS = ("id", "photo", "carte_vitale_doc", "permis", "highest_diploma", "cnaps_doc")
+DOCUMENTS = (
+    "id",
+    "photo",
+    "carte_vitale_doc",
+    "permis",
+    "highest_diploma",
+    "cnaps_doc",
+)
 
 
 def token(person):
@@ -128,7 +143,9 @@ def access_link(host, data, training, person):
     members = group(host, data, training, person)
     if members:
         matches = host._find_public_trainee_matches_by_identity(
-            data, person.get("last_name") or person.get("nom"), next(iter(_public_trainee_birth_dates(person)))
+            data,
+            person.get("last_name") or person.get("nom"),
+            next(iter(_public_trainee_birth_dates(person))),
         )
         if {token(t) for _, t in members} == {token(t) for _, t in matches}:
             return base + "/espacestagiaire"
@@ -172,7 +189,12 @@ def begin(host, members):
     session.permanent = True
     nonce = secrets.token_urlsafe(24)
     training, person = members[0]
-    session[ACCOUNT] = dict(sid=training["id"], tid=person["id"], nonce=nonce, proof=_proof(host, members, nonce))
+    session[ACCOUNT] = {
+        "sid": training["id"],
+        "tid": person["id"],
+        "nonce": nonce,
+        "proof": _proof(host, members, nonce),
+    }
     return redirect(url_for("public_trainee_courses"), code=303)
 
 
@@ -245,20 +267,25 @@ def course_cards(host, members, *, admin=False):
             ),
             "desp" if "dirigeant" in key else "autre",
         )
-        card = dict(
-            title=title,
-            scene=scene,
-            name=name if name.casefold() != title.casefold() else "",
-            period=period,
-            status=status,
-            order=order,
-        )
+        card = {
+            "title": title,
+            "scene": scene,
+            "name": name if name.casefold() != title.casefold() else "",
+            "period": period,
+            "status": status,
+            "order": order,
+        }
         if admin:
             card.update(
-                sid=training["id"], tid=person["id"], preview=url_for("public_trainee_space", token=token(person))
+                sid=training["id"],
+                tid=person["id"],
+                preview=url_for("public_trainee_space", token=token(person)),
             )
         else:
-            card.update(choice=_choice(training, person), selected=bool(session.get("public_auth_" + token(person))))
+            card.update(
+                choice=_choice(training, person),
+                selected=bool(session.get("public_auth_" + token(person))),
+            )
         cards.append(card)
     return sorted(cards, key=lambda item: item["order"])
 
@@ -511,7 +538,15 @@ def _document(host, training, person, sources, required):
     return True
 
 
-def fill_missing(host, training, person, members, *, fields=(*PROFILE_FIELDS, "pre_number"), keys=DOCUMENTS):
+def fill_missing(
+    host,
+    training,
+    person,
+    members,
+    *,
+    fields=(*PROFILE_FIELDS, "pre_number"),
+    keys=DOCUMENTS,
+):
     if not members or not _open(host, training):
         return
     sources = [(s, t) for s, t in members if s.get("id") != training.get("id")]
@@ -529,7 +564,13 @@ def fill_missing(host, training, person, members, *, fields=(*PROFILE_FIELDS, "p
                 labels.append(required["label"])
     if changes or labels:
         details = (["Informations personnelles"] if changes else []) + labels
-        files.finish(host, training, person, "Éléments repris d’une autre formation", " · ".join(details))
+        files.finish(
+            host,
+            training,
+            person,
+            "Éléments repris d’une autre formation",
+            " · ".join(details),
+        )
 
 
 def share_changes(host, data, training, person, *, previous=None, key=None):

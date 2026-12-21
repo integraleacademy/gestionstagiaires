@@ -20,27 +20,30 @@ CREDENTIALS = {"last_name": "Le Brun", "birth": "19061999"}
 def example():
     data = {"sessions": []}
     for i, kind in enumerate(("APS", "A3P", "SSIAP 1"), 1):
-        person = dict(
-            id=f"T{i}",
-            public_token=f"link-{i}",
-            last_name="LE-BRUN",
-            first_name="Inès",
-            birth_date="1999-06-19",
-            phone="06 00 01 22 33",
-            email="eleve@example.org",
-        )
-        course = dict(
-            id=f"S{i}",
-            training_type=kind,
-            name=f"Session {i}",
-            trainees=[person],
-            date_start=f"2090-0{i}-01",
-            date_end=f"2090-0{i}-23",
-        )
+        person = {
+            "id": f"T{i}",
+            "public_token": f"link-{i}",
+            "last_name": "LE-BRUN",
+            "first_name": "Inès",
+            "birth_date": "1999-06-19",
+            "phone": "06 00 01 22 33",
+            "email": "eleve@example.org",
+        }
+        course = {
+            "id": f"S{i}",
+            "training_type": kind,
+            "name": f"Session {i}",
+            "trainees": [person],
+            "date_start": f"2090-0{i}-01",
+            "date_end": f"2090-0{i}-23",
+        }
         host.ensure_documents_schema_for_trainee(person, kind, course)
         data["sessions"].append(course)
     data["sessions"][1]["trainees"][0].update(
-        first_name="INES", phone="+33 6 00 01 22 33", email="Eleve@Example.org", birth_date="19/06/1999"
+        first_name="INES",
+        phone="+33 6 00 01 22 33",
+        email="Eleve@Example.org",
+        birth_date="19/06/1999",
     )
     return data
 
@@ -64,8 +67,14 @@ def login(client, path=LOGIN):
     assert response.status_code == 303 and response.location == COURSES
     response = client.get(COURSES)
     assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
-    assert all(value not in response.text for value in ("link-", "example.org", "1999", "Inès"))
-    return html.fromstring(response.data).xpath('//button[@name="choice"]/@value')
+    page = html.fromstring(response.text)
+    choices = page.xpath('//button[@name="choice"]/@value')
+    # Random signed form values can contain four consecutive digits by chance.
+    for field in page.xpath('//button[@name="choice"] | //input[@name="nonce"]'):
+        field.attrib.pop("value", None)
+    markup = html.tostring(page, encoding="unicode").casefold()
+    assert all(value not in markup for value in ("link-", "example.org", "1999", "inès", "le-brun"))
+    return choices
 
 
 def select(client, choices, i):
@@ -89,7 +98,11 @@ def test_one_login_then_switch_and_sign_out(case, path):
         assert client.post(COURSES, data={"choice": value}).status_code == 403
     assert before == data
     select(client, choices, 2)
-    assert [t.get("public_has_logged_in", False) for t in people] == [False, True, False]
+    assert [t.get("public_has_logged_in", False) for t in people] == [
+        False,
+        True,
+        False,
+    ]
     response = select(client, choices, 1)
     assert "link-2" not in response.text
     assert client.post("/espace/link-2/infos/update", json={"city": "Paris"}).status_code == 403
@@ -126,7 +139,10 @@ def test_changed_choice_cannot_write(case, change):
     assert client.get(COURSES).location == LOGIN
 
 
-@pytest.mark.parametrize("difference", ["first", "contact", "partner", "no-contact", "token", "social", "request"])
+@pytest.mark.parametrize(
+    "difference",
+    ["first", "contact", "partner", "no-contact", "token", "social", "request"],
+)
 def test_no_automatic_link_for_uncertain_or_cross_tenant_records(case, difference):
     client, data, people = case
     if difference == "first":
@@ -163,7 +179,7 @@ def test_one_eligible_registration_is_direct_and_old_sign_in_is_cleared(case):
 
 
 def test_reuse_verified_files_and_fields_without_overwriting_local_review(case, tmp_path):
-    client, data, (a, b, c) = case
+    client, _data, (a, b, c) = case
     a.update(
         birth_city="NICE",
         birth_country="France",
@@ -225,7 +241,8 @@ def test_public_save_upload_and_removal_are_shared_safely(case, tmp_path, monkey
     image.seek(0)
     monkeypatch.setattr(host.trainee_checks, "analyze_file", lambda *args: {"status": "success"})
     response = client.post(
-        "/espace/link-1/documents/photo/upload", data={"document_check_token": csrf, "files": (image, "photo.png")}
+        "/espace/link-1/documents/photo/upload",
+        data={"document_check_token": csrf, "files": (image, "photo.png")},
     )
     assert "uploaded=photo" in response.location
     doc = files.document(b, "photo")
@@ -240,7 +257,7 @@ def test_public_save_upload_and_removal_are_shared_safely(case, tmp_path, monkey
 
 
 def test_missing_hidden_private_and_conflicting_versions_are_not_imported(case, tmp_path):
-    client, data, (a, b, c) = case
+    client, _data, (a, b, c) = case
     a["public_hide_infos"] = True
     a["nationality"] = "Autre"
     files.document(a, "id").update(status="CONFORME", file="uploads/missing.pdf")
@@ -256,7 +273,11 @@ def test_missing_hidden_private_and_conflicting_versions_are_not_imported(case, 
 
 
 def test_actual_json_store_and_fresh_reads(monkeypatch, tmp_path):
-    for name, path in (("DATA_FILE", "data.json"), ("PERSIST_DIR", "."), ("BACKUP_DIR", "backups")):
+    for name, path in (
+        ("DATA_FILE", "data.json"),
+        ("PERSIST_DIR", "."),
+        ("BACKUP_DIR", "backups"),
+    ):
         monkeypatch.setattr(host, name, str(tmp_path / path))
     (tmp_path / "backups").mkdir()
     monkeypatch.setattr(host, "_partner_postgres_active", lambda: False)
@@ -301,19 +322,19 @@ def test_admin_preview_and_links_never_create_public_authorizations(case):
 
 
 def test_draft_reuses_answers_not_attestations_or_current_course(case):
-    client, data, (a, b, c) = case
-    a["professional_experience_sheet"] = dict(
-        certified=True,
-        status="A CONTRÔLER",
-        submitted_at="2026-03-01",
-        last_certification="Diplôme fictif",
-        current_situation="employed",
-        experiences=[{"job_title": "Titre précédent"}],
-        signature="OLD-SIGNATURE",
-        validation_date="2000-02-01",
-        validation_name="OLD-NAME",
-        training_name="OLD-COURSE",
-    )
+    client, _data, (a, b, _c) = case
+    a["professional_experience_sheet"] = {
+        "certified": True,
+        "status": "A CONTRÔLER",
+        "submitted_at": "2026-03-01",
+        "last_certification": "Diplôme fictif",
+        "current_situation": "employed",
+        "experiences": [{"job_title": "Titre précédent"}],
+        "signature": "OLD-SIGNATURE",
+        "validation_date": "2000-02-01",
+        "validation_name": "OLD-NAME",
+        "training_name": "OLD-COURSE",
+    }
     page = select(client, login(client), 2)
     assert "Diplôme fictif" in page.text and "Titre précédent" in page.text
     assert not any(v in page.text for v in ("OLD-SIGNATURE", "2000-02-01", "OLD-NAME", "OLD-COURSE"))
@@ -323,7 +344,7 @@ def test_draft_reuses_answers_not_attestations_or_current_course(case):
 
 
 def test_autosave_does_not_freeze_partial_values_or_replace_existing_data(case):
-    client, data, (a, b, c) = case
+    client, _data, (a, b, c) = case
     c["birth_city"] = "AVIGNON"
     choices = login(client)
     select(client, choices, 1)
@@ -348,7 +369,7 @@ def test_finished_courses_remain_readable_without_a_profile_write(case):
 
 
 def test_two_browsers_cannot_exchange_choices(case):
-    client, data, people = case
+    client, _data, people = case
     choice = login(client)[0]
     other = host.app.test_client()
     login(other)
@@ -375,7 +396,7 @@ def test_legacy_registration_uses_existing_alias_without_changing_ownership(case
 
 
 def test_automatic_reuse_for_a_new_registration_without_email_or_sms(case):
-    client, data, (a, b, c) = case
+    client, data, (a, _b, _c) = case
     a.update(birth_city="NICE", address="1 rue A", city="NICE", zip_code="06000")
     data["sessions"][1]["trainees"] = []
     with client.session_transaction() as state:
