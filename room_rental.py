@@ -175,23 +175,23 @@ def hours(slot):
 
 
 def clean_inquiry(form):
-    data = {}
+    kind = form.get('kind', 'booking')
+    if kind not in ('booking', 'quote'):
+        raise ValueError('Choisissez une demande de devis ou de réservation.')
+    data = {'kind': kind}
     for key, label, maximum in [('name','votre nom',110), ('company','votre organisme ou entreprise',160),
                                 ('email','votre adresse e-mail',254), ('phone','votre téléphone',32),
                                 ('purpose','l’usage de la salle',80), ('message','votre message',2000)]:
         value = form.get(key, '').strip()
         if len(value) > maximum or (key != 'message' and any(ord(c) < 32 for c in value)):
             raise ValueError(f'Veuillez vérifier {label}.')
-        if key in ('name', 'email', 'purpose') and not value:
+        if (key in ('name', 'email') or (key == 'purpose' and kind == 'booking')) and not value:
             raise ValueError(f'Veuillez renseigner {label}.')
         data[key] = value
     if not re.fullmatch(r'[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+', data['email']):
         raise ValueError('Veuillez vérifier votre adresse e-mail.')
     if data['phone'] and not re.fullmatch(r'[+0-9().\s-]{6,32}', data['phone']):
         raise ValueError('Veuillez vérifier votre numéro de téléphone.')
-    data['slot'] = form.get('slot', '')
-    if data['slot'] not in SLOTS:
-        raise ValueError('Choisissez votre créneau.')
     try:
         count = int(form.get('people', ''))
     except ValueError:
@@ -199,6 +199,14 @@ def clean_inquiry(form):
     if not 1 <= count <= 13:
         raise ValueError('Indiquez un effectif de 1 à 13 personnes, intervenant compris.')
     data['people'] = count
+    if kind == 'quote':
+        # A quote never holds a date, triggers a planning lookup or locks in a rate.
+        data.update(days=[], slot='', schedule='Dates à préciser', catering=[],
+                    purpose=data['purpose'] or 'À préciser')
+        return data
+    data['slot'] = form.get('slot', '')
+    if data['slot'] not in SLOTS:
+        raise ValueError('Choisissez votre créneau.')
     catering = set(form.getlist('catering'))
     if catering.difference(CATERING) or (catering and count < CATERING_MINIMUM):
         raise ValueError(f'La restauration est proposée à partir de {CATERING_MINIMUM} personnes.')
@@ -239,9 +247,11 @@ def deliver(host, reference):
             return
         row = db.execute('SELECT * FROM inquiries WHERE reference=?', (reference,)).fetchone()
     item = json.loads(row['details'])
-    dates = ', '.join(map(french_date, item['days']))
+    quote = item.get('kind') == 'quote'
+    dates = ', '.join(map(french_date, item['days'])) or 'À définir'
     label = item.get('schedule') or SLOTS[item['slot']][0]
-    subject = f"Location du 34 rue Poissonnière · {item['company'] or item['name']} · {dates.split(',')[0]} · {reference}"
+    subject = (f"Demande de devis · 34 rue Poissonnière · {item['company'] or item['name']} · {reference}"
+               if quote else f"Location du 34 rue Poissonnière · {item['company'] or item['name']} · {dates.split(',')[0]} · {reference}")
     html = host.app.jinja_env.get_template('room_rental/email.html').render(item=item, dates=dates, slot=label, reference=reference, planning=PLANNING, euros=euros)
     summary = [subject, dates, label, f"{item['people']} personne(s) · {item['purpose']}"]
     if item.get('price'):
@@ -287,23 +297,46 @@ def retry_worker(host):
     thread.start()
 
 
+def _measurement_allowed():
+    return (request.host.lower() in {'www.integraleconnect.com', 'integraleconnect.com'}
+            and request.headers.get('DNT') != '1' and request.headers.get('Sec-GPC') != '1')
+
+
+def _ad_receipt(form, reference):
+    # Only a newly committed, opted-in request can create the one-use receipt.
+    # The click is not part of the rental record, admin view or notification.
+    if not _measurement_allowed() or form.get('ads_consent') != 'yes':
+        return None
+    key, value = form.get('ads_key', ''), form.get('ads_click', '')
+    if key not in ('gclid', 'wbraid', 'gbraid') or not re.fullmatch(r'[a-zA-Z0-9._~+/=-]{1,512}', value):
+        return None
+    return dict(reference=reference, created=int(time.time()), key=key, click=value, order=secrets.token_hex(16))
+
+
 def register(host):
     bp = Blueprint('room_rental', __name__)
     availability = Availability()
     signer = URLSafeTimedSerializer(host.app.secret_key, salt='room-rental-inquiry')
+    quote_signer = URLSafeTimedSerializer(host.app.secret_key, salt='room-rental-quote')
 
     def csrf():
         return session.setdefault('room_rental_csrf', secrets.token_urlsafe(24))
 
-    def page(*, error='', values=None, status=200, receipt=''):
+    def page(*, error='', values=None, status=200, receipt='', measurement=None):
         start_month = max(today().strftime('%Y-%m'), '2027-01')
         with database(host) as db:
             amounts, revision = tariff_settings(db)
             row = db.execute('SELECT details FROM inquiries WHERE reference=?', (receipt,)).fetchone() if receipt else None
         receipt_item = json.loads(row['details']) if row else {}
+        if not (receipt_item and measurement and measurement.get('reference') == receipt
+                and 0 <= time.time() - measurement['created'] < 300 and _measurement_allowed()):
+            measurement = None
         rules = public_pricing(amounts)
+        quote_error = bool(error and values is not None and values.get('kind') == 'quote')
         return render_template('room_rental/page.html', photos=PHOTOS, slots=SLOTS, venue=venue, error=error,
-            values=values or {}, pricing=rules, euros=euros, hours=hours, revision=public_revision(revision, rules), catering=CATERING, catering_minimum=CATERING_MINIMUM,
+            values={} if quote_error else (values or {}), quote_values=values if quote_error else {},
+            quote_error=quote_error, quote_ticket=quote_signer.dumps(secrets.token_urlsafe(22)), measurement=measurement,
+            pricing=rules, euros=euros, hours=hours, revision=public_revision(revision, rules), catering=CATERING, catering_minimum=CATERING_MINIMUM,
             daily_examples=[(days, percent, rental_price(rules, 'day', days)['total']) for days, percent in rules['discounts']],
             csrf=csrf(), ticket=signer.dumps(secrets.token_urlsafe(22)), receipt=receipt, receipt_item=receipt_item,
             first_month=today().strftime('%Y-%m'), start_month=start_month, last_month=(today()+timedelta(days=731)).strftime('%Y-%m'),
@@ -311,7 +344,14 @@ def register(host):
 
     @bp.get(PATH, strict_slashes=False)
     def landing():
-        return page(receipt=session.pop('room_rental_receipt', ''))
+        return page(receipt=session.pop('room_rental_receipt', ''), measurement=session.pop('room_ads_once', None))
+
+    @bp.after_request
+    def protect_inquiry(response):
+        if request.endpoint in ('room_rental.landing', 'room_rental.submit'):
+            response.headers['Cache-Control'] = 'private, no-store'
+            response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
 
     @bp.get(PATH + '/disponibilites')
     def calendar():
@@ -328,7 +368,9 @@ def register(host):
         if not session.get('room_rental_csrf') or not secrets.compare_digest(csrf().encode(), form.get('csrf', '').encode()):
             return page(error='Le formulaire a expiré. Vérifiez vos informations et renvoyez votre demande.', values=form, status=400)
         try:
-            key = signer.loads(form.get('ticket', ''), max_age=86400)
+            validator = quote_signer if form.get('kind') == 'quote' else signer
+            field = 'quote_ticket' if validator is quote_signer else 'ticket'
+            key = validator.loads(form.get(field, ''), max_age=86400)
         except BadData:
             return page(error='Le formulaire a expiré. Vous pouvez renvoyer votre demande.', values=form, status=400)
         if form.get('website'):
@@ -336,6 +378,7 @@ def register(host):
         with database(host) as db:
             prior = db.execute('SELECT reference FROM inquiries WHERE submission_key=?', (key,)).fetchone()
         if prior:
+            session.pop('room_ads_once', None)
             session['room_rental_receipt'] = prior['reference']
             return redirect(url_for('room_rental.landing', _anchor='reservation'), code=303)
         try:
@@ -361,13 +404,19 @@ def register(host):
             else:
                 amounts, revision = tariff_settings(db)
                 rules = public_pricing(amounts)
-                if form.get('tariff_revision') is not None and form['tariff_revision'] != public_revision(revision, rules):
+                if item['kind'] == 'booking' and form.get('tariff_revision') is not None and form['tariff_revision'] != public_revision(revision, rules):
                     return page(error='Les tarifs viennent d’être mis à jour. Vérifiez le montant avant de renvoyer votre demande.', values=form, status=409)
-                item['price'] = rental_price(rules, item['slot'], len(item['days']))
+                if item['kind'] == 'booking':
+                    item['price'] = rental_price(rules, item['slot'], len(item['days']))
                 db.execute('INSERT INTO inquiries(reference, submission_key, created, sender_key, details) VALUES(?,?,?,?,?)',
                            (reference, key, now, sender_key, json.dumps(item, ensure_ascii=False)))
         deliver(host, reference)
         session['room_rental_receipt'] = reference
+        measurement = _ad_receipt(form, reference) if not prior else None
+        if measurement:
+            session['room_ads_once'] = measurement
+        else:
+            session.pop('room_ads_once', None)
         return redirect(url_for('room_rental.landing', _anchor='reservation'), code=303)
 
     @bp.route('/admin/location-poissonniere', methods=['GET', 'POST'])

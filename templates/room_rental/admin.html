@@ -22,7 +22,8 @@
     <p>Après confirmation, enregistrez la réservation dans le planning des salles. Les réservations externes y sont également à reporter.</p>
     {% for row in items %}
       <details style="border-top:1px solid #d8ded8;padding:12px 0" {% if loop.first %}open{% endif %}>
-        <summary><strong>{{ row.item.name }}</strong> · {{ row.created }} · {{ row.reference }} · {{ 'E-mail transmis' if row.sent else 'Envoi en attente' }}</summary>
+        <summary><strong>{{ 'Devis' if row.item.get('kind') == 'quote' else 'Réservation' }} · {{ row.item.name }}</strong> · {{ row.created }} · {{ row.reference }} · {{ 'E-mail transmis' if row.sent else 'Envoi en attente' }}</summary>
+        {% if row.item.get('kind') == 'quote' %}<p>Demande de devis sans engagement. Aucune date bloquée.</p>{% endif %}
         <p>{{ row.item.schedule or slots[row.item.slot][0] }} · {{ row.item.people }} personne(s) · {{ row.item.purpose }}<br>
           {% for day in row.item.days %}{{ french_date(day) }}{{ ', ' if not loop.last }}{% endfor %}</p>
         {% if row.item.price %}<p><strong>Location hors restauration · {{ euros(row.item.price.total) }} HT</strong>{% if row.item.price.discount %} · remise de {{ row.item.price.discount }} % incluse{% endif %}</p>{% endif %}

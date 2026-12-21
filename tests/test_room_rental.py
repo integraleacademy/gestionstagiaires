@@ -1,5 +1,6 @@
 """Paris rentals use the real room schedule, durable mail and a private staff inbox."""
 from datetime import date
+import json
 import os
 import re
 import tempfile
@@ -150,3 +151,78 @@ def test_launch_offer_deadline_and_non_cumulative_pricing(monkeypatch, day, acti
     assert rental.rental_price(rules, 'day', 5)['total'] == (149500 if active else 157500)
     assert rental.rental_price(rules, 'day', 5)['discount'] == (0 if active else 10)
     assert rental.public_revision(3, rules) == ('3:launch-2027-01-31' if active else '3')
+
+
+ORIGIN = 'https://www.integraleconnect.com'
+
+
+def quote_form(client, origin=ORIGIN):
+    page = client.get(rental.PATH + '?gclid=test-click', base_url=origin)
+    assert page.status_code == 200 and 'room-rental-receipt.js' not in page.text
+    fields = {k: re.search(r'name="' + k + r'" value="([^"]+)"', page.text)[1]
+              for k in ('csrf', 'quote_ticket')}
+    return dict(**fields, kind='quote', name='Test devis', email='contact@example.test', people='8')
+
+
+def test_quote_without_dates_does_not_reserve_or_price(office, monkeypatch):
+    client, send = office
+    monkeypatch.setattr(rental.Availability, 'month', Mock(side_effect=AssertionError))
+    form = quote_form(client)
+    endpoint = rental.PATH + '/demande'
+    for changed, expected in (({'csrf':''}, 400), ({'quote_ticket':'invalid'}, 400), ({'website':'spam'}, 400),
+                              ({'name':''}, 422), ({'email':'a@b'}, 422), ({'people':'14'}, 422)):
+        failure = client.post(endpoint, data={**form, **changed}, base_url=ORIGIN)
+        assert failure.status_code == expected
+        assert 'room-rental-receipt.js' not in failure.text
+        if expected == 422:
+            assert 'quote-error' in failure.text
+    send.assert_not_called()
+    result = client.post(endpoint, data=form, base_url=ORIGIN, follow_redirects=True)
+    assert 'Aucune date n’a été réservée' in result.text and 'room-rental-receipt.js' not in result.text
+    assert send.call_count == 1 and send.call_args.args[0] == rental.RECIPIENT
+    assert 'Demande de devis' in send.call_args.args[1] and 'Dates à préciser' in send.call_args.kwargs['text_content']
+    with rental.database(host) as db:
+        item = json.loads(db.execute('SELECT details FROM inquiries').fetchone()[0])
+    assert item['kind'] == 'quote' and not item['days'] and not item['slot'] and 'price' not in item
+    with client.session_transaction() as state:
+        state.update(admin_logged_in=True, admin_role='admin')
+    inbox = client.get('/admin/location-poissonniere')
+    assert 'Devis · Test devis' in inbox.text and 'Aucune date bloquée' in inbox.text
+
+
+@pytest.mark.parametrize('kind', ['booking', 'quote'])
+def test_only_first_confirmation_measures_opted_in_request(office, monkeypatch, kind):
+    client, send = office
+    monkeypatch.setattr(rental.Availability, 'month', lambda self, month: {'2027-01-04': {'day':'free'}})
+    form = quote_form(client)
+    if kind == 'booking':
+        page = client.get(rental.PATH, base_url=ORIGIN)
+        ticket = re.search(r'name="ticket" value="([^"]+)"', page.text)[1]
+        form.update(kind='booking', ticket=ticket, days=['2027-01-04'], slot='day', purpose='Atelier')
+    form.update(ads_consent='yes', ads_key='gclid', ads_click='sample-click')
+    endpoint = rental.PATH + '/demande'
+    bad = client.post(endpoint, data={**form, 'email':''}, base_url=ORIGIN)
+    assert bad.status_code == 422 and 'room-rental-receipt.js' not in bad.text
+    result = client.post(endpoint, data=form, base_url=ORIGIN, follow_redirects=True)
+    assert 'room-rental-receipt.js' in result.text and 'data-click="sample-click"' in result.text
+    assert 'no-store' in result.headers['Cache-Control'] and 'contact@example.test' not in result.text
+    assert 'room-rental-receipt.js' not in client.get(rental.PATH, base_url=ORIGIN).text
+    replay = client.post(endpoint, data=form, base_url=ORIGIN, follow_redirects=True)
+    assert 'room-rental-receipt.js' not in replay.text
+    assert send.call_count == 1 and 'sample-click' not in str(send.call_args)
+    with rental.database(host) as db:
+        assert 'sample-click' not in db.execute('SELECT details FROM inquiries').fetchone()[0]
+
+
+@pytest.mark.parametrize('change,headers,origin', [
+    ({'ads_consent':''}, {}, ORIGIN), ({'ads_key':'other'}, {}, ORIGIN),
+    ({'ads_click':'<script>'}, {}, ORIGIN), ({}, {'DNT':'1'}, ORIGIN),
+    ({}, {'Sec-GPC':'1'}, ORIGIN), ({}, {}, 'https://localhost'),
+])
+def test_quote_privacy_choices_do_not_block_delivery(office, change, headers, origin):
+    client, send = office
+    form = dict(quote_form(client, origin), ads_consent='yes', ads_key='gclid', ads_click='sample-click')
+    result = client.post(rental.PATH + '/demande', data={**form, **change}, headers=headers,
+                         base_url=origin, follow_redirects=True)
+    assert send.call_count == 1 and 'Aucune date n’a été réservée' in result.text
+    assert 'room-rental-receipt.js' not in result.text and 'sample-click' not in result.text

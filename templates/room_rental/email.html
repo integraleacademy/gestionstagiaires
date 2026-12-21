@@ -6,11 +6,12 @@
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:590px;background:white;border:1px solid #d5dacd;border-radius:12px;overflow:hidden">
         <tr><td style="padding:24px 28px;background:#204139;color:white">
           <small style="letter-spacing:2px;color:#ffda75">INTÉGRALE ACADEMY · PARIS</small>
-          <h1 style="margin:9px 0 0;font:36px Georgia,serif">Demande de réservation</h1>
+          <h1 style="margin:9px 0 0;font:36px Georgia,serif">{{ 'Demande de devis' if item.get('kind') == 'quote' else 'Demande de réservation' }}</h1>
           <p style="margin:6px 0">34 rue Poissonnière · {{ reference }}</p>
         </td></tr>
         <tr><td style="padding:24px 28px">
           <p style="margin:0 0 16px">Réponse attendue sous <b>24 h maximum</b>.</p>
+          {% if item.get('kind') == 'quote' %}<p>Les dates restent à définir avec le client. Aucune réservation enregistrée.</p>{% endif %}
           {% if item.price %}
             <p style="padding:14px 16px;background:#edf2eb">Location hors restauration<br>
               <strong style="font-size:24px">{{ euros(item.price.total) }} HT</strong>
