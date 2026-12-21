@@ -57,6 +57,30 @@
     document.querySelector('.receipt')?.focus();
     return;
   }
+  const quote = byId('quote-form');
+  // An ad click never enables measurement on its own. Only add the identifier to
+  // the submitted form if the visitor checks the optional box on that form.
+  const privacyOff = () => navigator.globalPrivacyControl || navigator.doNotTrack === '1';
+  if (!privacyOff() && ['https://www.integraleconnect.com', 'https://integraleconnect.com'].includes(location.origin)) {
+    const query = new URLSearchParams(location.search);
+    const key = ['gclid', 'wbraid', 'gbraid'].find(k => /^[a-zA-Z0-9._~+/=-]{1,512}$/.test(query.get(k) || ''));
+    if (key) {
+      for (const panel of [form, quote]) {
+        const label = panel?.querySelector('.ads-choice');
+        if (!label) continue;
+        label.hidden = false;
+        panel.addEventListener('formdata', e => {
+          if (e.formData.get('ads_consent') !== 'yes' || privacyOff()) return;
+          e.formData.set('ads_key', key);
+          e.formData.set('ads_click', query.get(key));
+        });
+      }
+    }
+  }
+  quote?.addEventListener('submit', () => { quote.querySelector('button[type="submit"]').disabled = true; });
+  window.addEventListener('pageshow', () => {
+    if (quote) quote.querySelector('button[type="submit"]').disabled = false;
+  });
   const calendar = byId('calendar');
   const fields = byId('day-fields');
   const {

@@ -8,6 +8,14 @@
     <use href="#i-{{ id }}" />
   </svg>
 {% endmacro %}
+{% macro consent() %}
+  <label class="ads-choice" hidden>
+    <input type="checkbox" name="ads_consent" value="yes" autocomplete="off">
+    <span>J’accepte que Google Ads associe ma demande au clic sur l’annonce, sans mes coordonnées. Ce choix est facultatif.</span>
+  </label>
+{% endmacro %}
+{% set quote_href = url_for('room_rental.landing', nouvelle=1, _anchor='devis') if receipt else '#devis' %}
+{% set booking_href = url_for('room_rental.landing', nouvelle=1, _anchor='reservation') if receipt else '#reservation' %}
 <!DOCTYPE html>
 <html lang="fr">
   <head>
@@ -35,12 +43,19 @@
           href="{{ url_for('static', filename='fonts/poissonniere/italic.woff2') }}"
           crossorigin>
     <link rel="stylesheet"
-          href="{{ url_for('static', filename='css/room-rental.css', v='34-2') }}">
-    <script defer src="{{ url_for('static', filename='js/room-rental.js', v='34-2') }}"></script>
+          href="{{ url_for('static', filename='css/room-rental.css', v='34-3') }}">
+    <script defer src="{{ url_for('static', filename='js/room-rental.js', v='34-3') }}"></script>
+    {% if measurement %}
+      <script defer id="room-receipt" src="{{ url_for('static', filename='js/room-rental-receipt.js', v='1') }}"
+              data-key="{{ measurement.key }}" data-click="{{ measurement.click }}" data-order="{{ measurement.order }}"></script>
+    {% endif %}
   </head>
   <body>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
+      <symbol id="i-phone" viewBox="0 0 24 24">
+        <path d="M5 3h3l2 5-2.5 2a16 16 0 0 0 6.5 6.5l2-2.5 5 2v3c0 1.1-.9 2-2 2C10.2 21 3 13.8 3 5a2 2 0 0 1 2-2Z"/>
+      </symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24">
       <path d="M4 12h15m-6-6 6 6-6 6" />
       </symbol><symbol id="i-out" viewBox="0 0 24 24">
@@ -91,7 +106,8 @@
       <nav aria-label="Navigation de la salle">
         <a href="#salle">La salle</a><a href="#tarifs">Tarifs</a><a href="#acces">Accès</a>
       </nav>
-      <a class="button top-cta" href="#reservation"><span class="cta-long">Demander une réservation</span><span class="cta-short">Réserver</span> {{ icon("out") }}</a>
+      <a class="top-phone" href="tel:+33422470768">{{ icon('phone') }}04 22 47 07 68</a>
+      <a class="button top-cta" href="{{ booking_href }}">Réserver {{ icon("out") }}</a>
     </header>
     <main id="contenu">
       <section class="hero" aria-labelledby="hero-title">
@@ -105,7 +121,18 @@
              height="{{ photos[0][3] * 3 // 4 }}"
              fetchpriority="high"
              alt="{{ photos[0][2] }}">
-        <div class="hero-shade"></div><div class="hero-inner wrap"><div class="hero-copy"><p class="hero-label"><span></span> Salle à louer · Paris 2<sup>e</sup></p><h1 id="hero-title">34 rue<br><em>Poissonnière</em></h1><p class="hero-intro">Réunissez votre équipe autour d’une grande table, à deux pas du Grand Rex.</p><div class="hero-actions"><a class="button gold" href="#reservation">Voir les disponibilités {{ icon("arrow") }}</a><a class="hero-price" href="#tarifs"><strong>{{ euros(pricing.cents.half) }} HT</strong> la demi-journée</a></div></div>
+        <div class="hero-shade"></div>
+        <div class="hero-inner wrap">
+          <div class="hero-copy">
+            <p class="hero-label"><span></span>Salle à louer · Paris 2<sup>e</sup></p>
+            <h1 id="hero-title">34 rue<br><em>Poissonnière</em></h1>
+            <p class="hero-intro">Une salle privative pour vos réunions et formations, jusqu’à 13 personnes à deux pas du Grand Rex.</p>
+            <a class="hero-price" href="#tarifs"><span><strong>{{ euros(pricing.cents.half) }} HT</strong> la demi-journée</span><span><strong>{{ euros(pricing.cents.day) }} HT</strong> la journée</span></a>
+            <div class="hero-actions">
+              <a class="button gold" href="{{ booking_href }}">Voir les disponibilités {{ icon('arrow') }}</a>
+              <a class="button quote-action" href="{{ quote_href }}">Demander un devis</a>
+            </div>
+          </div>
           <div class="hero-base">
             <span class="hero-place">{{ icon("pin") }} Paris 2<sup>e</sup> <i></i> Quartier du Sentier</span>
             <div class="slide-controls" data-hero-controls hidden>
@@ -167,7 +194,7 @@
             <h3 id="catering-title">Petit-déjeuner, déjeuner et service traiteur</h3>
             <p>Pour les groupes d’au moins {{ catering_minimum }} personnes, notre équipe peut organiser la restauration sur place. Indiquez vos envies dans le formulaire pour recevoir une proposition adaptée.</p>
           </div>
-          <a class="text-link" href="#reservation">Préparer ma venue {{ icon('arrow') }}</a>
+          <a class="text-link" href="{{ booking_href }}">Préparer ma venue {{ icon('arrow') }}</a>
         </aside>
       </section>
       <section id="tarifs" class="rates-section" aria-labelledby="rates-title">
@@ -181,7 +208,8 @@
             <h2 id="rates-title">Des tarifs <em>dégressifs.</em></h2>
             <p>Réservez une matinée, un après-midi ou plusieurs journées. Les remises s’appliquent à l’ensemble des dates d’une même demande, même si elles ne se suivent pas.</p>
             {% endif %}
-            <a class="text-link" href="#reservation">Choisir mes dates {{ icon('arrow') }}</a>
+            <a class="text-link" href="{{ booking_href }}">Choisir mes dates {{ icon('arrow') }}</a>
+            <a class="text-link quote-link" href="{{ quote_href }}">Demander un devis {{ icon('arrow') }}</a>
           </div>
           <div class="rate-list">
             <div class="rate">
@@ -202,16 +230,43 @@
           </div>
         </div>
       </section>
+      {% if not receipt %}
+      <section class="section wrap quote-section{% if quote_error %} quote-error{% endif %}" id="devis" aria-labelledby="quote-title" tabindex="-1">
+        <div class="quote-copy">
+          <p class="eyebrow">Sans engagement</p>
+          <h2 id="quote-title">Demander <em>un&nbsp;devis</em></h2>
+          <p>Pas besoin de connaître la date. Décrivez votre projet et nous vous répondrons par e-mail sous <strong>24 h maximum.</strong></p>
+          <a class="text-link" href="{{ booking_href }}">{{ icon('calendar') }} Voir les disponibilités</a>
+        </div>
+        <form action="{{ url_for('room_rental.submit', _anchor='devis') }}" method="post" id="quote-form" class="contact-panel">
+          <input type="hidden" name="kind" value="quote">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="quote_ticket" value="{{ quote_ticket }}">
+          <div class="honey" aria-hidden="true"><label>Site internet<input name="website" tabindex="-1" autocomplete="off"></label></div>
+          {% if quote_error %}<p class="form-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+          <div class="fields">
+            <label>Nom et prénom<input name="name" autocomplete="name" value="{{ quote_values.get('name','') }}" maxlength="110" required></label>
+            <label>E-mail<input type="email" name="email" autocomplete="email" value="{{ quote_values.get('email','') }}" maxlength="254" required></label>
+            <label>Nombre de personnes<input type="number" name="people" min="1" max="13" inputmode="numeric" placeholder="1 à 13, intervenant inclus" value="{{ quote_values.get('people','') }}" required></label>
+            <label>Téléphone <small>(facultatif)</small><input type="tel" name="phone" autocomplete="tel" value="{{ quote_values.get('phone','') }}" maxlength="32"></label>
+            <label class="wide">Votre projet <small>(facultatif)</small><textarea name="message" rows="3" maxlength="2000" placeholder="Par exemple, une formation de deux jours en mars, avec une pause café.">{{ quote_values.get('message','') }}</textarea></label>
+          </div>
+          {{ consent() }}
+          <p class="privacy">Vos coordonnées servent à préparer le devis. <a href="/confidentialite#location-salle">Confidentialité</a></p>
+          <button class="button submit" type="submit">Demander un devis {{ icon('arrow') }}</button>
+          <p class="form-foot">Aucune date ne sera bloquée.</p>
+        </form>
+      </section>
+      {% endif %}
       <section class="section wrap booking" id="reservation" aria-labelledby="booking-title">
-        <p class="eyebrow">Demande de réservation</p>
-        <h2 id="booking-title">Quelles sont <em>vos dates ?</em></h2>
-        <p class="book-intro">Choisissez votre créneau et vos dates. Nous vous répondons par e-mail sous <strong>24 h maximum.</strong></p>
         {% if receipt %}
+          <p class="eyebrow">34 rue Poissonnière · Paris 2<sup>e</sup></p>
+          <h2 id="booking-title">{{ 'Demande de devis' if receipt_item.get('kind') == 'quote' else 'Demande de réservation' }}</h2>
           <div class="receipt" role="status" tabindex="-1">
             <span>{{ icon('check') }}</span>
             <div>
               <h3>Votre demande est bien reçue.</h3>
-              <p>Référence <strong>{{ receipt }}</strong>. Nous vous répondons sous 24 h maximum pour confirmer les disponibilités.</p>
+              <p>Référence <strong>{{ receipt }}</strong>. {% if receipt_item.get('kind') == 'quote' %}Nous vous répondons par e-mail sous 24 h maximum pour votre devis. Aucune date n’a été réservée.{% else %}Nous vous répondons sous 24 h maximum pour confirmer les disponibilités.{% endif %}</p>
               {% if receipt_item.price %}
                 <p><strong>Location de la salle · {{ euros(receipt_item.price.total) }} HT</strong>{% if receipt_item.price.discount %} · remise de {{ receipt_item.price.discount }} % incluse{% endif %}<br>{{ receipt_item.schedule }}</p>
               {% endif %}
@@ -219,13 +274,17 @@
             </div>
           </div>
         {% else %}
+          <p class="eyebrow">Demande de réservation</p>
+          <h2 id="booking-title">Quelles sont <em>vos dates ?</em></h2>
+          <p class="book-intro">Choisissez un créneau et une ou plusieurs dates. Réponse par e-mail sous <strong>24 h maximum.</strong><br>
+            Pas encore de date ? <a href="#devis">Demander un devis</a></p>
           <form action="{{ url_for('room_rental.submit', _anchor='reservation') }}" method="post" id="booking-form"
                 data-pricing='{{ pricing|tojson }}' data-catering-minimum="{{ catering_minimum }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="ticket" value="{{ ticket }}">
             <input type="hidden" name="tariff_revision" value="{{ revision }}">
             <div class="honey" aria-hidden="true"><label>Site internet<input name="website" tabindex="-1" autocomplete="off"></label></div>
-            {% if error %}<p class="form-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+            {% if error and not quote_error %}<p class="form-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
             <div class="booking-grid">
               <div class="dates-panel">
                 <fieldset class="slot-group">
@@ -287,6 +346,7 @@
                   </fieldset>
                   <label class="wide">Précisions <small>(facultatif)</small><textarea name="message" rows="3" maxlength="2000" placeholder="Besoins en matériel, organisation de votre événement…">{{ values.get('message','') }}</textarea></label>
                 </div>
+                {{ consent() }}
                 <p class="privacy">Vos coordonnées servent à traiter cette demande. <a href="/confidentialite#location-salle">Confidentialité</a></p>
                 <button class="button submit" type="submit">Envoyer ma demande {{ icon('arrow') }}</button>
                 <p class="form-foot">Sans paiement en ligne. Réservation après confirmation écrite.</p>
@@ -343,6 +403,11 @@
         </div>
       </section>
     </main>
+    <nav class="room-mobile" aria-label="Contacter la salle">
+      <a href="tel:+33422470768">{{ icon('phone') }}04 22 47 07 68</a>
+      <a class="button" href="{{ quote_href }}">Demander un devis</a>
+      <a class="button return-dates" href="{{ booking_href }}">Voir les dates</a>
+    </nav>
     <footer class="venue-footer">
       <div class="wrap">
         <div class="footer-main">
@@ -355,7 +420,7 @@
             <h3>Contacter l’équipe</h3>
             <a class="footer-phone" href="tel:+33422470768">04 22 47 07 68</a>
             <a href="mailto:clement@integraleacademy.com">clement@integraleacademy.com</a>
-            <a class="footer-action" href="#reservation">Demander une réservation {{ icon('arrow') }}</a>
+            <a class="footer-action" href="{{ booking_href }}">Demander une réservation {{ icon('arrow') }}</a>
             <p>Réponse sous 24 h maximum.</p>
           </div>
           <div class="footer-location">
