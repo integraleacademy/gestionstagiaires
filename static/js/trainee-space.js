@@ -7,11 +7,11 @@
   const panels = all('[data-space-panel]');
   const byId = id => document.getElementById(id);
   const nav = all('.ia-nav a, .ia-tools a[href="#aide"]', document);
-  const aliases = {coordonnees: '.info-completion-card', justificatifs: '.documents-upload-card', 'fiche-pro': '.pro-sheet-launch'};
+  const aliases = {coordonnees: '.info-completion-card', justificatifs: '.documents-upload-card', 'fiche-pro': '#doc_professional_experience_sheet'};
   const home = byId('accueil');
   const title = document.title;
   const error = byId('documentUploadError')?.textContent.trim();
-  if (window.traineeUploadComplete || (error && error !== 'null' && error !== '{}')) {
+  if (window.traineeUploadComplete || (error && error !== 'null' && error !== '{}' && !location.hash.startsWith('#doc_'))) {
     history.replaceState(null, '', '#justificatifs');
   }
 
@@ -93,6 +93,41 @@
     }));
   }
 
+  function syncJustificatifs(rows, todo, locked) {
+    const sent = byId('pj-sent');
+    if (!sent) return;
+    const receipts = byId('pj-receipts');
+    const actions = byId('pj-actions');
+    // The permit and professional experience form can change without navigation.
+    // Move the existing nodes to retain file selections, listeners and form values.
+    for (const row of rows) {
+      const target = todo.includes(row) ? actions : receipts;
+      if (row.parentElement === target) continue;
+      const focused = row.contains(document.activeElement);
+      row.open = target === actions;
+      target.append(row);
+      if (target === receipts) sent.hidden = false;
+      if (focused) one('summary', target === actions ? row : sent).focus({preventScroll:true});
+      if (target === receipts && !one('.docrow[open]', actions) && actions.firstElementChild) {
+        actions.firstElementChild.open = true;
+      }
+    }
+    const n = receipts.children.length;
+    sent.hidden = !n;
+    byId('pj-sent-count').textContent = '(' + n + ')';
+    const remaining = todo.length;
+    const done = rows.length - remaining;
+    const pending = all('.docrow.pending', receipts).length;
+    const alert = byId('documentsAlert');
+    alert.classList.toggle('is-done', !remaining && !locked);
+    alert.textContent = locked ? 'Complétez vos informations avant le dépôt' :
+      remaining === 1 ? '1 action restante' : remaining ? remaining + ' actions restantes' :
+      !rows.length ? 'Aucun justificatif obligatoire' : pending ? 'Tout est transmis' : 'Aucune action requise';
+    byId('documentsProgressText').textContent = !rows.length || locked ? '' :
+      done + '/' + rows.length + ' · ' + Math.round(100 * done / rows.length) + ' %' +
+      (pending ? ' · ' + pending + ' en vérification' : '');
+  }
+
   function syncDossier() {
     const items = [];
     const profile = one('[data-item="profile"]');
@@ -113,9 +148,10 @@
     const rows = all('.documents-upload-card .docrow[data-doc-required="true"]');
     const todo = rows.filter(row => row.dataset.docSubmitted !== 'true' || row.classList.contains('missing'));
     const locked = !!one('.documents-upload-card.is-locked');
+    syncJustificatifs(rows, todo, locked);
     const missing = todo.length;
     const pending = rows.some(row => row.classList.contains('pending'));
-    const rejected = row => row.dataset.docSubmitted === 'true';
+    const rejected = row => row.classList.contains('pj-rejected');
     const label = row => one('.docrow-summary-title',row)?.textContent.trim() || 'Fiche d’expérience professionnelle';
     const destination = row => locked ? '#coordonnees' : row.id ? '#' + row.id : '#justificatifs';
     if (upload && rows.length) {
@@ -127,7 +163,9 @@
         missing ? missing + (missing === 1 ? ' pièce à déposer' : ' pièces à déposer') :
         pending ? 'Pièces déposées, en cours de vérification.' : 'Toutes les pièces obligatoires sont déposées.';
       link.href = locked ? '#coordonnees' : single ? destination(todo[0]) : '#justificatifs';
-      link.textContent = locked || (single && todo[0].matches('.professional-experience-docrow,#doc_candidate_info_sheet')) ? 'Compléter' : todo.some(rejected) ? 'Corriger' : missing ? 'Déposer' : 'Consulter';
+      link.textContent = locked ? 'Compléter' : todo.some(rejected) ? 'Corriger' :
+        (single && todo[0].matches('.professional-experience-docrow,#doc_candidate_info_sheet')) ? 'Compléter' :
+        missing ? 'Déposer' : 'Consulter';
       link.classList.toggle('ia-dark', !locked && !!missing);
       one('.ia-tile',upload).classList.toggle('ia-green', !missing);
     }
@@ -139,10 +177,10 @@
       items.push([quantity+task, locked ? 'Complétez d’abord vos informations personnelles.' : pieces.map(label).join(' · '),
         locked || pieces.length === 1 ? destination(pieces[0]) : '#justificatifs']);
     }
-    for (const form of forms) items.push([label(form), locked ? 'Complétez d’abord vos informations personnelles.' : 'Remplir la fiche',destination(form)]);
+    for (const form of forms) items.push([label(form), locked ? 'Complétez d’abord vos informations personnelles.' :
+      rejected(form) ? 'Fiche à corriger' : 'Remplir la fiche',destination(form)]);
     const pro = one('[data-item="pro"]');
-    if (pro && byId('doc_professional_experience_sheet')) pro.hidden = true;
-    if (pro && !pro.hidden && one('.pro-sheet-launch')) items.push(['Expérience professionnelle','Remplir la fiche','#fiche-pro']);
+    if (pro) pro.hidden = !!upload || !forms.includes(byId('doc_professional_experience_sheet'));
     if (one('[data-item="sign"]')) items.push(['Convention à signer','Consulter et signer votre convention de formation','#documents']);
     const cma = one('[data-item="cma-start"]');
     if (cma) {
@@ -185,7 +223,7 @@
     const form = input.form;
     const queue = one('.tdc-files',form);
     const picker = byId('ia-file-picker').content.firstElementChild.cloneNode(true);
-    const label = input.multiple ? 'Choisir des fichiers' : 'Choisir un fichier';
+    const label = form.dataset.pickerLabel || (input.multiple ? 'Choisir des fichiers' : 'Choisir un fichier');
     const name = form.dataset.documentLabel || input.labels?.[0]?.textContent.trim();
     const filename = one('.ia-filename',picker);
     one('[data-choose-text]',picker).textContent = label;
@@ -195,6 +233,13 @@
     const refresh = () => {
       const files = input.files;
       picker.classList.toggle('has-files', !!files.length);
+      if (form.dataset.pickerLabel) {
+        const text = !files.length ? label : form.dataset.documentKey === 'id' ?
+          'Ajouter un fichier' : input.multiple ? 'Changer les fichiers' : 'Changer le fichier';
+        picker.hidden = form.dataset.documentKey === 'id' && files.length >= Number(form.dataset.maxFiles);
+        one('[data-choose-text]',picker).textContent = text;
+        input.setAttribute('aria-label', text + ' · ' + name);
+      }
       filename.textContent = !files.length ? 'Aucun fichier sélectionné' :
         files.length > 1 ? files.length+' fichiers sélectionnés' :
         queue?.children.length ? '1 fichier sélectionné' : files[0].name;

@@ -192,8 +192,14 @@
       }
       const launchHint = launchCopy?.querySelector("small");
       if (launchHint) launchHint.textContent = "Votre fiche a bien été transmise. Elle ne peut plus être modifiée.";
-      const launchArrow = launch?.querySelector(".pro-sheet-launch-arrow");
-      if (launchArrow) launchArrow.textContent = "✓";
+      const row = launch?.closest(".professional-experience-docrow");
+      if (row) {
+        row.querySelector("[data-experience-draft]")?.remove();
+        row.querySelector(".docrow-summary-status").textContent = "En vérification";
+        row.classList.replace("missing", "pending");
+        row.dataset.docSubmitted = "true";
+        previouslyFocused = document.querySelector("#pj-sent > summary") || row.querySelector("summary");
+      }
       window.setTimeout(close, 650);
     } catch (error) {
       message.className = "pro-sheet-message is-error";

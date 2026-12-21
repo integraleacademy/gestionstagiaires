@@ -1,0 +1,295 @@
+{# Each document is rendered once. A declaration or an online form can count without a binary file. #}
+{% set corrections, actions, sent, alternatives, optional = [], [], [], [], [] %}
+{% set saved_candidate = trainee.candidate_sheet_saved_at or trainee.candidate_sheet %}
+{% set medical_keys = ['certificat_medical_ssiap', 'certificat_medical_ssiap_afc'] %}
+{% set picker_labels = {
+  'certificat_medical_ssiap': 'Déposer le certificat', 'certificat_medical_ssiap_afc': 'Déposer le certificat',
+  'certif_med': 'Déposer le certificat', 'desp_exam_sworn_statement': 'Déposer l’attestation',
+  'photo': 'Déposer la photo', 'livret_2': 'Déposer mon Livret 2', 'complementary_documents': 'Déposer un complément'
+} %}
+{% set titles = {
+  'id': 'Pièce d’identité', 'photo': 'Photo d’identité', 'cnaps_doc': 'Justificatif CNAPS',
+  'permis': 'Permis de conduire', 'certif_med': 'Certificat médical',
+  'assurance_rc': 'Assurance responsabilité civile',
+  'certificat_medical_ssiap': 'Certificat médical', 'certificat_medical_ssiap_afc': 'Certificat médical SSIAP',
+  'attestation_secourisme_ssiap': 'Attestation de secourisme',
+  'ssiap_original': 'Diplôme SSIAP 1 ou équivalence', 'ssiap_activite': 'Justificatif d’activité',
+  'ssiap3_niveau4': 'Voie diplôme · Niveau 4 ou plus',
+  'ssiap3_qualification': 'Voie expérience · Qualification (1/2)',
+  'ssiap3_experience': 'Voie expérience · Activité (2/2)',
+  'desp_exam_sworn_statement': 'Attestation sur l’honneur · Examen DESP',
+  'candidate_info_sheet': 'Fiche de renseignement candidat',
+  'complementary_documents': 'Documents complémentaires', 'livret_2': 'Livret 2'
+} %}
+{% set icons = {
+  'photo': 'person', 'id': 'id-card', 'permis': 'id-card', 'carte_vitale_doc': 'pay',
+  'cnaps_doc': 'shield', 'assurance_rc': 'shield', 'candidate_info_sheet': 'clip',
+  'professional_experience_sheet': 'clip',
+  'ssiap_original': 'cap', 'highest_diploma': 'cap', 'ssiap3_niveau4': 'cap',
+  'ssiap3_qualification': 'cap', 'attestation_secourisme_ssiap': 'paperclip',
+  'certif_med': 'medical', 'certificat_medical_ssiap': 'medical', 'certificat_medical_ssiap_afc': 'medical'
+} %}
+{% set visible_documents = (trainee.documents or []) if upload_visible else [] %}
+{% for d in visible_documents if not (is_dirigeant_vae and d.key == 'livret_2') and d.key != 'prerequis_interview_sheet' %}
+  {% set files = d.files|select|list if d.files is sequence and d.files is not string else [] %}
+  {% if d.file and d.file not in files %}{% set _ = files.insert(0, d.file) %}{% endif %}
+  {% set status = (d.status or '')|trim|upper|replace('_', ' ') %}
+  {% set candidate = d.key == 'candidate_info_sheet' %}
+  {% set submitted = files|length > 0 or (candidate and status not in ['', 'NON DÉPOSÉ', 'NON DEPOSE']) %}
+  {% set waived = d.key == 'permis' and trainee.no_permis|string|lower|trim in ['1', 'true', 'oui', 'on'] %}
+  {% set extra = d.key == 'complementary_documents' and trainee.scotia_complementary_documents_review_status == 'complement_documents_new_expected' and not trainee.scotia_added_documents %}
+  {% set rejected = status == 'NON CONFORME' %}
+  {% set state = 'missing' if rejected or extra or not submitted else ('valid' if status == 'CONFORME' else 'pending') %}
+  {% set entry = dict(doc=d, files=files, candidate=candidate, submitted=submitted, waived=waived,
+                      state=state, rejected=rejected, extra=extra) %}
+  {% if waived or state != 'missing' %}{% set _ = sent.append(entry) %}
+  {% elif d.optional and d.key.startswith('ssiap3_') %}{% set _ = alternatives.append(entry) %}
+  {% elif d.optional %}{% set _ = optional.append(entry) %}
+  {% elif rejected or extra %}{% set _ = corrections.append(entry) %}
+  {% else %}{% set _ = actions.append(entry) %}{% endif %}
+{% endfor %}
+{% if show_professional_experience_sheet %}
+  {% set sheet = trainee.professional_experience_sheet or {} %}
+  {% set status = sheet.status|default('')|trim|upper %}
+  {% set rejected = status in ['NON CONFORME', 'NON_CONFORME', 'NON_COMPLIANT'] %}
+  {% set state = 'missing' if rejected or not sheet else ('valid' if status in ['CONFORME', 'VALIDATED'] else 'pending') %}
+  {% set d = dict(key='professional_experience_sheet', label='Fiche d’expérience professionnelle', comment=sheet.comment) %}
+  {% set entry = dict(doc=d, experience=true, submitted=sheet|length > 0, rejected=rejected, state=state) %}
+  {% set _ = (corrections if rejected else sent if sheet else actions).append(entry) %}
+{% endif %}
+{% set todo = corrections + actions %}
+
+{% macro experience_actions(item) %}
+  {% if item.rejected %}
+    <p>La fiche transmise est verrouillée. Contactez le centre pour la faire corriger.</p>
+    <a class="pj-button pj-primary" href="#aide">{{ icon('help') }} Contacter le centre</a>
+  {% else %}
+    {% if experience_draft and not item.submitted %}<p data-experience-draft>Vérifiez les réponses reprises de votre dernière fiche et confirmez-les pour cette formation.</p>{% endif %}
+    <button class="pro-sheet-launch {{ 'is-sent' if item.submitted else 'needs-attention' }}" type="button"
+            {% if item.submitted %}disabled aria-disabled="true"{% else %}data-pro-sheet-open{% endif %}>
+      <span class="pro-sheet-launch-copy">
+        <small>{% if item.submitted %}Votre fiche a bien été transmise. Elle ne peut plus être modifiée.{% else %}Complétez et transmettez votre parcours professionnel.{% endif %}</small>
+        <span class="pro-sheet-required-label">Obligatoire</span>
+        <span class="pro-sheet-launch-status {{ 'sent' if item.submitted else 'required' }}">
+          {% if item.submitted %}Fichier envoyé{% else %}Compléter la fiche {{ icon('chevron') }}<span class="pj-sr">À compléter</span>{% endif %}
+        </span>
+      </span>
+    </button>
+  {% endif %}
+{% endmacro %}
+
+{% macro candidate_actions(item) %}
+  {% if item.state == 'missing' %}
+    {% if not saved_candidate %}<p>Complétez puis enregistrez votre fiche candidat avant de l’envoyer au centre.</p>
+    {% elif item.rejected %}<p>Corrigez la fiche, enregistrez vos modifications puis envoyez-la de nouveau au centre.</p>
+    {% else %}<p>Votre fiche est enregistrée. Cliquez sur « Envoyer ma fiche candidat » pour la soumettre au contrôle.</p>{% endif %}
+  {% endif %}
+  {% if item.state != 'pending' %}
+    <div class="pj-actions">
+      <a class="pj-button {{ 'pj-primary' if not saved_candidate and item.state == 'missing' else '' }}" href="{{ url_for('public_trainee_candidate_sheet', token=token_safe) }}" target="_blank" rel="noopener">
+        {{ icon('clip') }} {{ 'Consulter' if item.state == 'valid' else 'Corriger' if item.rejected else 'Compléter' }} la fiche candidat <span class="pj-print">(HTML imprimable)</span>
+      </a>
+      {% if item.state == 'missing' and saved_candidate %}
+        <form action="{{ url_for('public_candidate_sheet_validate', token=token_safe) }}" method="post">
+          <button class="pj-button pj-primary" type="submit">{{ icon('send') }} Envoyer ma fiche candidat</button>
+        </form>
+      {% endif %}
+    </div>
+  {% endif %}
+{% endmacro %}
+
+{% macro instructions(d, waived) %}
+  {% if d.key in medical_keys %}
+    <p>Faites remplir le <strong>modèle officiel obligatoire</strong> par votre médecin, puis déposez-le ici.<br>
+      {% if ssiap_pathway and ssiap_pathway.short %}
+        Le certificat doit dater de <strong>moins de trois mois à l’entrée en stage.</strong>
+      {% else %}
+        Le certificat doit dater de <strong>moins de 3 mois le jour de votre examen SSIAP.</strong>
+        {% if ssiap_exam_date and ssiap_medical_from_date %}
+          <br>Votre examen aura lieu le <strong>{{ ssiap_exam_date|frdate }}</strong>. Vous pouvez consulter votre médecin à compter du <strong>{{ ssiap_medical_from_date|frdate }}</strong>.
+        {% endif %}
+      {% endif %}
+    </p>
+  {% elif d.key == 'desp_exam_sworn_statement' %}
+    <p>Ouvrez et enregistrez le <strong>modèle PDF obligatoire</strong> de l’attestation de prise en compte de l’examen DESP. Complétez-le, signez-le et déposez le document signé ici.</p>
+  {% elif d.key == 'id' %}
+    <p>Pour une carte d’identité ou un titre de séjour, envoyez <strong>le recto et le verso</strong>. Sélectionnez un fichier avec les deux faces ou deux fichiers séparés, recto puis verso, y compris des photos.<br>
+    Pour un passeport, envoyez la page d’identité lisible.</p>
+  {% elif d.key == 'photo' %}
+    <p>Choisissez une photo d’identité officielle nette, de face, sur fond uni et neutre. Votre visage doit être bien visible, sans filtre ni capture d’écran. Cette photo pourra apparaître sur votre diplôme.</p>
+  {% elif d.key == 'permis' %}
+    <label class="pj-permit"><input type="checkbox" id="no_permis_checkbox" {% if waived %}checked{% endif %}>
+      Je n’ai pas le permis de conduire</label>
+    <span role="status" data-info-save-status></span>
+    <button type="button" class="pj-button" data-info-save-retry hidden>Réessayer</button>
+    <p data-permit-waived {% if not waived %}hidden{% endif %}>Déclaration enregistrée. Vous n’avez pas de permis à déposer.</p>
+    <p>Le permis est obligatoire si vous en êtes titulaire. Sinon, cochez la case ci-dessus.</p>
+  {% elif d.key == 'cnaps_doc' %}
+    <p>Déposez votre autorisation CNAPS ou votre carte professionnelle CNAPS en cours de validité.</p>
+  {% elif d.key == 'certif_med' %}
+    <p>Déposez un certificat médical de <strong>moins de 3 mois</strong>.</p>
+  {% elif d.key == 'assurance_rc' %}
+    <p>Déposez votre attestation d’assurance responsabilité civile.</p>
+  {% elif d.key in titles and d.label != titles[d.key] %}
+    <p>{{ d.label }}</p>
+  {% endif %}
+{% endmacro %}
+
+{% macro model_link(key) %}
+  {% if key in medical_keys or key == 'desp_exam_sworn_statement' %}
+    <a class="pj-button" href="{{ url_for('public_ssiap_medical_certificate_template' if key in medical_keys else 'public_dirigeant_initial_attestation_template') }}"
+       target="_blank" rel="noopener">{{ icon('download') }} Télécharger le modèle</a>
+  {% endif %}
+{% endmacro %}
+
+{% macro upload(item) %}
+  {% set d = item.doc %}
+  {% set multiple = d.key in ['livret_2', 'complementary_documents'] %}
+  {% set hint = trainee_document_upload_hint(d.key) %}
+  {% set pick_label = 'Remplacer le document' if item.rejected else picker_labels.get(d.key, 'Déposer le document') %}
+  {% if item.state == 'missing' or (multiple and item.state != 'pending') %}
+    <form class="upload-form" id="upload_{{ d.key }}"
+          {% if d.key == 'permis' %}data-permit-required {% if item.waived %}hidden{% endif %}{% endif %}
+          action="/espace/{{ token_safe }}/documents/{{ d.key }}/upload" method="post" enctype="multipart/form-data"
+          data-accept-label="{{ hint }}" data-document-check-url="{{ url_for('public_doc_check', token=token_safe, doc_key=d.key) }}"
+          data-document-key="{{ d.key }}" data-document-label="{{ d.label }}" data-picker-label="{{ pick_label }}"
+          data-max-bytes="{{ document_upload_max_bytes }}" data-max-files="{{ 0 if multiple else 2 if d.key == 'id' else 1 }}">
+      <input type="hidden" name="document_check_token" value="{{ trainee_document_check_token() }}">
+      <input type="hidden" name="document_check_receipt" value="">
+      {{ model_link(d.key) }}
+      <input type="file" name="{{ 'files' if multiple or d.key == 'id' else 'file' }}"
+             accept="{{ trainee_document_upload_accept(d.key) }}" aria-label="{{ pick_label }} · {{ d.label }}"
+             aria-describedby="privacy_{{ d.key }} format_{{ d.key }}"
+             {% if multiple or d.key == 'id' %}multiple{% endif %} {% if not d.optional or d.key == 'id' %}required{% endif %}>
+      {% if d.key == 'id' %}
+        <span id="id_files_summary" class="pj-sr" aria-live="polite">Aucun fichier sélectionné.</span>
+      {% endif %}
+      <button class="pj-button pj-primary" type="submit">{{ icon('send') }} {{ 'Remplacer' if item.rejected else 'Confirmer le dépôt' }}</button>
+      <ul class="tdc-files" aria-label="Fichiers sélectionnés"></ul>
+      <div class="tdc-feedback" role="status" aria-live="polite"></div>
+      <div class="uploading-msg" style="display:none" role="status">Envoi en cours…</div>
+      <p class="pj-privacy" id="privacy_{{ d.key }}">Dès la sélection, vos fichiers sont transmis à OpenAI pour un contrôle indicatif. Notre équipe confirme ensuite leur conformité.</p>
+    </form>
+  {% else %}
+    {{ model_link(d.key) }}
+  {% endif %}
+  <details class="pj-formats">
+    <summary>{{ icon('info') }} Formats acceptés et taille maximale <span class="pj-arrow">{{ icon('chevron') }}</span></summary>
+    <div id="format_{{ d.key }}">
+      {% if d.key in titles and d.label and d.label != titles[d.key] %}<p><strong>{{ d.label }}</strong></p>{% endif %}
+      <p>{{ hint }}</p>
+      {% if d.key == 'photo' %}
+        <p>Utilisez une image fixe, y compris pour un GIF. La photo n’est pas convertie en PDF.</p>
+      {% else %}
+        <p>Envoyez un document complet, lisible et non coupé. Si la conversion échoue, un message vous invite à choisir une autre copie.</p>
+      {% endif %}
+      <p>Moins de 5 Mo par fichier conseillé pour la vérification visuelle. Maximum <strong>{{ document_upload_max_bytes // (1024 * 1024) }} Mo par envoi</strong>.</p>
+      <p>Le contrôle automatique vérifie le format et la lisibilité{% if d.key == 'id' %}, ainsi que les faces de la pièce d’identité{% elif d.key == 'photo' %}, ainsi que la qualité de la photo{% endif %}. Une alerte vous aide à corriger votre fichier avant de confirmer l’envoi.</p>
+    </div>
+  </details>
+{% endmacro %}
+
+{% macro document_row(item, expanded=false) %}
+  {% set d = item.doc %}
+  {% set alternative = d.key.startswith('ssiap3_') %}
+  <details id="doc_{{ d.key }}" class="docrow {% if item.experience %}professional-experience-docrow {% endif %}{{ 'valid' if item.waived else item.state }}{{ ' pj-rejected' if item.rejected else '' }}"
+           {% if d.key == 'permis' %}data-permit-class="{{ item.state }}" data-permit-submitted="{{ 'true' if item.submitted else 'false' }}"{% endif %}
+           data-doc-required="{{ 'false' if d.optional else 'true' }}" data-doc-submitted="{{ 'true' if item.submitted or item.waived else 'false' }}"
+           {% if expanded %}open{% endif %}>
+    <summary class="docrow-summary">
+      <span class="pj-icon">{{ icon(icons.get(d.key, 'file')) }}</span>
+      <span class="docrow-summary-title">{{ titles.get(d.key, d.label) }}</span>
+      <span class="docrow-summary-status">
+        {% if d.key == 'permis' %}
+          <span data-permit-waived {% if not item.waived %}hidden{% endif %}>Permis non requis</span>
+          <span data-permit-required {% if item.waived %}hidden{% endif %}>
+        {% endif %}
+        {% if d.optional %}<span class="pj-optional">{{ 'Autre voie' if alternative else 'Facultatif' }}</span>{% endif %}
+        {% if item.rejected %}À corriger
+        {% elif item.extra or (item.experience and not item.submitted) %}À compléter
+        {% elif item.state == 'valid' %}Conforme
+        {% elif item.state == 'pending' %}En vérification
+        {% elif item.candidate %}{{ 'À envoyer' if saved_candidate else 'À compléter' }}
+        {% elif not d.optional %}À déposer{% endif %}
+        {% if d.key == 'permis' %}</span>{% endif %}
+      </span>
+      <span class="pj-arrow">{{ icon('chevron') }}</span>
+    </summary>
+    <div class="docmeta">
+      {% if item.rejected %}
+        <div class="pj-reason" {% if d.key == 'permis' %}data-permit-required {% if item.waived %}hidden{% endif %}{% endif %}>
+          <strong>{{ 'Fiche non conforme à corriger' if item.candidate or item.experience else 'Document non conforme à remplacer' }}</strong>
+          {% if d.comment %}<p>Motif du refus — {{ d.comment }}</p>{% endif %}
+        </div>
+      {% endif %}
+      {% if item.extra %}<p><strong>Nouveaux compléments attendus.</strong> Déposez les nouveaux documents demandés par la commission.</p>{% endif %}
+      {% if d.reused %}<p>Pièce reprise d’une autre formation.{% if item.state == 'pending' %} Le centre doit encore la vérifier pour cette inscription.{% endif %}</p>{% endif %}
+      {% if item.experience %}
+        {{ experience_actions(item) }}
+      {% elif item.candidate %}
+        {{ candidate_actions(item) }}
+      {% else %}
+        {{ instructions(d, item.waived) }}
+        {{ upload(item) }}
+      {% endif %}
+      {% if item.files %}
+        {% if d.auto_check_summary and d.auto_check_summary.files == item.files %}
+          {% set check = d.auto_check_summary %}
+          <div class="tdc-saved tdc-{{ check.status }}">
+            <strong>Contrôle automatique · {{ 'critères vérifiés' if check.status == 'success' else 'point à vérifier' if check.status == 'warning' else 'non concluant' }}</strong>
+            {% if check.message %}<p>{{ check.message }}</p>{% endif %}
+          </div>
+        {% endif %}
+        <div class="pj-links">
+          <span>{{ item.files|length }} fichier{{ 's' if item.files|length > 1 }} déposé{{ 's' if item.files|length > 1 }}</span>
+          {% for ft in item.files %}
+            <a href="/espace/{{ token_safe }}/download/{{ ft }}" target="_blank" rel="noopener">{{ icon('eye') }} Voir le fichier {{ loop.index }}</a>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+  </details>
+{% endmacro %}
+
+{% macro rows(entries, expand_first=false) %}
+  {% for item in entries %}
+    {{ document_row(item, expand_first and loop.first) }}
+  {% endfor %}
+{% endmacro %}
+
+{% if not upload_visible %}
+<section class="saas-section-card documents-upload-card ia-papers pj-standalone">
+  {{ rows(todo + sent, todo|length > 0) }}
+</section>
+{% else %}
+{% set collapsible = show_vae or is_security_training %}
+{% if collapsible %}
+<details id="documentsDetails" class="saas-section-card documents-upload-card ia-papers" open>
+  <summary id="documentsSummary" class="pj-header">
+{% else %}
+<section id="justificatifs" class="saas-section-card documents-upload-card ia-papers" aria-labelledby="pj-title">
+  <header class="pj-header">
+{% endif %}
+    <span id="pj-title" role="heading" aria-level="2">Mes justificatifs<span>.</span></span>
+    <span class="pj-count" role="status" aria-live="polite">
+      <span id="documentsAlert">{{ 'Aucune action requise' if not todo else '1 action restante' if todo|length == 1 else (todo|length|string) + ' actions restantes' }}</span>
+      <span id="documentsProgressText"></span>
+    </span>
+    {% if collapsible %}<span class="pj-arrow">{{ icon('chevron') }}</span>{% endif %}
+  {% if collapsible %}</summary>{% else %}</header>{% endif %}
+  <div class="pj-content">
+    {% include "_ssiap3_admission.html" %}
+    <div id="pj-actions">{{ rows(todo, true) }}</div>
+    <details id="pj-sent" {% if not sent %}hidden{% endif %}>
+      <summary class="docrow-summary">
+        <span class="pj-icon">{{ icon('checks') }}</span>
+        <span class="docrow-summary-title">Déjà transmis <span id="pj-sent-count">({{ sent|length }})</span></span>
+        <span class="pj-arrow">{{ icon('chevron') }}</span>
+      </summary>
+      <div id="pj-receipts">{{ rows(sent) }}</div>
+    </details>
+    {{ rows(alternatives) }}
+    {{ rows(optional) }}
+  </div>
+{% if collapsible %}</details>{% else %}</section>{% endif %}
+{% endif %}

@@ -103,6 +103,111 @@ class TraineeSpaceTests(unittest.TestCase):
         self.assertEqual(page.xpath('//*[@data-events]/li/@data-day'),["15/01/2027","21/01/2027"])
 
 
+class JustificatifsTests(unittest.TestCase):
+    def test_grouping_keeps_reused_files_and_prioritises_corrections(self):
+        docs = [
+            dict(key="id", label="Identité", file="a.pdf", files=["a.pdf", "b.pdf"],
+                 status="A CONTRÔLER", reused=True,
+                 auto_check_summary=dict(files=["a.pdf", "b.pdf"], status="warning", message="Reflet")),
+            dict(key="carte_vitale_doc", label="Carte vitale", status="CONFORME", file="v.pdf"),
+            dict(key="assurance_rc", label="Assurance responsabilité civile"),
+            dict(key="photo", label="Photo", file="p.png", status="NON CONFORME", comment="Visage coupé"),
+            dict(key="autre", label="Justificatif supplémentaire", optional=True),
+        ]
+        page = html.fromstring(render("A3P", dict(documents=docs), show_professional_experience_sheet=True))
+        self.assertEqual(page.xpath('//*[@id="pj-actions"]/details/@id'),
+                         ["doc_photo", "doc_assurance_rc", "doc_professional_experience_sheet"])
+        self.assertEqual(page.xpath('//*[@id="pj-actions"]/details[@open]/@id'), ["doc_photo"])
+        self.assertEqual(page.get_element_by_id("documentsAlert").text_content(), "3 actions restantes")
+        self.assertIn("Visage coupé", page.get_element_by_id("doc_photo").text_content())
+        self.assertFalse(page.xpath('//*[@id="pj-sent"][@open]'))
+        self.assertEqual(page.xpath('//*[@id="pj-receipts"]/details/@id'), ["doc_id", "doc_carte_vitale_doc"])
+        receipt = page.get_element_by_id("doc_id")
+        self.assertIn("Pièce reprise", receipt.text_content())
+        self.assertIn("Reflet", receipt.text_content())
+        self.assertEqual(receipt.xpath('.//a[@target="_blank"]/@href'),
+                         ["/espace/test/download/a.pdf", "/espace/test/download/b.pdf"])
+        self.assertFalse(receipt.xpath(".//form"))
+        self.assertEqual(page.xpath('//*[@id="pj-sent"]/following-sibling::details/@id'), ["doc_autre"])
+        self.assertNotIn("obligatoire", page.get_element_by_id("doc_autre").text_content().lower())
+
+    def test_ssiap_dates_optional_first_aid_and_real_upload_controls(self):
+        docs = [
+            dict(key="certificat_medical_ssiap", label="Certificat médical"),
+            dict(key="attestation_secourisme_ssiap", label="PSC1 ou SST de moins de 2 ans", optional=True),
+            dict(key="id", label="Identité"),
+        ]
+        for short in (True, False):
+            page = html.fromstring(render("SSIAP 1", dict(documents=docs), ssiap_exam_date="2027-03-01",
+                                          ssiap_medical_from_date="2026-12-01",
+                                          ssiap_pathway=dict(short=True, dates=[], label="Recyclage") if short else None))
+            medical = page.get_element_by_id("doc_certificat_medical_ssiap")
+            self.assertEqual("à l’entrée en stage" in medical.text_content(), short)
+            for date in ("01/03/2027", "01/12/2026"):
+                self.assertEqual(date in medical.text_content(), not short)
+            self.assertTrue(medical.xpath('.//a[@href="/public_ssiap_medical_certificate_template"]'))
+            self.assertTrue(medical.xpath('.//form[@data-document-check-url]/input[@name="document_check_token"]'))
+            self.assertIn("OpenAI", medical.text_content())
+            self.assertIn("5 Mo", medical.text_content())
+            self.assertIn("PSC1 ou SST", page.get_element_by_id("doc_attestation_secourisme_ssiap").text_content())
+            self.assertTrue(page.xpath('//*[@id="upload_id" and @data-max-files="2"]/input[@multiple and @name="files"]'))
+
+    def test_desp_forms_and_already_submitted_experience(self):
+        docs = [dict(key="desp_exam_sworn_statement", label="Examen DESP"),
+                dict(key="candidate_info_sheet", label="Fiche", status="NON CONFORME", comment="Date manquante")]
+        trainee = dict(documents=docs, candidate_sheet_saved_at="2026-11-01",
+                       professional_experience_sheet=dict(status="CONFORME"))
+        page = html.fromstring(render("DIRIGEANT INITIAL", trainee, show_professional_experience_sheet=True))
+        self.assertTrue(page.xpath('//*[@id="pj-receipts"]//*[@id="doc_professional_experience_sheet"]'))
+        self.assertFalse(page.xpath('//*[@data-pro-sheet-open]'))
+        self.assertIn("Date manquante", page.get_element_by_id("doc_candidate_info_sheet").text_content())
+        self.assertTrue(page.xpath('//form[@action="/public_candidate_sheet_validate"]'))
+        self.assertTrue(page.xpath('//a[@href="/public_dirigeant_initial_attestation_template"]'))
+        trainee["professional_experience_sheet"] = dict(status="NON CONFORME", comment="Vérifier le poste")
+        page = html.fromstring(render("DIRIGEANT INITIAL", trainee, show_professional_experience_sheet=True))
+        sheet = page.get_element_by_id("doc_professional_experience_sheet")
+        self.assertIn("Vérifier le poste", sheet.text_content())
+        self.assertTrue(sheet.xpath('.//a[@href="#aide"]'))
+        self.assertFalse(page.xpath('//*[@data-pro-sheet-open]'))
+
+    def test_vae_experience_uses_the_same_row_as_the_cv_and_shows_its_review_status(self):
+        docs = [dict(key="cv", label="CV", status="CONFORME", file="cv.pdf")]
+        for status, expected in [("A CONTRÔLER", "En vérification"), ("CONFORME", "Conforme"),
+                                 (" validated ", "Conforme")]:
+            with self.subTest(status=status):
+                trainee = dict(documents=docs, professional_experience_sheet=dict(status=status))
+                page = html.fromstring(render("DIRIGEANT VAE", trainee, show_professional_experience_sheet=True))
+                receipts = page.get_element_by_id("pj-receipts")
+                self.assertEqual(receipts.xpath('./details/@id'), ["doc_cv", "doc_professional_experience_sheet"])
+                cv, sheet = receipts.xpath('./details')
+                self.assertEqual(sheet.xpath('./summary/*/@class'), cv.xpath('./summary/*/@class'))
+                self.assertNotIn("open", sheet.attrib)
+                self.assertEqual(sheet.xpath('normalize-space(summary/*[@class="docrow-summary-status"])'), expected)
+                self.assertIn("Elle ne peut plus être modifiée.", sheet.text_content())
+                self.assertFalse(page.xpath('//*[@data-pro-sheet-open or @class="pro-sheet-launch-icon"]'))
+
+    def test_standalone_experience_keeps_hidden_documents_private(self):
+        trainee = dict(public_hide_docs=True, documents=[dict(key="cv", label="CV", file="hidden.pdf")])
+        page = html.fromstring(render("A3P", trainee, show_professional_experience_sheet=True))
+        self.assertEqual(page.xpath('//*[@data-doc-required]/@id'), ["doc_professional_experience_sheet"])
+        self.assertFalse(page.xpath('//*[@id="doc_cv" or contains(@href, "hidden.pdf")]'))
+        self.assertEqual(len(page.xpath('//details[@id="doc_professional_experience_sheet"]//button[@data-pro-sheet-open]')), 1)
+        self.assertFalse(page.xpath('//*[@id="pj-sent" or @class="pro-sheet-launch-icon"]'))
+
+    def test_vae_supplements_do_not_hide_old_files_or_duplicate_the_livret(self):
+        trainee = dict(scotia_complementary_documents_review_status="complement_documents_new_expected",
+                       documents=[dict(key="complementary_documents", label="Compléments", file="old.pdf"),
+                                  dict(key="livret_2", label="Livret 2"),
+                                  dict(key="prerequis_interview_sheet", label="Entretien")])
+        page = html.fromstring(render("DIRIGEANT VAE", trainee))
+        actions = page.get_element_by_id("pj-actions")
+        self.assertEqual(actions.xpath('./details/@id'), ["doc_complementary_documents"])
+        self.assertIn("Nouveaux compléments attendus", actions.text_content())
+        self.assertTrue(actions.xpath('.//form[@data-max-files="0"]/input[@multiple]'))
+        self.assertIn("/espace/test/download/old.pdf", actions.xpath(".//a/@href"))
+        self.assertFalse(page.xpath('//*[@id="doc_livret_2" or @id="doc_prerequis_interview_sheet"]'))
+
+
 class TraineePortalTests(unittest.TestCase):
     def setUp(self):
         import tempfile
