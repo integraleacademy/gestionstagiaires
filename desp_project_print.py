@@ -84,9 +84,8 @@ def _title(page, data):
     return data
 
 
-def _credit(page, data):
+def _credit(page, data, links):
     """Keep a wrapped photo credit and its links together above the slide edge."""
-    links = page.get_links()
     bottom = page.rect.height
     if page.rotation or not any(link["uri"].startswith("https://creativecommons.org/licenses/")
                                 and link["from"].y0 < bottom < link["from"].y1 < bottom + 10
@@ -105,13 +104,14 @@ def _credit(page, data):
     if len(group) < 2 or not bottom < max(link["from"].y1 for link in group) < bottom + 10:
         return data
     dy = bottom - 2 - max(link["from"].y1 for link in group)
+    # Some PDFs store annotations inline (xref 0). Move their copies in
+    # memory and insert them once on the final sheet, never on the source.
     for link in group:
         link["from"] += (0, dy, 0, dy)
-        page.update_link(link)
     return data[:frame.start(2)] + b"%.6f" % ((y + dy) / .75) + data[frame.end(2):]
 
 
-def _presentation(page):
+def _presentation(page, links):
     doc = page.parent
     refs = page.get_contents()
     if len(refs) != 1:
@@ -121,7 +121,7 @@ def _presentation(page):
             or re.search(rb"\bBI\s", data)):
         return
     original = data
-    data = _credit(page, data)
+    data = _credit(page, data, links)
     if page.number == 0:
         data = _title(page, data)
     data, count = _PATTERN.subn(_path_units, data)
@@ -279,7 +279,7 @@ def _layout(src):
         index += 1
 
 
-def _place(out, src, regions):
+def _place(out, src, regions, page_links):
     """One A4 sheet, including rotated input and clickable source links."""
     page = src[regions[0][0]]
     if regions[0][1] is None:
@@ -307,7 +307,7 @@ def _place(out, src, regions):
     y = _MARGIN + (available - w * aspect) / 2
     for index, box, rotated, turn in blocks:
         page = src[index]
-        links = [(link["from"] * page.derotation_matrix, link["uri"]) for link in page.get_links()]
+        links = [(link["from"] * page.derotation_matrix, link["uri"]) for link in page_links[index]]
         if turn:
             page.set_rotation(0)
         h = w * rotated.height / rotated.width
@@ -327,15 +327,16 @@ def _place(out, src, regions):
 def _print_copy(raw):
     with _lock:
         with fitz.open(stream=raw, filetype="pdf") as src, fitz.open() as out:
-            if src.is_form_pdf or any(next(p.annots(), None) is not None
-                                      or any(l["kind"] != fitz.LINK_URI for l in p.get_links())
-                                      for p in src):
+            if src.is_form_pdf or any(next(p.annots(), None) is not None for p in src):
+                return None
+            page_links = [p.get_links() for p in src]
+            if any(link["kind"] != fitz.LINK_URI for links in page_links for link in links):
                 return None
             for page in src:
                 if page.rect.width > page.rect.height:
-                    _presentation(page)
+                    _presentation(page, page_links[page.number])
             for sheet in _layout(src):
-                _place(out, src, sheet)
+                _place(out, src, sheet, page_links)
             if len(out) < len(src):
                 raise _UncertainLayout
             return out.tobytes(garbage=2, deflate=True)
