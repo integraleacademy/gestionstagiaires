@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from lxml import html
 from PIL import Image
 from pypdf import PdfReader
 from reportlab.lib.pagesizes import A4, landscape
@@ -216,8 +217,18 @@ class DespBulkDiplomaTests(unittest.TestCase):
         public_page = self.client.get("/espace/public-jean")
         self.assertEqual(public_page.status_code, 200)
         public_html = public_page.get_data(as_text=True)
-        self.assertIn("Télécharger mon diplôme DESP", public_html)
-        self.assertIn(f"/espace/public-jean/download/{token}", public_html)
+        page = html.fromstring(public_html)
+        launch, = page.xpath('//*[@id="cours"]//a[@data-diploma-launch]')
+        self.assertEqual(launch.text_content().strip(), "Consulter mon diplôme DESP")
+        view, = page.xpath('//dialog[@id="diploma-celebration"]//a[@class="diploma-view"]')
+        expected_url = f"/espace/public-jean/download/{token}"
+        self.assertEqual(launch.get("href"), expected_url)
+        self.assertEqual(view.get("href"), expected_url)
+        with self.client.get(view.get("href")) as diploma:
+            self.assertEqual(diploma.status_code, 200)
+            self.assertEqual(diploma.mimetype, "application/pdf")
+            with open(os.path.join(self.temp_dir.name, token), "rb") as stored:
+                self.assertEqual(diploma.data, stored.read())
 
     def test_diploma_is_persisted_before_notifications_are_sent(self):
         photo_token = self._create_identity_photo()
