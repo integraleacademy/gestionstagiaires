@@ -19,6 +19,8 @@ def frdate(value):
 def route(endpoint, **kwargs):
     if endpoint == "static":
         return "/static/" + kwargs["filename"]
+    if endpoint == "public_download_file":
+        return f"/espace/{kwargs['token']}/download/{kwargs['file_token']}"
     return "/" + endpoint
 
 
@@ -71,6 +73,41 @@ class TraineeSpaceTests(unittest.TestCase):
                 self.assertEqual(len(page.xpath('//*[@id="doc_photo"]')),int(training!="VTC"))
                 self.assertTrue(page.xpath('//*[@id="agenda"]//*[@id="formationTitle"]'))
                 self.assertEqual(bool(page.xpath('//*[@id="etapes-vae"]')),training=="DIRIGEANT VAE")
+
+    def test_diploma_celebration_opens_the_current_courses_original_file(self):
+        for training, panel, diploma, expected in [
+            ("APS", "documents", {"diplome": "deliverables/aps.pdf"}, "deliverables/aps.pdf"),
+            ("DIRIGEANT initial", "documents", {"diplome": "desp.pdf"}, "desp.pdf"),
+            ("DIRIGEANT VAE", "cours", {"parchemin": "vae.pdf", "diplome": "old.pdf"}, "vae.pdf"),
+            ("DIRIGEANT VAE", "cours", {"diplome": "desp.pdf"}, "desp.pdf"),
+        ]:
+            with self.subTest(training=training, expected=expected):
+                trainee = dict(deliverables=dict(diploma, carte_sst="sst.pdf", attestation_fin_formation="fin.pdf"))
+                page = html.fromstring(render(training, trainee, token="selected-course"))
+                launch, = page.xpath('//a[@data-diploma-launch]')
+                self.assertTrue(launch.xpath(f'ancestor::*[@id="{panel}"]'))
+                dialog, = page.xpath('//dialog[@id="diploma-celebration" and not(@open)]')
+                self.assertIn("Inès", dialog.get_element_by_id("diploma-title").text_content())
+                view, = dialog.xpath('.//a[@class="diploma-view"]')
+                for link in (launch, view):
+                    self.assertEqual(link.get("href"), "/espace/selected-course/download/" + expected)
+                    self.assertEqual(link.get("target"), "_blank")
+                review, = dialog.xpath('.//a[@class="diploma-review"]')
+                self.assertEqual(review.get("href"), "https://g.page/r/CZ0Ug-feyXjHEAE/review")
+                self.assertEqual(review.get("target"), "_blank")
+                self.assertIn("noreferrer", review.get("rel").split())
+
+    def test_no_diploma_invitation_for_pending_or_other_documents(self):
+        for training, files in [("APS", {"carte_sst": "sst.pdf", "attestation_fin_formation": "fin.pdf"}),
+                                ("DIRIGEANT VAE", {"attestation_recevabilite": "step3.pdf"}),
+                                ("VTC", {"diplome": "hidden.pdf"})]:
+            page = html.fromstring(render(training, dict(deliverables=files)))
+            self.assertFalse(page.xpath('//*[@data-diploma-launch or @id="diploma-celebration"]'))
+            self.assertFalse(page.xpath('//script[contains(@src, "trainee-diploma")]'))
+
+    def test_diploma_greeting_without_a_first_name(self):
+        page = html.fromstring(render("A3P", dict(deliverables={"diplome": "a.pdf"}, first_name=" ")))
+        self.assertEqual(page.get_element_by_id("diploma-title").text_content().split(), ["Félicitations", "!"])
 
     def test_reduced_vtc_and_estimated_day(self):
         for offer in ["practice","vehicle"]:
