@@ -3,15 +3,8 @@
   <canvas class="diploma-fireworks" aria-hidden="true"></canvas>
   <div class="diploma-frame">
     <div class="diploma-header">
-      <div class="diploma-brand">
-        <svg viewBox="0 0 100 96" fill="currentColor" aria-hidden="true">
-          <!-- Oiseau de l’accueil Intégrale Academy -->
-          <path d="M24.5 94.9C24.6 94.9 26.1 94.2 27.9 93.5C41.9 87.9 54.6 78.5 62.2 67.9C65.4 63.4 69.3 55.5 70.7 50.5C71.3 48.5 71.8 46.5 71.8 46.1C71.8 45.5 71 45.3 67.1 44.7C48.6 41.9 31.6 34.1 20.4 23.4C14.1 17.5 8.8 9.9 6.2 3.4L5.4 1.1 7.9 3.4C14.2 9 19.2 13.2 23.4 16.1C44.5 31.1 66.1 38.3 84.9 36.6C87.8 36.3 90.2 36.2 90.3 36.3C90.6 36.5 89 42.9 87.7 46.9C82.8 61.8 73.6 74.2 61.5 82.3C51.3 89.2 41.2 92.7 26 94.9C25.1 95 24.4 95 24.5 94.9Z"/>
-          <path d="M31.4 82.5C37.3 76.2 42.2 68.3 44.8 61C45.5 59.1 46 57.5 45.9 57.5C45.9 57.5 43.9 56.7 41.5 55.7C23 48.5 8.8 36.1 2.9 21.8C1.8 19.1 0.2 14.2 0.6 14.6C0.7 14.7 1.9 16.3 3.3 18.3C16 35.4 36.6 47.4 58.2 50.3L62.2 50.8 61.4 52.8C57.6 62.5 50 72.4 41.5 78.8C38.5 81 29.5 86 28.5 86C28.3 86 29.6 84.4 31.4 82.5Z"/>
-          <path d="M75.3 30.7C72.3 30.2 64.2 28.3 63.5 27.8C62.7 27.3 65.3 24.3 68.6 21.8C73.9 17.7 79.4 16 86.1 16.3C90.9 16.6 94.3 17.5 97.4 19.6L99.6 21 98.4 21.2C95.5 21.8 93.4 24 92.5 27.6C92 29.3 91.7 29.7 90.5 30.2C88.7 31 79.1 31.3 75.3 30.7Z"/>
-        </svg>
-        <span>Intégrale <b>Academy</b></span>
-      </div>
+      <img class="diploma-brand" src="{{ url_for('static', filename='parcours-alternance/logo.png') }}"
+           alt="Intégrale Academy" width="180" height="54">
       <button type="button" class="diploma-close" aria-label="Fermer">
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 4 12 12M4 16 16 4"/></svg>
       </button>
@@ -28,12 +21,12 @@
           <path d="M68 0q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8M47 10q.5 4 5 5-4.5 1-5 5-1-4-5-5 4-1 5-5M89 10q.5 4 5 5-4.5 1-5 5-1-4-5-5 4-1 5-5"/>
         </svg>
         <h2 id="diploma-title" tabindex="-1" autofocus>Félicitations{% if first %}, <span>{{ first }}&nbsp;!</span>{% else %}&nbsp;!{% endif %}</h2>
-        <p id="diploma-message">Toute l’équipe d’Intégrale&nbsp;Academy est fière de vous.</p>
+        <p id="diploma-message">Toute l'équipe Intégrale Academy vous remercie pour votre confiance.</p>
       </div>
       <div class="diploma-invitation">
         <div class="diploma-divider" aria-hidden="true">✦</div>
         <p id="diploma-question">Quelques mots sur votre formation&nbsp;?</p>
-        <p class="diploma-detail">Votre avis aidera les futurs stagiaires à faire leur choix.</p>
+        <p class="diploma-detail">Prenez quelques instants pour partager votre expérience sur Google.</p>
         <div class="diploma-actions">
           <a class="diploma-review" href="https://g.page/r/CZ0Ug-feyXjHEAE/review"
              rel="noopener noreferrer" target="_blank">

@@ -52,7 +52,7 @@ html:has(#diploma-celebration[open]) { overflow: hidden; zoom: 1; }
   padding: max(16px, 3.5vh, env(safe-area-inset-top)) max(var(--edge), env(safe-area-inset-right))
     max(26px, 8vh, env(safe-area-inset-bottom)) max(var(--edge), env(safe-area-inset-left));
 }
-.diploma-header, .diploma-brand, .diploma-actions, .diploma-actions a, .diploma-divider {
+.diploma-header, .diploma-actions, .diploma-actions a, .diploma-divider {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -60,14 +60,10 @@ html:has(#diploma-celebration[open]) { overflow: hidden; zoom: 1; }
 }
 .diploma-header { justify-content: space-between; }
 .diploma-brand {
-  font-size: clamp(14px, 1.3vw, 20px);
-  font-weight: 700;
-  letter-spacing: .075em;
-  line-height: 1.1;
-  text-transform: uppercase;
+  width: clamp(150px, 16vw, 232px);
+  max-width: calc(100% - 60px);
+  height: auto;
 }
-.diploma-brand svg { width: 2.45em; color: var(--gold); }
-.diploma-brand b { display: block; color: var(--gold); font-size: .73em; letter-spacing: .32em; }
 #diploma-celebration .diploma-close {
   display: grid;
   place-items: center;
