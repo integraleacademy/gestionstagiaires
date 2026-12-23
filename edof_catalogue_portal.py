@@ -1081,6 +1081,12 @@ class Catalogue:
                 result.append(record)
         return result
 
+    def needs_registration(self, row):
+        # The planning also displays ongoing courses. EDOF may keep their
+        # registrations open after the first day, even through the last day.
+        return (row["registration"] == "unknown" and row["state"] not in ("archivee", "brouillon")
+                and bool(row["start"]) and (row["end"] or row["start"]) >= self.today)
+
     def expand(self, row, parent=None):
         kind, ref = row["kind"], row["ref"]
         def children(v):
@@ -1173,13 +1179,13 @@ class Catalogue:
         if kind=="action" and self.operation=="check" and (parent,ref) in self.by_action:
             # A catalogue GET can contain all dates but no registration flags.
             # Reveal additional cards only under this verified action, and only
-            # while there are upcoming, unverified sessions outside the window.
+            # while there are ongoing or upcoming sessions outside the window.
             entries = self.by_action[(parent,ref)]
             for _ in range(20):
                 seen = {r["ref"] for r in result}
                 if (len(entries) != row["count"] or not seen or not seen <= entries.keys()
                         or len(seen) != len(result) or time.monotonic() > self.deadline - 45
-                        or not any(k not in seen and e["start"] >= self.today and e["registration"] == "unknown"
+                        or not any(k not in seen and self.needs_registration(e)
                                    for k,e in entries.items())):
                     break
                 matches = [a for a in self.children(view,"offer",parent) if a["ref"]==ref]
@@ -1422,8 +1428,7 @@ class Catalogue:
                         valid.add(fingerprint)
                         if not row["start"]:
                             complete = False
-                        if (row["registration"] == "unknown" and row["state"] not in ("archivee","brouillon")
-                                and row["start"] >= self.today and fingerprint not in self.conflicts
+                        if (self.needs_registration(row) and fingerprint not in self.conflicts
                                 and (not target or target["ref"] == item["ref"])):
                             row["registration"] = self.registration_menu(item)
                         if target and target["ref"] == item["ref"]:

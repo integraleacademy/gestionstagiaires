@@ -1006,8 +1006,9 @@ def test_session_registration_badges(caption,expected):
     assert row["registration"]==expected
 
 
-@pytest.mark.parametrize("inline", [False, True], ids=["floating-menu", "edof-session-cards"])
-def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_any_action(tmp_path, inline):
+@pytest.mark.parametrize("inline,as_of", [(False,None), (True,None), (True,"2099-02-15")],
+                         ids=["floating-menu", "edof-session-cards", "last-day-on-next-page"])
+def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_any_action(tmp_path, inline, as_of):
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
         try:
@@ -1080,11 +1081,17 @@ def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_an
         page.route("**/*",handle)
         page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
         check = portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        if as_of:
+            check.today = as_of
         page.on("response",check.capture)
         assert check.run()=="catalogue_ready", check.metrics()
-        assert {r["ref"]:r["registration"] for r in vault.get(jobs.SNAPSHOT)["rows"]} == {
-            "S26":"open", "S27":"closed", "S28":"open"
-        }, check.metrics()
+        expected = {"S26":"open", "S27":"closed", "S28":"open"}
+        if as_of:
+            # Only S28 is still in progress. Do not read historical menus
+            # or count this last-day session among the upcoming dates.
+            expected.update(S26="unknown", S27="unknown")
+            assert sum(check.diag["upcoming_registrations"].values()) == 0
+        assert {r["ref"]:r["registration"] for r in vault.get(jobs.SNAPSHOT)["rows"]} == expected, check.metrics()
         assert history==["GET"]*3 and not check.sent and not check.armed
         if inline:
             assert check.diag.get("registration_expansions")==1
