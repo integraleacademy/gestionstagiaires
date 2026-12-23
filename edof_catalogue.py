@@ -393,6 +393,10 @@ def register(app, store):
                 AND operation='check' ORDER BY created DESC LIMIT 1""").fetchone()
         public = [{**{k: row[k] for k in ("offer", "action", "ref", "course", "city", "start", "end", "state", "registration")},
                    "key": key(row)} for row in snap.get("rows", [])]
+        from edof_public_cpf import report
+        pending = events and events[0]["code"] in ("queued", "running", "catalogue_uncertain")
+        cpf = report(store, snap, allow_start=not pending) if active["provider"] == "integrale" else {}
         return jsonify(version=snap.get("version", ""), checked=snap.get("checked"), online=online,
+                       cpf=cpf,
                        create_supported=True, daily_check=audit(automatic) if automatic else None,
                        complete=bool(snap.get("complete")), rows=public, history=events)

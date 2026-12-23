@@ -17,3 +17,11 @@ Une intervention concerne une seule session du catalogue. Avant envoi, le naviga
 Pour créer une session, choisir une fiche modèle de la même action dans le même centre. Le contrôle doit être complet et récent. Le navigateur vérifie la liste de l’action, ouvre le formulaire de duplication, renseigne un nouvel identifiant et les dates du planning, conserve les coordonnées d’inscription et la garantie du modèle puis efface les précisions facultatives de la session précédente. L’ouverture aux inscriptions reste une opération séparée. Le succès exige de retrouver les deux fiches, avec le modèle inchangé. Une fiche incertaine exige un contrôle humain.
 
 Pour contrôler l’intégration, exécuter `python -m pytest -q tests/test_edof_catalogue.py tests/test_edof_catalogue_create.py` avec Chromium. Le test utilise un portail simulé et intercepte toutes les requêtes. Les journaux `EDOF_CATALOGUE` indiquent les étapes et les compteurs sans contenu des fiches.
+
+### Disponibilité sur Mon Compte Formation
+
+Le service de production ouvre une fenêtre anonyme distincte au premier relevé demandé par le planning. Il consulte une fois chaque couple offre et action du catalogue encore en cours ou à venir. Il utilise uniquement le bouton « Choisir une session » et les dates proposées sur la fiche publique de l’établissement. Aucun compte de candidat, dossier, identifiant de connexion ou clic d’inscription n’intervient.
+
+Le résultat du contrôle public est chiffré séparément et associé à la version du relevé EDOF. Une lecture sur une version différente attend la fin de la minute de regroupement entre deux lectures. Le contrôle est renouvelé lors de la consultation d’une nouvelle version ou après six heures. Un incident sur la fiche publique ne bloque aucune lecture EDOF et ne déclenche aucune création ni modification. Une liste incomplète ne suffit pas pour conclure à l’absence d’une date. Une date proposée ne garantit pas de place libre.
+
+Les tests hors ligne sont dans `tests/test_edof_public_cpf.py`.
