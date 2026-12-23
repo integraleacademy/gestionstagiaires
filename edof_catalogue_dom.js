@@ -90,6 +90,16 @@
   const further = controls.filter(e => nav(e) && captions(e).some(s =>
     /^(?:(?:voir|afficher|charger|montrer) (?:les? )?(?:\d+ )?(?:plus de |davantage de |autres |toutes les )?sessions(?: suivantes| supplementaires)?|sessions suivantes|(?:voir|afficher|charger) (?:plus|la suite))(?:\s*\(\d+\))?$/.test(s)));
   for (const e of further) {
+    // On the expanded EDOF card, the count moves below the sessions.
+    // Its header can now look like a session due to the modification date.
+    const action = e.closest('article.action.card');
+    if (action) {
+      const owner = hits.filter(h=>h.closest('article.action.card')===action && !h.closest('article.session'));
+      if (owner.length===1 && !e.closest('article.session') &&
+          (owner[0].compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))
+        e.setAttribute('data-ia-edof-more',owner[0].getAttribute('data-ia-edof-hit'));
+      continue;
+    }
     for(let p=e.parentElement;p && p!==document.body;p=p.parentElement) {
       const inside = records.filter(r=>p.contains(hits[r.i]));
       if(!inside.length || inside.every(r=>r.kind==='session')) continue;
@@ -107,7 +117,7 @@
      || (e.closest(pages) && captions(e).some(s=>/^(?:>|›|→|chevron_right|keyboard_arrow_right|navigate_next|next)$/.test(s)))));
   const numbered = controls.filter(e => nav(e) && e.closest(pages) &&
     captions(e).some(s=>s===String(pageNumber+1) || s==='page '+(pageNumber+1)));
-  const more = controls.filter(e => nav(e) && hits.length &&
+  const more = controls.filter(e => nav(e) && !e.hasAttribute('data-ia-edof-more') && hits.length &&
     (hits.at(-1).compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
     captions(e).some(s=>/^(?:voir|afficher|charger|montrer)\s+(?:les?\s+)?(?:\d+\s+)?(?:plus|davantage|la suite|(?:offres|formations|resultats) suivant(?:e)?s)(?: (?:de |d'|d’)?(?:formations|offres|resultats))?(?:\s*(?:\(\d+\)|\+|…|\.{3}))?$/.test(s)));
   let next = numbered.length===1 ? numbered : directed.length ? directed : more;

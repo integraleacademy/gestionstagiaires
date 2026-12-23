@@ -10,8 +10,14 @@
   if (!hit || !visible(menu) || !visible(hit)) return null;
   const id = /\b(?:id|identifiant(?: interne)?)\s*:\s*([^\s|•]+)/i.exec(hit.innerText);
   if (!id || id[1] !== ref) return null;
-  let card;
-  for (let p = hit; p && p !== document.body; p = p.parentElement) {
+  // EDOF renders the options of *every* session at once, including the
+  // collapsed dropdowns. Use the owning session, never the surrounding
+  // action or a sibling's registration command.
+  const session = hit.closest('article.session.card');
+  if (session && (menu.closest('article.session.card') !== session ||
+      session.querySelectorAll('[data-ia-edof-hit]').length !== 1)) return null;
+  let card = session;
+  for (let p = hit; !session && p && p !== document.body; p = p.parentElement) {
     if (p.querySelectorAll('[data-ia-edof-hit]').length > 1) break;
     if (p.contains(menu)) card = p;
   }
@@ -20,8 +26,10 @@
   if (menu.closest('a[href]:not([href="#"]),[type=submit],form button:not([type=button])')) return null;
   const controls = 'button,a,[role=menuitem],[role=option],mat-option,li,.dropdown-item,[mat-menu-item]';
   const actions = [];
-  for (const e of document.querySelectorAll(controls)) {
+  for (const e of (session || document).querySelectorAll(controls)) {
     if (!visible(e) || e.contains(menu) || e === menu || e.innerText?.length > 150) continue;
+    if (session && (e.closest('article.session.card') !== session ||
+        !e.matches('.dropdown__list a.dropdown__list__item, [role=menuitem], [role=option], button'))) continue;
     const text = clean(e.innerText || e.getAttribute('aria-label') || e.title);
     const match = /^(?:lock open |lock |event available |event busy |visibility off |visibility )?(ouvrir|fermer) (?:(?:la |cette )?session )?(?:a l |aux |les |l )inscriptions?$/.exec(text);
     if (!match) continue;

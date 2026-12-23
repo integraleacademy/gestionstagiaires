@@ -1006,7 +1006,8 @@ def test_session_registration_badges(caption,expected):
     assert row["registration"]==expected
 
 
-def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_any_action(tmp_path):
+@pytest.mark.parametrize("inline", [False, True], ids=["floating-menu", "edof-session-cards"])
+def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_any_action(tmp_path, inline):
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
         try:
@@ -1036,6 +1037,34 @@ def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_an
           document.body.insertAdjacentHTML('beforeend','<div role="menu"><button onclick="closeOne()">'+verb+' à l’inscription</button></div>')
         }
         function unused() {""")
+        if inline:
+            doc = HTML.split('function actions() {')[0] + """
+            function actions() {
+              document.querySelector('#actions').innerHTML =
+                '<article class="action card"><header><a>ID : PUGET</a> Active</header><div>Puget-sur-Argens '+
+                '<p>Opérations</p>Dernière modification : 23 décembre 2026</div>'+
+                '<div id="sessions"></div><button onclick="sessions()">3 sessions programmées</button></article>'
+            }
+            function card(ref,month,cmd) {
+              return `<article class="session card">
+                <div><a>03 ${month} au 15 ${month}</a><p>ID&nbsp;: <span>${ref}</span></p></div>
+                <div>Active (La session est garantie)
+                  <span class="dropdown__title"><p>Opérations</p>arrow_drop_down</span>
+                  <ul class="dropdown__list"><li><a href="#" class="dropdown__list__item"
+                    onclick="closeOne()"><span>${cmd} À l'inscription</span></a></li></ul></div></article>`
+            }
+            async function sessions() {
+              await fetch('"""+BASE+"""trainings/SSIAP1/actions/PUGET/sessions')
+              document.querySelector('#sessions').innerHTML =
+                card('S26','janvier 2098','Fermer')+card('S27','janvier 2099','Ouvrir')+
+                '<button class="accordion__title" onclick="moreDates(this)">Afficher plus de sessions</button>'
+            }
+            function moreDates(btn) {
+              btn.remove()
+              document.querySelector('#sessions').insertAdjacentHTML('beforeend',card('S28','février 2099','Fermer'))
+            }
+            function closeOne() { fetch('"""+TARGET+"""/close',{method:'PUT'}) }
+            </script>"""
         def handle(route):
             history.append(route.request.method)
             url = route.request.url
@@ -1057,4 +1086,7 @@ def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_an
             "S26":"open", "S27":"closed", "S28":"open"
         }, check.metrics()
         assert history==["GET"]*3 and not check.sent and not check.armed
+        if inline:
+            assert check.diag.get("registration_expansions")==1
+            assert not check.diag.get("registration_menus")
         browser.close()
