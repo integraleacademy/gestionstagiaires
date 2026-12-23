@@ -2988,6 +2988,8 @@ body.vae-analysis-filter-active #traineesTable .mini-btn{
       if (cnapsSpan) {
         cnapsSpan.textContent = statut;
         applyCnapsBadge(cnapsSpan);
+        cnapsSpan.title = res.cnaps_message || "";
+        if(!automatic && res.cnaps_message) alert(res.cnaps_message);
         refreshCnapsAcceptedCount();
       }
       if (hostingSpan) {
