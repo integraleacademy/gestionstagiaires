@@ -21,6 +21,7 @@ ROW = {"nom": "DU TEST", "prenom": "Jean-Louis", "statut_cnaps": "TRANSMIS",
 def registration(tmp_path, monkeypatch):
     path = tmp_path / "data.json"
     monkeypatch.setattr(legacy, "DATA_FILE", str(path))
+    (tmp_path / "backups").mkdir()
     monkeypatch.setattr(legacy, "BACKUP_DIR", str(tmp_path / "backups"))
     person = {"id": "T", "last_name": "DU TEST", "first_name": "Jean", "birth_date": "01/02/2000",
               "email": "jl@example.test", "cnaps": "INCONNU"}
