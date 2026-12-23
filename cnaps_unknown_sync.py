@@ -1,4 +1,4 @@
-"""Rapprochement prudent des statuts CNAPSV3 pour la page « CNAPS inconnu ».
+"""Rapprochement des demandes CNAPSV3 avec les inscriptions de Gestion Stagiaires.
 
 Les données ne sont jamais réécrites si l'identité est incertaine. L'API CNAPS
 utilisée est en lecture seule : aucune relance de dossier n'est déclenchée.
@@ -8,6 +8,9 @@ from datetime import datetime
 from functools import wraps
 import re
 import unicodedata
+
+from campus import INTEGRALE_PARTNER_ID
+from campus.identity import _birth_to_ddmmyyyy
 
 
 PAGE_PATH = "/admin/sessions/cnaps-inconnu"
@@ -30,7 +33,8 @@ def _date(value):
 
 
 def _email(value):
-    return str(value or "").strip().casefold()
+    value = str(value or "").strip().casefold()
+    return value if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value) else ""
 
 
 def _status(value):
@@ -54,7 +58,7 @@ def _training(value):
     value = _normalized(value)
     if "a3p" in value or "protectionphysique" in value or "protectionrapprochee" in value:
         return "A3P"
-    if value == "aps" or "preventionetsecurite" in value or "securiteprivee" in value:
+    if value.startswith("aps") or "preventionetsecurite" in value or "securiteprivee" in value:
         return "APS"
     return ""
 
@@ -64,61 +68,96 @@ def _candidate(item):
         "nom": item.get("last_name") or "",
         "prenom": item.get("first_name") or "",
         "email": item.get("email") or "",
-        "date_naissance": item.get("birth_date") or "",
+        "date_naissance": item.get("birth_date") or item.get("date_naissance") or "",
         "formation": item.get("training_type") or "",
         "session_date": item.get("date_start") or "",
+        "nub": item.get("nub") or "",
     }
 
 
-def _verified_status(candidate, source_rows):
-    """Exige nom + prénom et une concordance positive date de naissance/email."""
-    surname = _normalized(candidate.get("nom"))
-    firstname = _normalized(candidate.get("prenom"))
-    birth = _date(candidate.get("date_naissance"))
-    email = _email(candidate.get("email"))
-    if not surname or not firstname or not (birth or email):
-        return None
-    matches = []
-    for item in source_rows:
-        if not isinstance(item, dict):
-            continue
-        if _normalized(item.get("nom")) != surname or _normalized(item.get("prenom")) != firstname:
-            continue
-        candidate_training = _training(candidate.get("formation"))
-        source_training = _training(item.get("formation"))
-        if candidate_training and source_training and candidate_training != source_training:
-            continue
-        remote_birth = _date(item.get("date_naissance"))
-        remote_email = _email(item.get("email"))
-        birth_matches = bool(birth and remote_birth and birth == remote_birth)
-        email_matches = bool(email and remote_email and email == remote_email)
-        if birth and remote_birth and not birth_matches:
-            continue
-        if email and remote_email and not email_matches and not birth_matches:
-            continue
-        if not (birth_matches or email_matches):
-            continue
-        status = _status(item.get("statut_cnaps"))
-        if status:
-            matches.append((item, status))
-    if not matches:
-        return None
+def _birth(value):
+    raw = str(value or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}[T ]", raw):
+        raw = raw[:10]
+    return _birth_to_ddmmyyyy(raw)
 
-    # Plusieurs demandes pour une même personne peuvent concerner des sessions
-    # distinctes. On ne choisit jamais arbitrairement une demande contradictoire.
+
+def _given_names(value):
+    plain = "".join(c for c in unicodedata.normalize("NFKD", str(value or "")).casefold()
+                    if not unicodedata.combining(c))
+    return tuple(re.findall(r"[^\W_]+", plain))
+
+
+def _compatible_names(candidate, row):
+    surname = _normalized(candidate.get("nom"))
+    if not surname or surname != _normalized(row.get("nom")):
+        return False
+    left, right = candidate.get("prenom"), row.get("prenom")
+    if _normalized(left) and _normalized(left) == _normalized(right):
+        return True
+    # The shorter spelling must be a prefix composed of whole given names.
+    # Jean / Jean-Louis is possible. Jean / Jeanne and Jean-Paul / Jean-Louis are not.
+    a, b = _given_names(left), _given_names(right)
+    common = min(len(a), len(b))
+    return bool(common and len(a[0]) > 1 and a[:common] == b[:common])
+
+
+def select_request(candidate, source_rows, *, require_proof=True):
+    """Choose one compatible request before looking at its status or NUB."""
+    email = _email(candidate.get("email"))
+    birth = _birth(candidate.get("date_naissance"))
+    family = _training(candidate.get("formation"))
+    matches = []
+    for row in source_rows:
+        if not isinstance(row, dict) or not _compatible_names(candidate, row):
+            continue
+        remote_family = _training(row.get("formation"))
+        if family and remote_family and family != remote_family:
+            continue
+        remote_birth = _birth(row.get("date_naissance"))
+        remote_email = _email(row.get("email"))
+        if candidate.get("date_naissance") and row.get("date_naissance") and (not birth or birth != remote_birth):
+            continue
+        if candidate.get("email") and row.get("email") and (not email or email != remote_email):
+            continue
+        if candidate.get("nub") and row.get("nub") and candidate["nub"] != row["nub"]:
+            continue
+        exact = _normalized(candidate["prenom"]) == _normalized(row["prenom"])
+        confirmed = (birth and birth == remote_birth) or (email and email == remote_email)
+        if not confirmed and (require_proof or not exact):
+            continue
+        matches.append(row)
+
+    # A shared family address must not collapse distinct identities. Only the
+    # session may distinguish successive applications by the same person.
     if len(matches) > 1:
-        date_start = _date(candidate.get("session_date"))
-        if date_start:
-            same_session = [(item, status) for item, status in matches if _date(item.get("session_date")) == date_start]
-            if same_session:
-                matches = same_session
-        family = _training(candidate.get("formation"))
-        if family and len(matches) > 1:
-            same_training = [(item, status) for item, status in matches if _training(item.get("formation")) == family]
-            if same_training:
-                matches = same_training
-    statuses = {status for _, status in matches}
-    return next(iter(statuses)) if len(statuses) == 1 else None
+        for field, normalize in (("prenom", _normalized), ("date_naissance", _birth),
+                                 ("email", _email), ("nub", _normalized)):
+            if len({v for row in matches if (v := normalize(row.get(field)))}) > 1:
+                return None
+        start = _date(candidate.get("session_date"))
+        if start:
+            same = [row for row in matches if _date(row.get("session_date")) == start]
+            matches = same or matches
+        if family:
+            same = [row for row in matches if _training(row.get("formation")) == family]
+            matches = same or matches
+    return matches[0] if len(matches) == 1 else None
+
+
+def request_status(row):
+    return _status(row.get("statut_cnaps")) if row else None
+
+
+def verified_status(candidate, source_rows, *, require_proof=True):
+    return request_status(select_request(candidate, source_rows, require_proof=require_proof))
+
+
+def fetch_requests(candidate):
+    # CNAPSV3's authenticated review mode also returns expanded given names
+    # when there is no exact match. Never send local email or birth date.
+    from bts_cnaps_tracking_api import fetch_tracking_requests
+    return fetch_tracking_requests({"nom": candidate["nom"], "prenom": candidate["prenom"]}, include_review=True)
 
 
 def _lookup(item, fetcher):
@@ -126,17 +165,28 @@ def _lookup(item, fetcher):
     source_rows = fetcher(candidate)
     if not isinstance(source_rows, list):
         raise ValueError("Réponse de suivi CNAPS invalide")
-    return _verified_status(candidate, source_rows)
+    return verified_status(candidate, source_rows)
 
 
-def sync_unknown_statuses(legacy, fetcher=None):
+def sync_unknown_statuses(legacy, fetcher=None, *, cursor=None):
     """Ne modifie que les statuts encore inconnus, sans toucher aux autres champs."""
     if fetcher is None:
-        from bts_cnaps_tracking_api import fetch_tracking_requests
-        fetcher = fetch_tracking_requests
+        fetcher = fetch_requests
     data = legacy.load_data()
-    pending = legacy._collect_cnaps_unknown_trainees(data)
-    checked = pending[:MAX_CHECKS_PER_PAGE]
+    internal = {str(s.get("id")) for s in data.get("sessions", []) if isinstance(s, dict)
+                and (s.get("partner_id") or INTEGRALE_PARTNER_ID) == INTEGRALE_PARTNER_ID}
+    pending = [row for row in legacy._collect_cnaps_unknown_trainees(data)
+               if str(row.get("session_id")) in internal]
+    # Do not let the first unresolved names block all later registrations.
+    offset = int((cursor or {}).get("cnaps_unknown_offset", 0))
+    if not 0 <= offset < len(pending):
+        offset = 0
+    checked = (pending[offset:] + pending[:offset])[:MAX_CHECKS_PER_PAGE]
+    if cursor is not None:
+        if len(pending) > MAX_CHECKS_PER_PAGE:
+            cursor["cnaps_unknown_offset"] = (offset + len(checked)) % len(pending)
+        else:
+            cursor.pop("cnaps_unknown_offset", None)
     result = {"checked": len(checked), "updated": 0, "errors": 0,
               "remaining": max(0, len(pending) - len(checked))}
     if not checked:
@@ -157,7 +207,7 @@ def sync_unknown_statuses(legacy, fetcher=None):
             if status:
                 key = (str(item.get("session_id") or ""), str(item.get("trainee_id") or ""))
                 if all(key) and key not in proposed:
-                    proposed[key] = status
+                    proposed[key] = (_candidate(item), status)
     if not proposed:
         return result
 
@@ -165,15 +215,18 @@ def sync_unknown_statuses(legacy, fetcher=None):
     # verrou partagé. Une modification concurrente ne peut pas être écrasée.
     def apply(data):
         changed = 0
+        current = {(str(row["session_id"]), str(row["trainee_id"])): _candidate(row)
+                   for row in legacy._collect_cnaps_unknown_trainees(data)}
         for session in data.get("sessions", []):
-            if not isinstance(session, dict) or session.get("archived"):
+            if (not isinstance(session, dict) or session.get("archived")
+                    or (session.get("partner_id") or INTEGRALE_PARTNER_ID) != INTEGRALE_PARTNER_ID):
                 continue
             sid = str(session.get("id") or "")
             for trainee in legacy._registered_trainees(session):
                 key = (sid, str(trainee.get("id") or ""))
-                if key in proposed and _unknown(trainee.get("cnaps")):
-                    trainee["cnaps"] = proposed[key]
-                    legacy.record_cnaps_status_change(trainee, proposed[key])
+                if key in proposed and _unknown(trainee.get("cnaps")) and current.get(key) == proposed[key][0]:
+                    trainee["cnaps"] = proposed[key][1]
+                    legacy.record_cnaps_status_change(trainee, proposed[key][1])
                     changed += 1
         return changed
 
@@ -183,7 +236,7 @@ def sync_unknown_statuses(legacy, fetcher=None):
 
 def register_cnaps_unknown_sync(legacy):
     """S'accroche à la route existante sans modifier le gigantesque app.py."""
-    from flask import g, request
+    from flask import g, request, session
 
     app = legacy.app
     rule = next((rule for rule in app.url_map.iter_rules() if rule.rule == PAGE_PATH and "GET" in rule.methods), None)
@@ -201,13 +254,15 @@ def register_cnaps_unknown_sync(legacy):
         try:
             partner_resolver = getattr(legacy, "_current_partner_id", None)
             integrale_id = getattr(legacy, "INTEGRALE_PARTNER_ID", None)
+            if session.get("admin_role") == "viewer":
+                return first_response
             if callable(partner_resolver) and integrale_id and partner_resolver() not in ("", integrale_id):
                 return first_response
         except Exception:
             app.logger.warning("Synchronisation CNAPS ignorée : partenaire indéterminé")
             return first_response
         try:
-            result = sync_unknown_statuses(legacy)
+            result = sync_unknown_statuses(legacy, cursor=session)
         except Exception:
             app.logger.exception("Synchronisation CNAPSV3 indisponible sur CNAPS inconnu (sans modification)")
             result = {"updated": 0, "errors": 1, "remaining": 0}

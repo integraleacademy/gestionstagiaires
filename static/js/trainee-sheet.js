@@ -1168,38 +1168,6 @@ function updateDocsRelanceState(status, plannedDateIso){
     }
   });
 
-  // Refresh CNAPS
-  async function cnapsLookup(nom, prenom){
-    const r = await window.cnapsRead(`/api/cnaps_lookup?nom=${encodeURIComponent(nom)}&prenom=${encodeURIComponent(prenom)}`);
-    if (!r.ok) throw new Error("lookup_failed");
-    return await r.json();
-  }
-
-  document.getElementById("btnRefreshCnaps")?.addEventListener("click", async ()=>{
-    const nom = (sheetContext.lastName).trim();
-    const prenom = (sheetContext.firstName).trim();
-    if(!nom || !prenom){ alert("Nom / prénom introuvables"); return; }
-
-    try{
-      const res = await cnapsLookup(nom, prenom);
-      const statut = (res.statut_cnaps || "INCONNU").toUpperCase();
-      const statutHistory = Array.isArray(res.statut_cnaps_history) ? res.statut_cnaps_history : [];
-
-      await fetch(`/api/sessions/${sheetContext.sessionId}/stagiaires/${sheetContext.traineeId}/update`, {
-        method:"POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({
-          cnaps: statut,
-          statut_cnaps_history: statutHistory,
-        })
-      });
-
-      window.location.reload();
-    }catch(e){
-      alert("Erreur CNAPS");
-    }
-  });
-
   const cnapsContactBtn = document.getElementById("btnCnapsContact");
   if(cnapsContactBtn){
     const canWrite = sheetContext.canWrite;
@@ -4859,6 +4827,9 @@ phoneRelanceForm?.addEventListener("submit", async (e)=>{
   });
 
   const contactDebounce = {};
+  const unsavedIdentity = new Set();
+  const identityFields = new Set(["first_name", "last_name", "email"]);
+  let identityRevision = 0;
 
   function setupContactAutosave({ inputId, field }){
     const input = document.getElementById(inputId);
@@ -4867,15 +4838,77 @@ phoneRelanceForm?.addEventListener("submit", async (e)=>{
     input.addEventListener("input", ()=>{
       const value = input.value;
 
+      if(identityFields.has(field)){
+        unsavedIdentity.add(field);
+        identityRevision++;
+      }
       if(contactDebounce[field]) clearTimeout(contactDebounce[field]);
-      contactDebounce[field] = setTimeout(async ()=>{
+      const timer = contactDebounce[field] = setTimeout(async ()=>{
         try{
           await updateTrainee({ [field]: value });
+          if(contactDebounce[field] === timer) unsavedIdentity.delete(field);
         }catch(e){
           console.error("Erreur sauvegarde contact", field);
         }
       }, 450);
     });
+  }
+
+  // The server re-reads this registration and commits a verified status atomically.
+  // Never send email or date of birth in a URL, or reload over an unsaved edit.
+  const refreshCnaps = document.getElementById("btnRefreshCnaps");
+  if(refreshCnaps && sheetContext.canWrite && !refreshCnaps.disabled){
+    const panel = refreshCnaps.closest(".trainee-cnaps-panel");
+    const feedback = document.getElementById("cnapsFeedback");
+    const showFeedback = text => {
+      feedback.textContent = text;
+      feedback.hidden = !text;
+    };
+    async function checkCnaps(automatic){
+      if(refreshCnaps.disabled) return;
+      if(unsavedIdentity.size){
+        showFeedback("Attendez la sauvegarde de l’identité puis relancez la vérification.");
+        return;
+      }
+      const revision = identityRevision;
+      refreshCnaps.disabled = true;
+      showFeedback("Vérification du dossier CNAPS…");
+      try{
+        const path = `/api/sessions/${sheetContext.sessionId}/stagiaires/${sheetContext.traineeId}/refresh-external?cnaps_only=1`;
+        const response = await window.cnapsRead(path + (automatic ? "&automatic=1" : ""), {method: "POST"});
+        const data = await response.json();
+        if(revision !== identityRevision || response.status === 409){
+          showFeedback("La fiche a changé. Relancez la vérification.");
+          return;
+        }
+        if(!response.ok || !data.ok) throw new Error("refresh_failed");
+        const status = (data.cnaps_status || "INCONNU").toUpperCase();
+        const badge = panel.querySelector(".cnaps");
+        const colors = {TRANSM:"transmis", ENREG:"enregistre", INSTRU:"instruction",
+                        ACCEPT:"accepte", REFUS:"refuse", DOC:"docs", CARTE:"accepte"};
+        const key = Object.keys(colors).find(prefix => status.startsWith(prefix));
+        badge.className = "cnaps cnaps-" + (colors[key] || "inconnu");
+        badge.textContent = "CNAPS : " + status;
+        if(data.cnaps_changed && data.cnaps_history?.length){
+          const history = panel.querySelector(".trainee-cnaps-history");
+          history.querySelectorAll(".trainee-cnaps-history__entry").forEach(el => el.remove());
+          for(const row of data.cnaps_history){
+            const entry = document.createElement("span");
+            entry.className = "trainee-cnaps-history__entry";
+            entry.textContent = row.status + " · " + row.date;
+            history.append(entry);
+          }
+          history.hidden = false;
+        }
+        showFeedback(data.cnaps_message || (automatic ? "" : "Statut vérifié."));
+      }catch{
+        showFeedback("Vérification CNAPS indisponible. Réessayez dans un instant.");
+      }finally{
+        refreshCnaps.disabled = false;
+      }
+    }
+    refreshCnaps.addEventListener("click", () => checkCnaps(false));
+    if(refreshCnaps.hasAttribute("data-check-unknown")) checkCnaps(true);
   }
 
   setupContactAutosave({

@@ -139,3 +139,70 @@ def test_different_training_cannot_override_the_trainee_status():
     aps_record = {**REMOTE, "formation": "APS"}
     assert sync.sync_unknown_statuses(legacy, fetcher=lambda _: [aps_record])["updated"] == 0
     assert legacy.saves == 0
+
+
+def test_short_and_compound_first_names_need_independent_confirmation():
+    for here, there in [("Jean", "Jean-Louis"), ("Jean Louis", "Jean"),
+                        ("Éva", "EVA MARIE"), ("Éva Marie", "Eva-Marie Claire")]:
+        local = {**CANDIDATE, "prenom": here}
+        row = {**REMOTE, "nom": "Le-Gleut", "prenom": there}
+        assert sync.verified_status(local, [{**row, "email": ""}]) == "TRANSMIS"
+        assert sync.verified_status(local, [{**row, "email": " ADRIEN@EXAMPLE.TEST ", "date_naissance": ""}]) == "TRANSMIS"
+        for changes in ({"date_naissance": "", "email": ""}, {"email": "other@example.test"},
+                        {"date_naissance": "1994-08-16"}, {"nom": "Autre"}, {"formation": "APS"}):
+            assert sync.verified_status(local, [{**row, **changes}], require_proof=False) is None
+
+
+def test_partial_word_initial_swapped_and_diverging_given_names_do_not_match():
+    for here, there in [("Jean", "Jeanne"), ("Jean", "Jeanpierre"), ("J", "J-Louis"),
+                        ("Jean", "Louis Jean"), ("Jean Paul", "Jean Louis"), ("Jean", "")]:
+        assert sync.verified_status({**CANDIDATE, "prenom": here}, [{**REMOTE, "prenom": there}]) is None
+
+
+def test_shared_details_and_duplicates_do_not_select_an_arbitrary_dossier():
+    candidate = {**CANDIDATE, "prenom": "Jean"}
+    row = {**REMOTE, "prenom": "Jean Paul"}
+    for change in ({"prenom": "Jean Louis"}, {"statut_cnaps": "REFUSÉ"},
+                   {"statut_cnaps": "INCONNU"}, {"id": 2}):
+        assert sync.verified_status(candidate, [row, {**row, **change}]) is None
+    assert sync.verified_status({**candidate, "nub": "1234567"}, [{**row, "nub": "7654321"}]) is None
+    assert sync.verified_status(candidate, [row, {**row, "date_naissance": "1990-01-02"}]) == "TRANSMIS"
+
+
+def test_incomplete_or_invalid_evidence_cannot_confirm_a_compound_name():
+    local = {**CANDIDATE, "prenom": "Jean", "date_naissance": "", "email": "-"}
+    row = {**REMOTE, "prenom": "Jean Louis", "date_naissance": "", "email": "-"}
+    assert sync.verified_status(local, [row]) is None
+    assert sync.verified_status({**local, "email": "", "date_naissance": "16081995"},
+                                [{**row, "date_naissance": "1995-08-16T00:00:00"}]) == "TRANSMIS"
+
+
+def test_unknown_list_rechecks_identity_under_lock_and_skips_other_tenants():
+    legacy = FakeLegacy()
+    collect = legacy._collect_cnaps_unknown_trainees
+    legacy._collect_cnaps_unknown_trainees = lambda data: [
+        {**r, "email": data["sessions"][0]["trainees"][0]["email"]} for r in collect(data)
+    ]
+
+    def edited(_):
+        legacy.state["sessions"][0]["trainees"][0]["email"] = "new@example.test"
+        return [{**REMOTE, "prenom": "Adrien-Luc"}]
+
+    assert sync.sync_unknown_statuses(legacy, fetcher=edited)["updated"] == 0
+    assert legacy.state["sessions"][0]["trainees"][0]["cnaps"] == "INCONNU"
+    legacy.state["sessions"][0]["partner_id"] = "external"
+    assert sync.sync_unknown_statuses(legacy, fetcher=edited)["checked"] == 0
+
+
+def test_first_unresolved_dossiers_cannot_starve_the_next_batch():
+    legacy = FakeLegacy()
+    count = sync.MAX_CHECKS_PER_PAGE + 3
+    legacy._collect_cnaps_unknown_trainees = lambda _: [
+        {"session_id": "S1", "trainee_id": str(i), "first_name": str(i)} for i in range(count)
+    ]
+    seen = set()
+    cursor = {}
+    for _ in range(2):
+        result = sync.sync_unknown_statuses(legacy, fetcher=lambda p: seen.add(p["prenom"]) or [], cursor=cursor)
+        assert result["checked"] == sync.MAX_CHECKS_PER_PAGE
+    assert len(seen) == count

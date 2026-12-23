@@ -493,13 +493,16 @@
             CNAPS : {{ c }}
           </span>
 
-          <button class="mini-btn trainee-cnaps-panel__refresh" id="btnRefreshCnaps" type="button" {{ read_only_attr }}>↻ Rafraîchir CNAPS</button>
+          <button class="mini-btn trainee-cnaps-panel__refresh" id="btnRefreshCnaps" type="button"
+                  {% if can_resolve_cnaps_nub and c in ("INCONNU", "UNKNOWN", "") and not trainee.registration_cancelled %}data-check-unknown{% endif %}
+                  {{ read_only_attr }}>↻ Rafraîchir CNAPS</button>
           <label class="chk-inline trainee-cnaps-panel__check">
             <input type="checkbox" id="chkCnapsOk"
                    {% if c == "CARTE PROFESSIONNELLE OK" %}checked{% endif %}
                    {{ read_only_attr }}>
             <span>CNAPS OK</span>
           </label>
+          <span id="cnapsFeedback" class="hint" role="status" hidden></span>
           {% if trainee.access_sent_at %}
             <span class="hint">✅ Accès envoyé le : <strong>{{ trainee.access_sent_at|frdatetime }}</strong></span>
           {% endif %}
@@ -524,8 +527,7 @@
             </div>
           {% endif %}
           {% set cnaps_history = trainee.cnaps_history or [] %}
-          {% if cnaps_history %}
-            <div class="trainee-cnaps-history">
+            <div class="trainee-cnaps-history" {% if not cnaps_history %}hidden{% endif %}>
               <strong>Historique CNAPS :</strong>
               {% for entry in cnaps_history %}
                 {% if entry.kind != "pre_request" %}
@@ -535,7 +537,6 @@
                 {% endif %}
               {% endfor %}
             </div>
-          {% endif %}
         </div>
       {% endif %}
     </div>
@@ -2766,7 +2767,7 @@
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
-<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261217-documents-v2') }}"></script>
+<script src="{{ url_for('static', filename='js/trainee-sheet.js', v='20261223-cnaps') }}"></script>
 {% if is_vtc %}<script src="{{ url_for('static', filename='js/vtc-individual-offers.js', v='20261120-2') }}"></script>{% endif %}
   
 

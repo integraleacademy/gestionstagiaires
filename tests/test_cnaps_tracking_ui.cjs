@@ -189,20 +189,63 @@ test('the external status scheduler paces checks, waits for completion and pause
   }
 });
 
-test('failed CNAPSV3 refresh leaves an existing trainee status and history intact', async () => {
+function traineeSheet({automatic = false, canWrite = true, read}){
   const sheet = fs.readFileSync('static/js/trainee-sheet.js', 'utf8');
-  const script = sheet.slice(sheet.indexOf('  async function cnapsLookup('), sheet.indexOf('  const cnapsContactBtn'));
-  let click;
-  const existing = {cnaps: 'ACCEPTÉ', statut_cnaps_history: [{status: 'ACCEPTÉ'}]};
-  const alerts = [];
-  vm.runInNewContext(script, {
-    document: { getElementById: () => ({addEventListener(_, handler) { click = handler; }}) },
-    sheetContext: {lastName: 'TEST', firstName: 'Camille'},
-    window: {cnapsRead: async () => ({ok: false, status: 502})},
-    fetch: async (_, options) => { Object.assign(existing, JSON.parse(options.body)); },
-    alert: text => alerts.push(text)
+  const start = sheet.indexOf('  const contactDebounce =');
+  const end = sheet.indexOf('  setupContactAutosave({\n    inputId: "editPhone"', start);
+  assert.ok(start > 0 && end > start);
+  const badge = {textContent:'CNAPS : ACCEPTÉ'};
+  const feedback = {};
+  const history = {
+    entries:[{textContent:'ACCEPTÉ · 01/06/2026'}],
+    querySelectorAll(){ return this.entries.map(() => ({remove:()=>this.entries.pop()})); },
+    append(item){ this.entries.push(item); }
+  };
+  const button = {
+    closest:()=>({querySelector:selector=>selector==='.cnaps'?badge:history}),
+    addEventListener(event, handler){this[event]=handler;},
+    hasAttribute:()=>automatic
+  };
+  const input = {addEventListener(event,handler){this[event]=handler;}};
+  const ids = {btnRefreshCnaps:button,cnapsFeedback:feedback,editFirstName:input};
+  const writes = [];
+  vm.runInNewContext(sheet.slice(start,end), {
+    document:{getElementById:id=>ids[id] || null,createElement:()=>({})},
+    sheetContext:{sessionId:'S',traineeId:'T',canWrite},
+    window:{cnapsRead:read},
+    fetch:async (...args)=>writes.push(args),
+    setTimeout:()=>1,clearTimeout:()=>{}
   });
-  await click();
-  assert.deepEqual(existing, {cnaps: 'ACCEPTÉ', statut_cnaps_history: [{status: 'ACCEPTÉ'}]});
-  assert.deepEqual(alerts, ['Erreur CNAPS']);
+  return {button,badge,history,feedback,input,writes};
+}
+
+test('failed CNAPSV3 refresh leaves an existing trainee status and history intact', async () => {
+  const ui = traineeSheet({read:async()=>({ok:false,status:502,json:async()=>({ok:false})})});
+  await ui.button.click();
+  assert.equal(ui.badge.textContent,'CNAPS : ACCEPTÉ');
+  assert.deepEqual(ui.history.entries,[{textContent:'ACCEPTÉ · 01/06/2026'}]);
+  assert.match(ui.feedback.textContent,/indisponible/);
+  assert.equal(ui.button.disabled,false);
+  assert.deepEqual(ui.writes,[]);
+});
+
+test('unknown status uses an authenticated registration check without rewriting from the browser',async()=>{
+  const calls=[];
+  const read=async(url,options)=>{
+    calls.push([url,options.method]);
+    return {ok:true,status:200,json:async()=>({ok:true,cnaps_status:'TRANSMIS',cnaps_changed:true,
+      cnaps_history:[{status:'TRANSMIS',date:'02/06/2026'}]})};
+  };
+  const ui=traineeSheet({automatic:true,read});
+  await flush();
+  assert.deepEqual(calls,[['/api/sessions/S/stagiaires/T/refresh-external?cnaps_only=1&automatic=1','POST']]);
+  assert.equal(ui.badge.textContent,'CNAPS : TRANSMIS');
+  assert.equal(ui.badge.className,'cnaps cnaps-transmis');
+  assert.equal(ui.history.entries[0].textContent,'TRANSMIS · 02/06/2026');
+  assert.deepEqual(ui.writes,[]);
+  traineeSheet({automatic:true,canWrite:false,read});
+  ui.input.input();
+  await ui.button.click();
+  assert.match(ui.feedback.textContent,/sauvegarde/);
+  assert.equal(calls.length,1);
 });

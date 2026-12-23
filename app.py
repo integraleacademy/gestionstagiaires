@@ -76,6 +76,7 @@ import academy_convocations
 from training_days import is_aps_working_day as _is_aps_working_day
 import convocation_jobs
 import cnaps_read_jobs
+import cnaps_unknown_sync
 import bts_cnaps_tracking_api as cnaps_tracking_source
 import afc_documents
 import afc_enrolments
@@ -6216,7 +6217,8 @@ def fetch_cnapsv3_tracking_requests(get_func=None) -> Tuple[List[Dict[str, str]]
         }
         if tracking_id:
             normalized_row["tracking_id"] = tracking_id
-        for field, aliases in (("email", ("email",)), ("birth_date", ("date_naissance", "birth_date"))):
+        for field, aliases in (("email", ("email",)), ("birth_date", ("date_naissance", "birth_date")),
+                               ("training_type", ("formation", "training_type")), ("date_start", ("session_date",))):
             value = _cnapsv3_tracking_value(item, aliases)
             if value:
                 normalized_row[field] = value
@@ -9771,10 +9773,11 @@ def _collect_cnaps_unknown_trainees(data: Dict[str, Any]) -> List[Dict[str, Any]
                 "trainee_id": trainee_id,
                 "first_name": normalize_first_name(trainee.get("first_name") or ""),
                 "last_name": normalize_last_name(trainee.get("last_name") or ""),
-                "birth_date": trainee.get("birth_date") or "",
+                "birth_date": trainee.get("birth_date") or trainee.get("date_naissance") or "",
                 "email": (trainee.get("email") or "").strip(),
                 "phone": format_phone_fr_for_display((trainee.get("phone") or "").strip()),
                 "cnaps": "INCONNU",
+                "nub": _cnaps_trainee_nub(trainee),
                 "admin_url": url_for("admin_trainee_page", session_id=session_id, trainee_id=trainee_id),
                 "session_url": url_for("admin_trainees", session_id=session_id),
             })
@@ -18621,16 +18624,46 @@ def _cnaps_enrollments_by_name(data):
     return enrolled_by_name
 
 
+def _cnaps_verified_enrollments(rows, enrolled_by_name, data):
+    """Match the tracking list in the reverse direction, with the same proof."""
+    by_surname = {}
+    for index, row in enumerate(rows):
+        record = {"nom": row.get("last_name"), "prenom": row.get("first_name"),
+                  "email": row.get("email"), "date_naissance": row.get("birth_date"),
+                  "formation": row.get("training_type"), "session_date": row.get("date_start"),
+                  "nub": _cnaps_tracking_nub(row.get("nub")), "index": index}
+        by_surname.setdefault(_norm_lastname(record["nom"]), []).append(record)
+    internal = {str(s.get("id") or "") for s in data.get("sessions", []) or []
+                if (s.get("partner_id") or INTEGRALE_PARTNER_ID) == INTEGRALE_PARTNER_ID}
+    verified = {}
+    for (surname, _), registrations in enrolled_by_name.items():
+        dossiers = by_surname.get(_norm_lastname(surname))
+        if not dossiers:
+            continue
+        for trainee, enrollment in registrations:
+            if enrollment["session_id"] not in internal or not _cnaps_unknown_training_type_is_allowed(enrollment["training_type"]):
+                continue
+            candidate = _cnaps_registration(enrollment, trainee)
+            match = cnaps_unknown_sync.select_request(candidate, dossiers)
+            if match:
+                verified.setdefault(match["index"], []).append((trainee, enrollment))
+    return verified
+
+
 def enrich_cnaps_tracking_rows_with_enrollment(rows: List[Dict[str, Any]], data: Dict[str, Any]) -> List[Dict[str, Any]]:
     deleted_keys = _cnaps_tracking_deleted_keys(data)
     manual_nubs = _cnaps_tracking_manual_nubs(data)
     request_counts = Counter(_cnaps_tracking_match_key(r.get("last_name"), r.get("first_name")) for r in rows or [])
     enrolled_by_name = _cnaps_enrollments_by_name(data)
+    verified = _cnaps_verified_enrollments(rows or [], enrolled_by_name, data)
     enriched: List[Dict[str, Any]] = []
-    for row in rows or []:
+    for index, row in enumerate(rows or []):
         item = dict(row)
         key = _cnaps_tracking_match_key(item.get("last_name"), item.get("first_name"))
         candidates = enrolled_by_name.get(key, [])
+        confirmed = verified.get(index, [])
+        if not candidates and len(confirmed) == 1:
+            candidates = confirmed
         unique_request = request_counts[key] == 1
         manual_nub = manual_nubs.get(f"TRACKING|{item.get('tracking_id') or ''}")
         if not manual_nub and unique_request and len(candidates) <= 1:
@@ -18691,6 +18724,16 @@ def _session_allows_cnaps_nub_lookup(training):
             and bool(re.search(r"\b(?:APS|A3P)\b", _automation_training_text(training))))
 
 
+def _cnaps_registration(training, trainee):
+    return {
+        "nom": trainee.get("last_name"), "prenom": trainee.get("first_name"),
+        "email": trainee.get("email"), "nub": _cnaps_trainee_nub(trainee),
+        "date_naissance": trainee.get("birth_date") or trainee.get("date_naissance"),
+        "formation": _session_get(training, "training_type"),
+        "session_date": _session_get(training, "date_start"),
+    }
+
+
 @app.get("/api/sessions/<session_id>/stagiaires/<trainee_id>/cnaps-nub")
 @admin_login_required
 def api_session_trainee_cnaps_nub(session_id, trainee_id):
@@ -18698,10 +18741,7 @@ def api_session_trainee_cnaps_nub(session_id, trainee_id):
     training, _, trainee = _find_session_trainee(data, session_id, trainee_id)
     if not trainee or not _session_allows_cnaps_nub_lookup(training):
         abort(404)
-    candidate = {
-        "nom": trainee.get("last_name"), "prenom": trainee.get("first_name"), "email": trainee.get("email"),
-        "date_naissance": trainee.get("birth_date") or trainee.get("date_naissance"),
-    }
+    candidate = _cnaps_registration(training, trainee)
     if not candidate["nom"] or not candidate["prenom"]:
         return jsonify(ok=False, error="Identité incomplète"), 422
     local_nub = _cnaps_trainee_nub(trainee)
@@ -18712,13 +18752,21 @@ def api_session_trainee_cnaps_nub(session_id, trainee_id):
 
     def read_source():
         try:
-            rows = cnaps_tracking_source.fetch_tracking_requests(candidate)
-            row, _ = cnaps_tracking_source.select_tracking_match(candidate, rows)
+            rows = cnaps_unknown_sync.fetch_requests(candidate)
+            row = cnaps_unknown_sync.select_request(candidate, rows, require_proof=False)
         except cnaps_tracking_source.TrackingError as error:
             return jsonify(ok=False, error=str(error)), error.status
+        if row is None and rows:
+            return jsonify(ok=False, error="L’identité du dossier CNAPS doit être vérifiée."), 409
         if row is None:
             return jsonify(ok=True, nub="", snapshot=None)
+        _invalidate_request_data_cache()
         latest = load_data()
+        current_training, _, current = _find_session_trainee(latest, session_id, trainee_id)
+        if not current or not _session_allows_cnaps_nub_lookup(current_training):
+            abort(404)
+        if _cnaps_registration(current_training, current) != candidate or _cnaps_trainee_nubs(current):
+            return jsonify(ok=False, error="La fiche a changé. Relancez la vérification."), 409
         name = _cnaps_tracking_match_key(candidate["nom"], candidate["prenom"])
         registrations = _cnaps_enrollments_by_name(latest).get(name, [])
         def is_target(enrollment):
@@ -18727,11 +18775,6 @@ def api_session_trainee_cnaps_nub(session_id, trainee_id):
         # Keep the same identity checks as the general tracking table. Include the
         # requested registration even when it belongs to an archived session.
         if not any(is_target(e) for _, e in registrations):
-            current_training, _, current = _find_session_trainee(latest, session_id, trainee_id)
-            if not current or not _session_allows_cnaps_nub_lookup(current_training):
-                abort(404)
-            if _cnaps_tracking_match_key(current.get("last_name"), current.get("first_name")) != name:
-                return jsonify(ok=False, error="L’identité du stagiaire a changé."), 409
             registrations.append((current, {"session_id": session_id, "trainee_id": trainee_id}))
         manual = _cnaps_tracking_manual_nubs(latest)
         nub = manual.get(f"TRACKING|{row.get('id') or ''}") or _cnaps_tracking_nub(row.get("nub"))
@@ -28714,6 +28757,26 @@ def api_update_vtc_individual_offer(session_id: str, trainee_id: str):
         return jsonify(ok=False, error=str(exc)), 409
 
 
+def _notify_trainee_cnaps_edit(data, s, t, previous_cnaps_status, new_cnaps_status):
+    trainee_display_name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
+    normalized_new = _normalize_cnaps_status(new_cnaps_status)
+    icon = "🟠"
+    if normalized_new == "ACCEPTE":
+        icon = "🟢"
+    add_admin_notification(
+        data,
+        f"{icon}{trainee_display_name} CNAPS {new_cnaps_status.lower()}",
+        meta={
+            "type": "cnaps_status_change",
+            "session_id": s.get("id"),
+            "trainee_id": t.get("id"),
+            "old_status": previous_cnaps_status,
+            "new_status": new_cnaps_status,
+            "comment": (t.get("comment") or "").strip(),
+        },
+    )
+
+
 @app.post("/api/sessions/<session_id>/stagiaires/<trainee_id>/update")
 @admin_login_required
 @admin_write_required
@@ -29156,23 +29219,7 @@ def api_update_trainee(session_id: str, trainee_id: str):
     if "cnaps" in payload:
         new_cnaps_status = (t.get("cnaps") or "").strip()
         if _normalize_cnaps_status(new_cnaps_status) != _normalize_cnaps_status(previous_cnaps_status):
-            trainee_display_name = _format_trainee_name(t.get("first_name", ""), t.get("last_name", ""))
-            normalized_new = _normalize_cnaps_status(new_cnaps_status)
-            icon = "🟠"
-            if normalized_new == "ACCEPTE":
-                icon = "🟢"
-            add_admin_notification(
-                data,
-                f"{icon}{trainee_display_name} CNAPS {new_cnaps_status.lower()}",
-                meta={
-                    "type": "cnaps_status_change",
-                    "session_id": s.get("id"),
-                    "trainee_id": t.get("id"),
-                    "old_status": previous_cnaps_status,
-                    "new_status": new_cnaps_status,
-                    "comment": (t.get("comment") or "").strip(),
-                },
-            )
+            _notify_trainee_cnaps_edit(data, s, t, previous_cnaps_status, new_cnaps_status)
 
     if "exam_fees_paid" in payload:
         now_paid = bool(t.get("exam_fees_paid"))
@@ -29401,13 +29448,45 @@ def admin_force_financement_validated(session_id: str, trainee_id: str):
 @admin_write_required
 def api_refresh_trainee_external(session_id: str, trainee_id: str):
     if cnaps_read_jobs.requested():
-        return cnaps_read_jobs.defer(sys.modules[__name__], (session_id, trainee_id),
+        sheet = request.args.get("cnaps_only") == "1"
+        automatic = request.args.get("automatic") == "1"
+        mode = ("automatic" if automatic else "manual") if sheet else "roster"
+        return cnaps_read_jobs.defer(sys.modules[__name__], (session_id, trainee_id, mode),
                                      lambda: _refresh_trainee_external(session_id, trainee_id),
-                                     remember=True, reuse=request.args.get("automatic") == "1")
+                                     remember=not sheet, reuse=automatic and not sheet)
     return _refresh_trainee_external(session_id, trainee_id)
 
 
+def _registration_cnaps_status(candidate, *, verified_only):
+    """Never use a name-only lookup to override conflicting tracking records."""
+    if candidate.get("email") or candidate.get("date_naissance"):
+        try:
+            rows = cnaps_unknown_sync.fetch_requests(candidate)
+        except cnaps_tracking_source.TrackingError as exc:
+            return None, str(exc)
+        if rows:
+            row = cnaps_unknown_sync.select_request(candidate, rows, require_proof=verified_only)
+            if not row:
+                return None, "Identité à vérifier. Comparez le prénom, la date de naissance et l’adresse mail."
+            status = cnaps_unknown_sync.request_status(row)
+            if not status:
+                return None, "Dossier retrouvé. Aucun nouveau statut CNAPS confirmé."
+            return status, ""
+    if verified_only:
+        return None, "Aucun dossier CNAPS confirmé avec les informations de cette fiche."
+    # Older, manually created dossiers may have no public request.
+    status = fetch_cnaps_status_by_name(candidate["nom"], candidate["prenom"])
+    if not status:
+        return None, "Le suivi CNAPS est momentanément indisponible."
+    if _cnaps_status_is_unknown(status):
+        return None, "Aucun dossier CNAPS correspondant. Statut conservé."
+    return status.strip().upper(), ""
+
+
 def _refresh_trainee_external(session_id: str, trainee_id: str):
+    sheet = request.args.get("cnaps_only") == "1"
+    auto_sheet = sheet and request.args.get("automatic") == "1"
+
     def locate(data):
         training = find_session(data, session_id)
         if not training:
@@ -29420,48 +29499,65 @@ def _refresh_trainee_external(session_id: str, trainee_id: str):
 
     def inputs(training, trainee):
         course = {key: _session_get(training, key, "") for key in ("training_type", "name", "date_start", "date_end")}
+        course["tracking"] = _session_allows_cnaps_nub_lookup(training)
+        course["inactive"] = bool(training.get("archived") or _trainee_registration_is_cancelled(trainee)
+                                  or afc_schedule.has_withdrawn(trainee))
         fields = {key: trainee[key] for key in ("last_name", "first_name", "email", "cnaps", "hosting_status")
                   if key in trainee}
-        return course, fields
+        return course, fields, _cnaps_registration(training, trainee)
 
     try:
         training, trainees, trainee = locate(load_data())
     except HTTPException as error:
         return jsonify(ok=False, error=error.description), error.code
-    course, source = inputs(training, trainee)
+    course, source, candidate = inputs(training, trainee)
     del training, trainees, trainee
     _invalidate_request_data_cache()
     observed = dict(source)
     ln = normalize_last_name(source.get("last_name") or "")
     fn = normalize_first_name(source.get("first_name") or "")
     email = (source.get("email") or "").strip().lower()
-    if ln:
-        observed["last_name"] = ln
-    if fn:
-        observed["first_name"] = fn
-    if ln and fn:
-        status = (fetch_cnaps_status_by_name(ln, fn) or "").strip().upper()
-        if status not in {"", "INCONNU", "UNKNOWN"} and _normalize_cnaps_status(status) != _normalize_cnaps_status(source.get("cnaps")):
-            observed["cnaps"] = status
 
-    if course["training_type"] == "A3P":
+    previous = _normalize_cnaps_status(source.get("cnaps"))
+    message = ""
+    if auto_sheet and (not course["tracking"] or course["inactive"] or not _cnaps_status_is_unknown(previous)):
+        return jsonify(ok=True, cnaps_status=previous or "INCONNU", cnaps_changed=False)
+    if previous.startswith("CARTE PROFESSIONNELLE OK"):
+        message = "Carte professionnelle déjà validée sur la fiche."
+    elif ln and fn:
+        if course["tracking"]:
+            status, message = _registration_cnaps_status(candidate, verified_only=auto_sheet)
+        else:
+            status = (fetch_cnaps_status_by_name(ln, fn) or "").strip().upper()
+            if _cnaps_status_is_unknown(status):
+                message = "Aucun statut CNAPS confirmé. Statut conservé."
+        if not _cnaps_status_is_unknown(status) and status != previous:
+            observed["cnaps"] = status
+    else:
+        message = "Complétez le nom et le prénom avant de relancer la vérification."
+
+    if not sheet and course["training_type"] == "A3P":
         if not _refresh_trainee_hebergement_status(course, observed) and "hosting_status" not in source:
             observed.pop("hosting_status", None)
-    else:
-        observed.pop("hosting_status", None)
 
+    changed = source.get("cnaps") != observed.get("cnaps")
+    history = []
     if source != observed:
         def persist(latest):
             current_training, current_trainees, current = locate(latest)
-            if inputs(current_training, current) != (course, source):
+            if inputs(current_training, current) != (course, source, candidate):
                 abort(409, description="Le dossier a changé pendant la vérification. Relancez-la.")
-            for key in ("last_name", "first_name", "cnaps", "hosting_status"):
-                if key in observed:
-                    current[key] = observed[key]
-                else:
-                    current.pop(key, None)
-            if source.get("cnaps") != observed.get("cnaps"):
+            if not sheet and course["training_type"] == "A3P" and "hosting_status" in observed:
+                current["hosting_status"] = observed["hosting_status"]
+            if changed:
+                current["cnaps"] = observed["cnaps"]
                 record_cnaps_status_change(current, observed["cnaps"])
+                if sheet:
+                    history.extend({"status": entry["status"], "date": fr_datetime(entry.get("date"))}
+                                   for entry in current["cnaps_history"]
+                                   if isinstance(entry, dict) and entry.get("status") and entry.get("kind") != "pre_request")
+                    if not auto_sheet:
+                        _notify_trainee_cnaps_edit(latest, current_training, current, previous, observed["cnaps"])
             current["updated_at"] = _now_iso()
             current_training["trainees"] = current_trainees
             current_training.pop("stagiaires", None)
@@ -29475,8 +29571,12 @@ def _refresh_trainee_external(session_id: str, trainee_id: str):
     response_payload = {
         "ok": True,
         "cnaps_status": observed.get("cnaps") or "INCONNU",
+        "cnaps_message": message,
+        "cnaps_changed": changed,
         "hosting_status": (observed.get("hosting_status") or "unknown") if course["training_type"] == "A3P" else "",
     }
+    if sheet:
+        return jsonify(**response_payload, cnaps_history=history)
     _log_charles_hebergement_trace(
         "api_refresh_trainee_external",
         "payload final renvoyé au front",
