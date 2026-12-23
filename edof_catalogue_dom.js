@@ -33,7 +33,7 @@
   document.querySelectorAll('[data-ia-edof-hit]').forEach(e => e.removeAttribute('data-ia-edof-hit'));
   for (const [i,hit] of hits.entries()) {
     hit.setAttribute('data-ia-edof-hit',i);
-    let line, opener, menu, title, fallback;
+    let line, opener, menu, title, fallback, card;
     const ref = id.exec(clean(hit.innerText))[1];
     for (let p = hit; p && p !== document.body; p = p.parentElement) {
       if (hits.some(h => h !== hit && p.contains(h))) break;
@@ -44,6 +44,7 @@
       const valid = count.test(t) || dates.test(t) || /permanent|sans date|non renseign|garantie|entrées? et sorties?/i.test(t);
       if (!valid) continue;
       line = t;
+      card = p;
       title = clean(p.querySelector('h2,h3,h4,h5,strong')?.innerText);
       const menuText = opLabels.find(e=>p.contains(e));
       menu = menuText ? opControl(menuText,p) : controls.find(ops);
@@ -61,8 +62,14 @@
       records.push({i,ref,line:fallback||'',title:'',kind:'unclassified',count:0,menu:false,opener:false});
       continue;
     }
-    const hints = menu?.parentElement ? [...menu.parentElement.querySelectorAll('[title],[aria-label]')].map(e=>e.title||e.getAttribute('aria-label')).filter(t=>/^(?:ouverte?s?|ferm[ée]es?)\b/i.test(clean(t))) : [];
-    if (hints.length===1 && !dates.test(hints[0])) line += ' '+clean(hints[0]);
+    // Restrict accessible badges to this one ID. A sibling's badge or the
+    // availability of an entire offer must never open a session by inference.
+    const hintAttrs = ['title','aria-label','alt','mattooltip','ng-reflect-message','data-original-title'];
+    const hints = [card,...card.querySelectorAll(hintAttrs.map(a=>'['+a+']').join(','))]
+      .filter(shown).flatMap(e=>hintAttrs.map(a=>norm(e.getAttribute(a))))
+      .filter(t=>t.length<100 && !/\d/.test(t) &&
+        /^(?:(?:cette |la )?session (?:est )?|(?:les )?inscriptions? (?:sont )?)?(?:non )?(?:ouvert|ferm[e])e?s?(?: (?:a l['’ ]|aux )inscriptions?)?[.!]?$/.test(t));
+    if (hints.length) line += ' '+[...new Set(hints)].join(' ');
     if (opener && !ops(opener)) opener.setAttribute('data-ia-edof','expand-'+i);
     if (menu) menu.setAttribute('data-ia-edof','menu-'+i);
     const counter = count.exec(line);
@@ -81,7 +88,7 @@
   // inside the same card. It can never become the catalogue's next page.
   document.querySelectorAll('[data-ia-edof-more]').forEach(e=>e.removeAttribute('data-ia-edof-more'));
   const further = controls.filter(e => nav(e) && captions(e).some(s =>
-    /^(?:(?:voir|afficher|charger|montrer) (?:les? )?(?:\d+ )?(?:plus de |davantage de |autres |toutes les )?sessions(?: suivantes| supplementaires)?|sessions suivantes)$/.test(s)));
+    /^(?:(?:voir|afficher|charger|montrer) (?:les? )?(?:\d+ )?(?:plus de |davantage de |autres |toutes les )?sessions(?: suivantes| supplementaires)?|sessions suivantes|(?:voir|afficher|charger) (?:plus|la suite))(?:\s*\(\d+\))?$/.test(s)));
   for (const e of further) {
     for(let p=e.parentElement;p && p!==document.body;p=p.parentElement) {
       const inside = records.filter(r=>p.contains(hits[r.i]));

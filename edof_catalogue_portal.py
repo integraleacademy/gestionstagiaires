@@ -3,7 +3,8 @@
 No API route is invented for an operation. Only the portal's own form may
 issue a single, scoped request, after a fresh match on all three identifiers.
 """
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 import json
 from pathlib import Path
 import re
@@ -18,8 +19,10 @@ from edof_catalogue_pages import Pages, TOTAL
 from edof_directory import normalized, session_date
 from edof_readonly_test import SIRET
 from edof_throttle import PortalThrottled
+import edof_registration_status as registration_status
 
 DOM = Path(__file__).with_name("edof_catalogue_dom.js").read_text(encoding="utf-8")
+REGISTRATION_MENU = Path(__file__).with_name("edof_registration_menu.js").read_text(encoding="utf-8")
 ORIGIN = "https://of.moncompteformation.gouv.fr"
 MONTHS = "janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre".split()
 DATE = re.compile(r"\b(?:(\d{4})[.-](\d\d)[.-](\d\d)|(\d{1,2})(?:er)?[ ./-]+([a-z]+|\d{1,2})\.?[ ./-]+(\d{4}))\b")
@@ -42,7 +45,7 @@ SCHEMA = frozenset(("items content data results numberOfItems totalElements tota
                     "sessionState sessionStatus registrationOpen openToRegistration openedForRegistration "
                     "isOpenForRegistration validationStatus isActive isArchived active archived statusCode "
                     "isOpenToRegistration publicationState openForRegistration stateCode accessible "
-                    "nbTrainings nbResults max count").split())
+                    "nbTrainings nbResults max count").split()) | registration_status.BOOL_FIELDS | registration_status.STATE_FIELDS
 
 
 def shape(obj, depth=0):
@@ -87,15 +90,11 @@ def city(line):
 
 
 def session_row(offer, action, item):
-    status = normalized(item["line"])
+    line = re.sub(r"\b(?:id|identifiant(?: interne)?)\s*:\s*" + re.escape(item["ref"]), "", item["line"], flags=re.I)
+    status = normalized(line)
     state = next((name for name in ("active", "validee", "brouillon", "archivee")
                   if re.search(r"\b" + name + r"\b", status)), "unknown")
-    registration = "unknown"
-    if re.search(r"\b(?:fermee|fermees|non ouverte)\b", status):
-        registration = "closed"
-    elif re.search(r"\b(?:ouverte|ouvertes)\b", status):
-        registration = "open"
-    line = re.sub(r"\b(?:id|identifiant(?: interne)?)\s*:\s*" + re.escape(item["ref"]), "", item["line"], flags=re.I)
+    registration = registration_status.from_caption(line)
     start, end = dates(line)
     return dict(offer=offer["ref"], action=action["ref"], ref=item["ref"], course=offer["course"],
                 city=city(action["line"]) or city(offer["line"]), start=start, end=end,
@@ -205,7 +204,7 @@ def native_form_address(url,prefix,method,body,intent,verified):
             return None
         if flags(body)["state"] not in ("unknown",verified["state"]):
             return None
-        if flags(body)["registration"] not in ("unknown",verified["registration"]):
+        if registration_status.signals(body) - {verified["registration"]}:
             return None
     else:
         return None
@@ -348,9 +347,8 @@ def allows_creation(url, prefix, method, body, intent, *, provider_key=None):
                               (parents[0],offers),(parents[1],actions),(("siret",),(SIRET,))):
             if any(obj[k] not in valid for k in fields if k in obj):
                 return False
-        if any(obj.get(k) not in (False,None) for k in ("open","opened","isOpen","isOpened","openToRegistration",
-                "isOpenForRegistration","openForRegistration","registrationOpen","isOpenToRegistration",
-                "openedForRegistration","published","isActive","active")):
+        if ("open" in registration_status.signals(obj) or any(obj.get(k) not in (False,None)
+                for k in registration_status.BOOL_FIELDS | {"published","isActive","active"})):
             return False
         if any(normalized(str(obj[k])) in ("active","ouverte","ouvert","opened","open","published")
                for k in ("state","status","statusCode","registrationState","registrationStatus") if k in obj):
@@ -461,14 +459,7 @@ def flags(item):
         state = "archivee"
     elif state=="unknown" and (item.get("active") is True or item.get("isActive") is True):
         state = "active"
-    reg = normalized(pick(item,"registrationState","registrationStatus"))
-    registration = {"closed":"closed","opened":"open","open":"open","fermee":"closed","ouverte":"open"}.get(reg,"unknown")
-    for name in ("openToRegistration","openedForRegistration","isOpenForRegistration","registrationOpen",
-                 "isOpenToRegistration","openForRegistration","isOpen","isOpened","open","opened"):
-        if type(item.get(name)) is bool:
-            registration = "open" if item[name] else "closed"
-            break
-    return dict(state=state, registration=registration)
+    return dict(state=state, registration=registration_status.from_record(item))
 
 
 def collection(body, stage):
@@ -571,6 +562,7 @@ class Catalogue:
         self.observed_rows = {}
         self.diag = dict(stage="menu", reads=0, pages=0, sessions=0, offers=0, actions=0)
         self.deadline = time.monotonic() + 275
+        self.today = datetime.now(ZoneInfo("Europe/Paris")).date().isoformat()
         self.pages = Pages(ORIGIN+prefix,client,self.guard,self.diag)
         self.action_ids = {}
         self.parent_lines = {}
@@ -1179,10 +1171,34 @@ class Catalogue:
                     view = self.wait(lambda v: any(i["ref"] not in seen for i in children(v)),8)
                     result = children(view)
         if kind=="action" and self.operation=="check" and (parent,ref) in self.by_action:
+            # A catalogue GET can contain all dates but no registration flags.
+            # Reveal additional cards only under this verified action, and only
+            # while there are upcoming, unverified sessions outside the window.
+            entries = self.by_action[(parent,ref)]
+            for _ in range(20):
+                seen = {r["ref"] for r in result}
+                if (len(entries) != row["count"] or not seen or not seen <= entries.keys()
+                        or len(seen) != len(result) or time.monotonic() > self.deadline - 45
+                        or not any(k not in seen and e["start"] >= self.today and e["registration"] == "unknown"
+                                   for k,e in entries.items())):
+                    break
+                matches = [a for a in self.children(view,"offer",parent) if a["ref"]==ref]
+                if len(matches) != 1:
+                    break
+                more = self.page.locator(f'[data-ia-edof-more="{matches[0]["i"]}"]')
+                if more.count() != 1:
+                    break
+                more.click(timeout=3500)
+                try:
+                    view = self.wait(lambda v: any(i["ref"] not in seen for i in children(v)), 4)
+                except Incomplete:
+                    self.guard()
+                    break
+                result = children(view)
+                self.diag["registration_expansions"] = self.diag.get("registration_expansions",0) + 1
             # The portal can render only a window of older dates. Use the
             # matching GET only when all visible IDs and dates agree. It may
             # supply missing dates, never an operation button.
-            entries = self.by_action[(parent,ref)]
             visible = {r["ref"]:r for r in result}
             if (len(entries)==row["count"] and len(result)==len(visible) and visible.keys() <= entries.keys()
                     and all(dates(r["line"]) in (("",""),(entries[k]["start"],entries[k]["end"]))
@@ -1235,6 +1251,38 @@ class Catalogue:
                 return self.catalogue()
             view,refs=updated,current
         return view
+
+    def registration_menu(self, item):
+        """Only inspect the available command. Never select a registration action."""
+        if self.armed or not item.get("menu") or time.monotonic() >= self.deadline - 35:
+            return "unknown"
+        self.guard()
+        number = item["i"]
+        menu = self.page.locator(f'[data-ia-edof="menu-{number}"]')
+        def inspect(overlay=False):
+            return self.page.evaluate(REGISTRATION_MENU, dict(number=number,ref=item["ref"],overlay=overlay))
+        answer = inspect()
+        if answer == "empty":
+            # Portal versions use either hover or click for the Operations menu.
+            # The write gate is closed throughout, including a write's preflight.
+            self.diag["registration_menus"] = self.diag.get("registration_menus",0) + 1
+            try:
+                menu.hover(timeout=1400)
+                self.page.wait_for_timeout(180)
+                answer = inspect(True)
+                if answer == "empty":
+                    menu.click(timeout=1400)
+                    self.page.wait_for_timeout(260)
+                    answer = inspect(True)
+            except PortalThrottled:
+                raise
+            except Exception:
+                answer = None
+            finally:
+                self.page.keyboard.press("Escape")
+                self.page.mouse.move(0,0)
+                self.guard()
+        return answer if answer in ("open","closed") else "unknown"
 
     def traversal(self, target=None):
         view = self.catalogue()
@@ -1359,6 +1407,7 @@ class Catalogue:
                         self.diag.setdefault("session_sizes",[]).append([action["count"],len(items),len(details)])
                     if len(items)!=action["count"] and (not target or len(details)!=action["count"]):
                         complete = False
+                    matched = []
                     for item in items:
                         if not IDENTIFIER.fullmatch(item["ref"]):
                             complete = False
@@ -1373,6 +1422,12 @@ class Catalogue:
                         valid.add(fingerprint)
                         if not row["start"]:
                             complete = False
+                        if (row["registration"] == "unknown" and row["state"] not in ("archivee","brouillon")
+                                and row["start"] >= self.today and fingerprint not in self.conflicts
+                                and (not target or target["ref"] == item["ref"])):
+                            row["registration"] = self.registration_menu(item)
+                        if target and target["ref"] == item["ref"]:
+                            matched.append((row,item))
                         if not target and row["start"]:
                             self.observed_rows[fingerprint] = row
                             if item.get("menu"):
@@ -1380,8 +1435,7 @@ class Catalogue:
                         rows.append(row)
                         self.diag["sessions"] = len(rows)
                     if target:
-                        matches = [(self.combine(session_row(offer, action, item),details.get(item["ref"])),item)
-                                   for item in items if item["ref"]==target["ref"]]
+                        matches = matched
                         self.diag["match"]=[complete,len(matches),len(items),len(details),action["count"]]
                         if len(matches)==1:
                             self.diag["difference"]=[k for k in ("offer","action","ref","course","start","end","state","registration","city")
@@ -1525,6 +1579,8 @@ class Catalogue:
         self.diag["dated"] = sum(bool(r["start"]) for r in rows)
         self.diag["located"] = sum(bool(r["city"]) for r in rows)
         self.diag["states"] = sum(r["state"]!="unknown" for r in rows)
+        self.diag["upcoming_registrations"] = {status:sum(r["start"] >= self.today and r["registration"] == status
+                                                        for r in rows) for status in ("open","closed","unknown")}
         self.diag["conflicts"] = len(self.conflicts)
         self.diag["courses"] = {name:sum(r["course"]==name for r in rows) for name in sorted(COURSES)}
         self.vault.put(SNAPSHOT, dict(rows=rows, complete=complete, checked=time.time(),

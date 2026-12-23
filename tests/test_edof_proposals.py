@@ -406,6 +406,7 @@ def test_academy_defaults_complete_a_2026_vtc_offer_without_adding_exam_twice():
     ("Dirigeant de sécurité privée", 2026, "4300", "245", "70"),
     ("Dirigeant VAE", 2026, "3800", "", "0"),
     ("SSIAP 1 + SST", 2026, "1230", "81", "81"), ("SSIAP 1", 2026, "980", "67", "67"),
+    ("SSIAP 1", 2027, "1230", "67", "67"), ("SSIAP 1", 2028, "1230", "67", "67"),
     ("Remise à niveau SSIAP 1", 2026, "", "21", "21"), ("Recyclage SSIAP 2", 2026, "", "14", "14"),
     ("SSIAP 3", 2026, "", "216", "216"), ("SST", 2026, "", "14", "14"),
     ("VTC pratique + véhicule", 2026, "600", "", ""), ("VTC", 2027, "1500", "105", ""), ("A3P", 2027, "4250", "328", "328"),
@@ -420,6 +421,9 @@ def test_catalogue_uses_stated_durations_and_session_start_year_prices(title, ye
 
 
 def test_missing_official_totals_preserve_quote_or_session_specific_terms():
+    upcoming = dict(title="SSIAP 1", session_start_date="2027-02-15")
+    assert offer.displayed(None, upcoming, OPTIONS, {"price":980})["priceTotal"] == "980"
+    assert offer.displayed(None, dict(upcoming, offer_summary={"priceTotal":"1090"}), OPTIONS)["priceTotal"] == "1090"
     source = offer.project(official())
     source["values"].update(title="SSIAP 1", indicativeDuration="0", hoursInCenter="0", vat="0")
     source["total"] = "0"

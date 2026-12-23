@@ -64,7 +64,10 @@ def fill(values, options, session_terms=None):
     year = academy_tariffs.start_year(start)
     if not values.get("priceTotal"):
         fee = session_terms.get("price")
-        if fee in (None, "") and year in (2026, 2027):
+        # EDOF only. Keep the amount already quoted or agreed for a trainee.
+        if fee in (None, "") and key == "SSIAP 1" and year and year >= 2027:
+            fee = 1230
+        elif fee in (None, "") and year in (2026, 2027):
             fee = academy_tariffs.public_fee(key, start)
         if fee not in (None, ""):
             values["priceTotal"] = str(fee)

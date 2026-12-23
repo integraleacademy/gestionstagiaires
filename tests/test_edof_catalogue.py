@@ -978,3 +978,83 @@ def test_workspace_timeout_cannot_restart_a_form_or_login(tmp_path,reason):
     gate.diag["workspace_reload"] = reason=="already_reloaded"
     with pytest.raises(portal.Incomplete):
         gate.enter_workspace()
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"statusCode": 12}, "unknown"),
+    ({"sessionStatus":"ACTIVE"}, "unknown"),
+    ({"isOpenToRegistration": False, "sessionStatus":"ACTIVE"}, "closed"),
+    ({"openForSubscription": True}, "open"),
+    ({"openForSubscription": "false"}, "unknown"),
+    ({"registrationStatus": "FERMÉE"}, "closed"),
+    ({"registrationStatus": "OPEN", "registrationOpen":False}, "unknown"),
+    ({"statusCode": "REGISTRATION_CLOSED"}, "closed"),
+])
+def test_registration_is_not_publication(data, expected):
+    assert portal.flags(data)["registration"] == expected
+
+
+@pytest.mark.parametrize("caption,expected", [
+    ("Active", "unknown"), ("Active · non ouverte à l’inscription", "closed"),
+    ("Inscriptions ouvertes", "open"), ("Ouvrir à l'inscription", "unknown"),
+    ("Active · Inscriptions fermées", "closed"), ("Fermée Ouverte", "unknown"),
+])
+def test_session_registration_badges(caption,expected):
+    item = dict(ref="OUVERTE", line="ID : OUVERTE 12/06/2099 au 30/06/2099 "+caption)
+    row = portal.session_row(dict(ref="F",course="APS",line="Active Ouverte"),
+                             dict(ref="A",line="Puget · Inscriptions ouvertes"),item)
+    assert row["registration"]==expected
+
+
+def test_catalogue_reads_visible_and_collapsed_registration_without_selecting_any_action(tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=os.getenv("EDOF_TEST_CHROMIUM"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium absent")
+            raise
+        page = browser.new_page(offline=True)
+        vault = Vault(tmp_path, connector_key("t"*40))
+        history = []
+        doc = HTML.replace('function sessions() {',"""async function sessions() {
+          await fetch('"""+BASE+"""trainings/SSIAP1/actions/PUGET/sessions')
+          document.querySelector('#sessions').innerHTML =
+            '<header>Du 03/01/2098 au 15/01/2098 <span>ID : S26</span> Active <i aria-label="Inscriptions ouvertes">●</i><button>Opérations</button></header>'+
+            '<button onclick="moreDates(this)">Afficher plus de sessions</button>'
+        }
+        function moreDates(btn) {
+          btn.remove()
+          document.querySelector('#sessions').insertAdjacentHTML('beforeend',
+             '<header>Du 03/01/2099 au 15/01/2099 <span>ID : S27</span> Active <button onclick="show(this)">Opérations</button></header>'+
+             '<header>Du 03/02/2099 au 15/02/2099 <span>ID : S28</span> Active <button onclick="show(this)">Opérations</button></header>')
+        }
+        document.addEventListener('keydown',e=>{ if(e.key==='Escape')document.querySelector('[role=menu]')?.remove() })
+        function show(btn) {
+          const verb=btn.parentNode.innerText.includes('S27')?'Ouvrir':'Fermer'
+          document.body.insertAdjacentHTML('beforeend','<div role="menu"><button onclick="closeOne()">'+verb+' à l’inscription</button></div>')
+        }
+        function unused() {""")
+        def handle(route):
+            history.append(route.request.method)
+            url = route.request.url
+            if url.startswith(portal.ORIGIN+"/espace-prive/"):
+                return route.fulfill(content_type="text/html; charset=utf-8",body=doc)
+            if url == BASE+"trainings":
+                return route.fulfill(json={"items":[{},{},{}],"numberOfItems":1})
+            if url.endswith("/sessions"):
+                return route.fulfill(json=[dict(id=ref,trainingId="SSIAP1",actionId="PUGET",statusCode=12,
+                    beginDate=month+"-03",endDate=month+"-15")
+                    for ref,month in [("S26","2098-01"),("S27","2099-01"),("S28","2099-02")]])
+            route.abort()
+        page.route("**/*",handle)
+        page.goto(portal.ORIGIN+"/espace-prive/html/#/tableau-de-bord")
+        check = portal.Catalogue(page,dict(intent={"operation":"check"},expires=time.time()+180),vault,PREFIX,lambda _:None)
+        page.on("response",check.capture)
+        assert check.run()=="catalogue_ready", check.metrics()
+        assert {r["ref"]:r["registration"] for r in vault.get(jobs.SNAPSHOT)["rows"]} == {
+            "S26":"open", "S27":"closed", "S28":"open"
+        }, check.metrics()
+        assert history==["GET"]*3 and not check.sent and not check.armed
+        browser.close()
