@@ -1820,10 +1820,13 @@
         <div>
           <div class="finance-dashboard__kicker">Suivi financier</div>
           <h2>Financement &amp; facturation</h2>
-          <p class="finance-dashboard__subtitle">{% if alternance_convention %}Parcours alternance · 0 € à la charge de l’apprenti. Le tarif et les financements tiers restent distincts.{% else %}Suivi du financement, des factures Qonto et des paiements du stagiaire.{% endif %}</p>
+          <p class="finance-dashboard__subtitle">{% if alternance_convention %}Parcours alternance · 0 € à la charge de l’apprenti. Le tarif et les financements tiers restent distincts.{% else %}Le solde de formation inclut les parts restant à facturer, hors CPF. Le détail des factures distingue les montants émis et encaissés.{% endif %}</p>
           <span id="financeSaveIndicator" class="finance-save-indicator">Sauvegardé</span>
         </div>
         <div class="finance-dashboard__actions">
+          {% if not financing_locked and partner_has_module is defined and partner_has_module('billing') %}
+          <a class="btn btn-outline" href="{{ url_for('admin_sessions_billing', session=session.id, trainee=trainee.id) }}">Factures et soldes du dossier</a>
+          {% endif %}
           <button class="btn btn-outline finance-notifications-toggle" type="button" id="btnToggleFinanceNotifications" aria-expanded="false" aria-controls="financeAlerts">🔔 Notifications <span class="finance-notifications-toggle__count" id="financeNotificationsCount">0</span></button>
           {% if not is_read_only and not financing_locked %}
             <button class="btn btn-primary finance-quick-invoice-btn" type="button" id="btnQuickGenerateInvoice" disabled>🧾 Générer une facture</button>

@@ -15,6 +15,7 @@ import company_signature
 import admin_trainee_wedof_refresh
 import billing_invoice_parts
 import billing_chorus
+import billing_overview
 import billing_invoice_recovery
 import billing_review
 import quality_dashboard
@@ -45332,6 +45333,8 @@ def buildBillingLinesFromSessions(
                     'qontoCustomerId': persisted.get('qontoCustomerId') or persisted.get('qontoClientId'), 'qontoClientId': persisted.get('qontoClientId'), 'invoiceGeneratedAt': persisted.get('invoiceGeneratedAt'),
                     'finalizedAt': persisted.get('finalizedAt'), 'sentAt': persisted.get('sentAt'), 'paidAt': persisted.get('paidAt'), 'cancelledAt': persisted.get('cancelledAt'), 'invoiceDownloadedAt': persisted.get('invoiceDownloadedAt'), 'invoicePdfUrl': persisted.get('invoicePdfUrl'), 'qontoPdfUrl': persisted.get('qontoPdfUrl') or persisted.get('invoicePdfUrl'),
                     'creditNoteStatus': persisted.get('creditNoteStatus'), 'qontoCreditNoteId': persisted.get('qontoCreditNoteId'),
+                    'invoiceDueDate': persisted.get('invoiceDueDate'),
+                    'invoiceIssueDate': persisted.get('invoiceIssueDate'),
                     'initialDebitSchedule': persisted.get('initialDebitSchedule') or [],
                     'initialDebitScheduleVersion': persisted.get('initialDebitScheduleVersion'),
                     'reviewedDebitRejections': persisted.get('reviewedDebitRejections') or {},
@@ -45765,7 +45768,7 @@ def _save_billing_line(data: Dict[str, Any], line: Dict[str, Any]) -> None:
         line['qontoReturnedCollections'] = returned
     if line.get('qontoInvoiceId') or line.get('qontoDraftId'):
         normalize_qonto_invoice_storage_fields(line)
-    persisted = {k: line.get(k) for k in ('id','traineeId','sessionId','financingType','typeFinanceur','financeurName','financingRef','amount','amountHT','amountTTC','currency','invoiceStatus','paymentStatus','qontoInvoiceId','qontoDraftId','qontoInvoiceNumber','qontoClientId','qontoCustomerId','invoiceGeneratedAt','finalizedAt','sentAt','paidAt','cancelledAt','invoiceDownloadedAt','invoicePdfUrl','qontoPdfUrl','creditNoteStatus','qontoCreditNoteId','generationInProgress','createdAt','updatedAt','logs','billingHistory','clientName','companyName','clientEmail','clientAddress','clientZipCode','clientCity','siret','invoiceNotes','syncWarning','paymentPlan','paymentMode','directDebitInstallments','qontoPaymentGlobalStatus','qonto_direct_debit_mandate_id','qonto_direct_debit_subscription_id','qonto_mandate_rum','qonto_mandate_client_id','sign_url','mandateStatus','qonto_mandate_status','qonto_mandate_sign_url','qonto_mandate_signed_at','qontoDirectDebitSyncWarning','qontoDirectDebitLastSyncedAt','qontoAutoSyncAttemptedAt','qonto_rejected_collection_ids','sepa_payment_plan','financial_tracking_override','externalInvoiceMarkedAt','externalInvoiceNote','specificCase','specificCaseReason','specificCaseAutomatic','qontoInvoiceAmountPaid','qonto_total_amount_cents','qonto_amount_paid_cents','qonto_remaining_amount_cents','qonto_payment_status','payment_status','qonto_status','qontoPaidAt','qontoLastSyncedAt','qontoSyncError','qontoRemoteAmountPaidCents','qontoBankTransfers','qontoBankTransferSyncedAt','qontoBankTransferSyncWarning','amountPaid','amount_paid','manualPaymentInvoiceId')}
+    persisted = {k: line.get(k) for k in ('id','traineeId','sessionId','financingType','typeFinanceur','financeurName','financingRef','amount','amountHT','amountTTC','currency','invoiceStatus','paymentStatus','qontoInvoiceId','qontoDraftId','qontoInvoiceNumber','qontoClientId','qontoCustomerId','invoiceGeneratedAt','invoiceIssueDate','invoiceDueDate','finalizedAt','sentAt','paidAt','cancelledAt','invoiceDownloadedAt','invoicePdfUrl','qontoPdfUrl','creditNoteStatus','qontoCreditNoteId','generationInProgress','createdAt','updatedAt','logs','billingHistory','clientName','companyName','clientEmail','clientAddress','clientZipCode','clientCity','siret','invoiceNotes','syncWarning','paymentPlan','paymentMode','directDebitInstallments','qontoPaymentGlobalStatus','qonto_direct_debit_mandate_id','qonto_direct_debit_subscription_id','qonto_mandate_rum','qonto_mandate_client_id','sign_url','mandateStatus','qonto_mandate_status','qonto_mandate_sign_url','qonto_mandate_signed_at','qontoDirectDebitSyncWarning','qontoDirectDebitLastSyncedAt','qontoAutoSyncAttemptedAt','qonto_rejected_collection_ids','sepa_payment_plan','financial_tracking_override','externalInvoiceMarkedAt','externalInvoiceNote','specificCase','specificCaseReason','specificCaseAutomatic','qontoInvoiceAmountPaid','qonto_total_amount_cents','qonto_amount_paid_cents','qonto_remaining_amount_cents','qonto_payment_status','payment_status','qonto_status','qontoPaidAt','qontoLastSyncedAt','qontoSyncError','qontoRemoteAmountPaidCents','qontoBankTransfers','qontoBankTransferSyncedAt','qontoBankTransferSyncWarning','amountPaid','amount_paid','manualPaymentInvoiceId')}
     if line.get("invoicePartIndex"):
         persisted["invoicePartIndex"] = line["invoicePartIndex"]
         if line.get("qontoInvoiceId") or line.get("qontoDraftId") or line.get("invoiceStatus") == "external_generated":
@@ -45808,6 +45811,7 @@ def calculate_trainee_financial_summary(
     lines: Optional[List[Dict[str, Any]]] = None,
     *,
     include_cancelled: bool = False,
+    log_summary: bool = True,
 ) -> Dict[str, Any]:
     """Centralized trainee finance rollup.
 
@@ -46068,10 +46072,11 @@ def calculate_trainee_financial_summary(
         'paid_amount_cents': summary['paid_total_cents'],
         'remaining_amount_cents': summary['remaining_total_cents'],
     })
-    app.logger.info(
-        'FINANCIAL_SUMMARY_FINAL trainee_id=%s planned_total_cents=%s qonto_paid_total_cents=%s manual_paid_total_cents=%s paid_total_cents=%s remaining_total_cents=%s payment_percentage=%s',
-        trainee_id, summary['planned_total_cents'], summary['qonto_paid_total_cents'], summary['manual_paid_total_cents'], summary['paid_total_cents'], summary['remaining_total_cents'], summary['payment_percentage']
-    )
+    if log_summary:
+        app.logger.info(
+            'FINANCIAL_SUMMARY_FINAL trainee_id=%s planned_total_cents=%s qonto_paid_total_cents=%s manual_paid_total_cents=%s paid_total_cents=%s remaining_total_cents=%s payment_percentage=%s',
+            trainee_id, summary['planned_total_cents'], summary['qonto_paid_total_cents'], summary['manual_paid_total_cents'], summary['paid_total_cents'], summary['remaining_total_cents'], summary['payment_percentage']
+        )
     return summary
 
 
@@ -46565,7 +46570,7 @@ def _reset_missing_qonto_invoice(line: Dict[str, Any]) -> None:
     for key in (
         'qontoInvoiceId', 'qonto_invoice_id', 'qontoStatus', 'qonto_status', 'invoiceNumber', 'invoice_number',
         'qontoInvoiceNumber', 'invoiceDate', 'invoice_date', 'invoicePdfUrl', 'pdf_url', 'qontoPdfUrl',
-        'draftCreatedAt', 'invoiceGeneratedAt', 'invoiceDownloadedAt', 'qontoDraftId', 'finalizedAt', 'sentAt', 'paidAt', 'cancelledAt', 'externalInvoiceMarkedAt', 'externalInvoiceNote', 'syncWarning', 'qontoPaymentGlobalStatus', 'paymentMode', 'qonto_direct_debit_subscription_id', 'qonto_mandate_sign_url', 'qonto_mandate_signed_at'
+        'draftCreatedAt', 'invoiceGeneratedAt', 'invoiceDueDate', 'invoiceIssueDate', 'invoiceDownloadedAt', 'qontoDraftId', 'finalizedAt', 'sentAt', 'paidAt', 'cancelledAt', 'externalInvoiceMarkedAt', 'externalInvoiceNote', 'syncWarning', 'qontoPaymentGlobalStatus', 'paymentMode', 'qonto_direct_debit_subscription_id', 'qonto_mandate_sign_url', 'qonto_mandate_signed_at'
     ):
         line[key] = '' if key in line else line.get(key, '')
     if (line.get('invoiceStatus') or '') in {'draft', 'generated', 'finalized', 'sent', 'paid', 'cancelled', 'deleted', 'control', 'external_generated', 'external', 'generated_externally'}:
@@ -46633,6 +46638,7 @@ def _refresh_billing_line_invoice_from_qonto(line: Dict[str, Any], fallback_invo
         except Exception as exc:
             line['syncWarning'] = f"Facture créée dans Qonto, mais synchronisation du numéro temporairement indisponible : {_sanitize_qonto_error(str(exc))}"
             _billing_log(line, 'Synchronisation numéro facture Qonto indisponible', 'error', line['syncWarning'], invoice_id)
+    billing_overview.invoice_dates(line, invoice)
     number = _qonto_invoice_number(invoice)
     if number:
         line['qontoInvoiceNumber'] = number
@@ -46652,6 +46658,7 @@ def _refresh_billing_line_invoice_from_qonto(line: Dict[str, Any], fallback_invo
     return invoice
 
 def _apply_qonto_invoice_payment_to_billing_line(line: Dict[str, Any], invoice: Dict[str, Any]) -> None:
+    billing_overview.invoice_dates(line, invoice)
     remote_context = dict(line)
     if line.get('qontoRemoteAmountPaidCents') is not None:
         remote_context['qonto_amount_paid_cents'] = line['qontoRemoteAmountPaidCents']
@@ -46765,6 +46772,7 @@ def _sync_billing_line_with_qonto(data: Dict[str, Any], line: Dict[str, Any]) ->
 
 
 quality_dashboard.register(sys.modules[__name__])
+billing_overview.register(sys.modules[__name__])
 
 
 @app.get('/admin/sessions/facturation')
@@ -46787,9 +46795,10 @@ def admin_direct_debits():
 @app.get('/api/admin/billing-lines')
 @admin_login_required
 def api_admin_billing_lines():
-    data = load_data()
+    data = load_data(persist_normalization=False)
     lines = _billing_lines(data)
-    _repair_logged_qonto_rejection_retries(data, lines)
+    if request.args.get('view') == 'sepa':
+        return jsonify(ok=True, lines=billing_overview.debit_lines(sys.modules[__name__], lines))
     frontend_lines = []
     for line in lines:
         frontend_line = dict(line)
@@ -46837,7 +46846,7 @@ def api_admin_invoicing_sync_qonto():
 @app.get('/api/admin/billing-lines/<line_id>/history')
 @admin_login_required
 def api_admin_billing_history(line_id: str):
-    line = _find_billing_line(load_data(), line_id)
+    line = _find_billing_line(load_data(persist_normalization=False), line_id)
     if not line:
         return jsonify({'ok': False, 'error': 'Ligne de facturation introuvable'}), 404
     return jsonify({'ok': True, 'logs': line.get('logs') or []})
@@ -46995,6 +47004,7 @@ def _issue_billing_invoice(data, current, payment_plan_payload, choice, displaye
         if is_cpf:
             current['clientName'] = CPF_QONTO_CLIENT_NAME
         current.update({'qontoClientId': q_client_id, 'qontoCustomerId': q_client_id, 'qontoInvoiceId': qi.get('id'), 'qontoDraftId': qi.get('id'), 'qontoInvoiceNumber': _qonto_invoice_number(qi), 'invoiceStatus': _normalize_billing_invoice_status(qi.get('status') or ('draft' if qi.get('id') else 'not_invoiced')), 'paymentStatus': 'paid' if (qi.get('status') == 'paid' or qi.get('paid_at')) else 'unpaid', 'invoiceGeneratedAt': _now_iso(), 'createdAt': current.get('createdAt') or _now_iso(), 'invoicePdfUrl': qi.get('public_url') or qi.get('url') or '', 'generationInProgress': False})
+        billing_overview.invoice_dates(current, {**q_payload, **qi})
         # Record the provider receipt before any independent refresh or SEPA call.
         _save_billing_line(data, current)
         save_data(data)
@@ -53210,12 +53220,22 @@ def api_billing_reset_financial_tracking():
 def api_admin_billing_bulk_generate():
     payload = request.get_json(silent=True) or {}
     ids = payload.get('ids') or []
+    expected = payload.get('expected')
+    if not isinstance(ids, list) or not all(isinstance(key, str) for key in ids) or len(set(ids)) != len(ids):
+        return jsonify(ok=False, error='Sélection incorrecte.'), 400
+    if expected is not None and (not isinstance(expected, dict) or set(expected) != set(ids)):
+        return jsonify(ok=False, error='Sélection incomplète.'), 400
     finalize_after_create = bool(payload.get('finalize') or payload.get('finalizeAfterCreate'))
     data = load_data(); summary = {'created': [], 'ignored': [], 'failed': []}
     for line_id in ids:
         line = _find_billing_line(data, str(line_id))
         if not line: summary['failed'].append({'id': line_id, 'error': 'introuvable'}); continue
-        if line.get('registrationCancelled'): summary['ignored'].append(line); continue
+        if (line.get('registrationCancelled') or line.get('specificCase') or is_cpf_billing_context(line)
+                or line.get('fundingReview') or line.get('qontoDraftId')
+                or _normalize_billing_invoice_status(line.get('invoiceStatus')) != 'not_invoiced'
+                or expected is not None and expected.get(line_id) != money_value_to_cents(line.get('amount'))):
+            summary['ignored'].append(line)
+            continue
         if line.get('qontoInvoiceId') or _normalize_billing_invoice_status(line.get('invoiceStatus')) in {'draft','finalized','sent','paid','external_generated'}: summary['ignored'].append(line); continue
         ok, res = _create_invoice_for_billing_line(data, line)
         created_line = res.get('line')

@@ -1,0 +1,217 @@
+#ia-facturation{color-scheme:light dark;--ia-page:light-dark(#f3f6fb,#111b2c);--ia-fg:light-dark(#132849,#eaf1ff);--ia-sub:light-dark(#536782,#b2c1d9);--ia-bg:light-dark(#fff,#182841);--ia-line:light-dark(#dce5f0,#354760);--ia-soft:light-dark(#f7f9fc,#1c2e4b);--ia-bar:light-dark(#0d2243,#09162d);--ia-on:light-dark(#fff,#f8fbff);--ia-blue:light-dark(#154db7,#9fc2ff);--ia-tint:light-dark(#ebf2ff,#203c61);--ia-bad:light-dark(#ac3229,#ffab9c);--ia-blush:light-dark(#fff0eb,#492d33);--ia-good:light-dark(#117258,#80dfc6);--ia-mint:light-dark(#e3f7ef,#173e3f);--ia-amber:light-dark(#865109,#ffcc85);--ia-gold:light-dark(#fff4d9,#493923);color:var(--ia-fg);background:var(--ia-page);width:100%;border-radius:16px;overflow:clip;border:1px solid var(--ia-line);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;container-type:inline-size;text-align:left}
+#ia-facturation *{box-sizing:border-box}
+#ia-facturation [hidden]{display:none!important}
+#ia-facturation button,#ia-facturation input,#ia-facturation select{font:inherit;color:inherit;margin:0;box-shadow:none}
+#ia-facturation button{text-align:left;border:0;background:transparent;padding:0;appearance:none}
+#ia-facturation .ia-top{background:var(--ia-bar);color:var(--ia-on);padding:14px 22px;display:flex;align-items:center;gap:12px}
+#ia-facturation .ia-logo{background:light-dark(#2864dc,#2552ad);height:32px;width:32px;display:grid;place-items:center;flex:none;border-radius:9px;font-weight:800;font-size:16px;letter-spacing:-.7px}
+#ia-facturation .ia-top strong{font-size:15px;letter-spacing:-.2px;font-weight:650}
+#ia-facturation .ia-content{padding:21px}
+#ia-facturation .ia-title{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+#ia-facturation .ia-title h2{color:inherit;font:inherit;font-weight:730;font-size:23px;line-height:1.15;letter-spacing:-.8px;margin:0}
+#ia-facturation .ia-title span{font-size:12px;color:var(--ia-sub)}
+#ia-facturation .ia-kpis{display:grid;grid-template-columns:1.18fr 1fr 1fr 1fr;gap:10px;margin-bottom:19px}
+#ia-facturation .ia-kpis button{display:flex;flex-direction:column;justify-content:space-between;gap:5px;border:1px solid var(--ia-line);border-radius:12px;padding:14px 15px;background:var(--ia-bg);min-width:0}
+#ia-facturation .ia-kpis button:hover{border-color:var(--ia-blue)}
+#ia-facturation .ia-kpis button[aria-pressed=true]{border-color:var(--ia-blue);background:var(--ia-tint);box-shadow:inset 0 0 0 1px var(--ia-blue)}
+#ia-facturation .ia-kpis .ia-key{font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:3px;width:100%}
+#ia-facturation .ia-key svg{color:var(--ia-sub);width:16px;height:16px;flex:none}
+#ia-facturation .ia-kpis b{letter-spacing:-.8px;font-size:clamp(21px,3cqw,27px);line-height:1.15;font-weight:720}
+#ia-facturation .ia-kpis button[data-show=open] b{color:var(--ia-blue)}
+#ia-facturation .ia-kpis button[data-show=late] b{color:var(--ia-bad)}
+#ia-facturation .ia-kpis button[data-show=check] b{color:var(--ia-amber)}
+#ia-facturation .ia-kpis small,#ia-facturation .ia-rows small{display:block;color:var(--ia-sub);font-size:12px;font-weight:400}
+#ia-facturation .ia-tools{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+#ia-facturation .ia-search,#ia-facturation .ia-tools select,#ia-facturation .ia-tools button{border:1px solid var(--ia-line);border-radius:9px;background:var(--ia-bg);font-size:13px;min-height:39px}
+#ia-facturation .ia-search{display:flex;align-items:center;gap:9px;flex:1 1 185px;min-width:0;padding:0 12px;color:var(--ia-sub)}
+#ia-facturation .ia-search svg{width:16px;height:16px;flex:none}
+#ia-facturation .ia-tools input{width:100%;min-width:0;background:none;color:var(--ia-fg);border:none;padding:7px 0}
+#ia-facturation .ia-tools input::placeholder{color:var(--ia-sub)}
+#ia-facturation .ia-tools select,#ia-facturation .ia-tools button{padding:7px 11px;font-weight:550;min-width:0;max-width:100%}
+#ia-facturation .ia-tools button{color:var(--ia-blue)}
+#ia-facturation .ia-tools button[aria-pressed=true],#ia-facturation .ia-tools button:hover{border-color:var(--ia-blue);background:var(--ia-tint)}
+#ia-facturation .ia-panel{border:1px solid var(--ia-line);background:var(--ia-bg);border-radius:12px;overflow:clip}
+#ia-facturation .ia-grid{display:grid;grid-template-columns:minmax(155px,1.65fr) minmax(75px,.8fr) minmax(64px,.75fr) minmax(78px,.95fr) minmax(160px,1.58fr) 68px;align-items:center;column-gap:9px;padding:14px 16px;width:100%}
+#ia-facturation .ia-cols{background:var(--ia-soft);color:var(--ia-sub);font-size:12px;font-weight:600;padding-block:10px}
+#ia-facturation .ia-cols .ia-balance{color:var(--ia-blue)}
+#ia-facturation .ia-item{border-top:1px solid var(--ia-line)}
+#ia-facturation .ia-item button:hover{background:var(--ia-soft)}
+#ia-facturation .ia-payer{font-size:14px;font-weight:650;min-width:0;overflow-wrap:anywhere}
+#ia-facturation .ia-payer small{margin-top:3px}
+#ia-facturation .ia-num{text-align:right;white-space:nowrap;display:block;font-weight:500}
+#ia-facturation .ia-balance{color:var(--ia-blue);font-weight:750}
+#ia-facturation .ia-rows .ia-balance{font-size:17px;letter-spacing:-.35px}
+#ia-facturation .ia-follow{padding-left:12px;min-width:0}
+#ia-facturation .ia-follow small{margin-top:4px;padding-left:1px}
+#ia-facturation .ia-state{display:inline-block;font-size:12px;border-radius:6px;color:var(--ia-blue);background:var(--ia-tint);padding:3px 7px;font-weight:600}
+#ia-facturation .ia-state.late{color:var(--ia-bad);background:var(--ia-blush)}
+#ia-facturation .ia-state.check{color:var(--ia-amber);background:var(--ia-gold)}
+#ia-facturation .ia-state.paid{color:var(--ia-good);background:var(--ia-mint)}
+#ia-facturation .ia-toggle{color:var(--ia-blue);display:flex;align-items:center;justify-content:flex-end;gap:3px;font-size:12px;font-weight:600}
+#ia-facturation .ia-toggle:before{content:'Détail'}
+#ia-facturation [aria-expanded=true] .ia-toggle:before{content:'Fermer'}
+#ia-facturation .ia-balance small{letter-spacing:0;font-size:11.5px}
+#ia-facturation .ia-toggle svg{width:16px;height:16px}
+#ia-facturation [aria-expanded=true] .ia-toggle svg{transform:rotate(180deg)}
+#ia-facturation .ia-details{background:var(--ia-soft);padding:13px 16px 15px;border-top:1px solid var(--ia-line);font-size:13px}
+#ia-facturation .ia-details>strong{display:block;font-weight:650;margin-bottom:9px}
+#ia-facturation .ia-history{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:13px}
+#ia-facturation .ia-history div{padding-left:10px;border-left:3px solid var(--ia-line)}
+#ia-facturation .ia-history .paid{border-color:var(--ia-good)}
+#ia-facturation .ia-history .late{border-color:var(--ia-bad)}
+#ia-facturation .ia-history .open{border-color:var(--ia-blue)}
+#ia-facturation .ia-history .check{border-color:var(--ia-amber)}
+#ia-facturation .ia-history b{display:block;font-size:13px;margin:2px 0;font-weight:650}
+#ia-facturation .ia-result{background:var(--ia-soft);border-top:1px solid var(--ia-line);padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;flex-wrap:wrap}
+#ia-facturation .ia-result strong{font-size:14px;color:var(--ia-blue)}
+#ia-facturation .ia-blank{padding:23px 15px;text-align:center;color:var(--ia-sub);font-size:13px}
+#ia-facturation .ia-inset{display:none}
+@container(max-width:890px){
+  #ia-facturation .ia-content{padding:14px}
+  #ia-facturation .ia-top{padding:13px 15px;gap:9px}
+  #ia-facturation .ia-kpis{grid-template-columns:1fr 1fr;gap:8px;margin-bottom:13px}
+  #ia-facturation .ia-kpis button{padding:11px 12px;gap:3px}
+  #ia-facturation .ia-grid.ia-cols{display:none}
+  #ia-facturation .ia-grid{grid-template-columns:1fr 1fr 1.15fr 18px;gap:11px 5px;padding:14px}
+  #ia-facturation .ia-payer{grid-row:1;grid-column:1/5;padding-right:67px}
+  #ia-facturation .ia-follow{grid-row:3;grid-column:1/-1;display:flex;gap:7px;align-items:center;flex-wrap:wrap;padding:0}
+  #ia-facturation .ia-follow small{margin:0}
+  #ia-facturation .ia-toggle{grid-row:1;grid-column:3/5;justify-self:end}
+  #ia-facturation .ia-inset{display:block;color:var(--ia-sub);font-weight:500;font-size:12px;letter-spacing:0;margin-bottom:3px}
+  #ia-facturation .ia-num{grid-row:2;text-align:left}
+  #ia-facturation .ia-num.ia-balance{grid-column:3/5;text-align:right}
+  #ia-facturation .ia-item:first-child{border-top:0}
+  #ia-facturation .ia-result{padding:12px}
+}
+@container(max-width:545px){
+  #ia-facturation .ia-top{display:grid;grid-template-columns:32px auto;gap:6px 9px}
+  #ia-facturation .ia-logo{grid-row:1}
+  #ia-facturation .ia-search{flex-basis:100%}
+  #ia-facturation .ia-tools select{flex:1}
+  #ia-facturation .ia-history{grid-template-columns:1fr 1fr}
+  #ia-facturation .ia-title h2{font-size:21px}
+  #ia-facturation .ia-title{margin-bottom:11px}
+  #ia-facturation .ia-tools select,#ia-facturation .ia-tools button{font-size:12px;padding:8px}
+  #ia-facturation .ia-tools input{font-size:16px}
+}
+@container(max-width:390px){
+  #ia-facturation .ia-kpis button{padding:10px 9px}
+  #ia-facturation .ia-key svg{display:none}
+  #ia-facturation .ia-kpis .ia-key{font-size:12px}
+  #ia-facturation .ia-kpis small{font-size:11.5px}
+  #ia-facturation .ia-content{padding:10px}
+  #ia-facturation .ia-grid{padding:12px 10px}
+  #ia-facturation .ia-rows .ia-balance{font-size:16px}
+  #ia-facturation .ia-details{padding:12px 10px}
+  #ia-facturation .ia-title span{font-size:11px}
+}
+@media(pointer:coarse){#ia-facturation .ia-tools select,#ia-facturation .ia-tools button,#ia-facturation .ia-search{min-height:44px}}
+#ia-facturation {border-radius:0;border:0;min-height:100vh;overflow:visible}
+#ia-facturation .ia-content {max-width:1700px;margin:auto}
+#ia-facturation .ia-top a,#ia-facturation summary,#ia-facturation button:not(:disabled) {cursor:pointer}
+#ia-facturation a {text-decoration:none;color:var(--ia-blue)}
+#ia-facturation a:hover {text-decoration:underline}
+#ia-facturation :focus-visible {outline:3px solid #639cf5;outline-offset:2px}
+#ia-facturation button:disabled {opacity:.55;cursor:default}
+#ia-facturation .ia-top>a {color:var(--ia-on);font-size:13px;margin-left:auto}
+#ia-facturation #ia-menu {position:relative;font-size:13px}
+#ia-facturation #ia-menu summary {padding:8px 11px;background:#ffffff1a;border-radius:8px}
+#ia-facturation #ia-menu div {position:absolute;background:var(--ia-bg);top:calc(100% + 6px);right:0;border-radius:10px;border:1px solid var(--ia-line);box-shadow:0 12px 40px #05173022;width:224px;z-index:5;padding:6px;color:var(--ia-fg)}
+#ia-facturation #ia-menu div>* {display:block;width:100%;padding:10px;color:inherit;border-radius:6px}
+#ia-facturation #ia-menu div>*:hover {background:var(--ia-tint);text-decoration:none}
+#ia-facturation .ia-title h2 {margin-bottom:5px}
+#ia-facturation .ia-actions,#ia-facturation .ia-subtitle {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+#ia-facturation .ia-actions :is(a,button),#ia-facturation .ia-subtitle button {flex:none;border:1px solid var(--ia-line);background:var(--ia-bg);color:var(--ia-blue);border-radius:8px;font-size:13px;font-weight:600;line-height:1.35;padding:9px 11px;max-width:100%}
+#ia-facturation .ia-actions :is(a,button):hover,#ia-facturation .ia-subtitle button:hover {border-color:var(--ia-blue);text-decoration:none}
+#ia-facturation .ia-actions button.ia-primary,#ia-facturation .ia-subtitle button[aria-pressed=true] {background:#164fba;color:white;border-color:#164fba}
+#ia-facturation .ia-actions button.ia-danger {color:var(--ia-bad)}
+#ia-facturation .ia-alert {padding:10px 13px;background:var(--ia-gold);border-left:4px solid #e98a19;border-radius:7px;color:var(--ia-amber);font-size:13px;margin:0 0 15px}
+#ia-facturation .ia-alert button {text-decoration:underline;margin-left:6px;font-weight:650}
+#ia-facturation .ia-kpis {grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:15px}
+#ia-facturation .ia-kpis b {font-size:clamp(18px,2.38cqw,29px);max-width:100%;overflow-wrap:anywhere}
+#ia-facturation .ia-kpis button {min-width:0}
+#ia-facturation .ia-kpis .ia-key:after {content:"";width:6px;height:6px;border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:rotate(45deg);margin-right:3px;opacity:.65}
+#ia-facturation .ia-kpis [aria-pressed=true] .ia-key:after {width:5px;height:10px;opacity:1;color:var(--ia-blue);border-width:2px;transform:rotate(45deg) translateY(-2px)}
+#ia-facturation .ia-subtitle {justify-content:space-between;margin-bottom:8px}
+#ia-facturation .ia-subtitle strong {font-weight:620;font-size:14px}
+#ia-facturation .ia-subtitle button {border:none;background:none;padding:6px 8px}
+#ia-facturation .ia-filters {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px;border:1px solid var(--ia-line);padding:12px;background:var(--ia-bg);border-radius:12px;margin:0 0 12px}
+#ia-facturation .ia-filters label {display:grid;gap:5px;font-weight:600;font-size:12px;color:var(--ia-sub);min-width:0}
+#ia-facturation .ia-filters :is(input,select) {border:1px solid var(--ia-line);font:inherit;font-weight:400;font-size:13px;padding:8px 9px;border-radius:7px;min-width:0;max-width:100%;background:var(--ia-soft);color:var(--ia-fg)}
+#ia-facturation .ia-search input {min-height:0;box-shadow:none}
+#ia-facturation .ia-search:focus-within {border-color:var(--ia-blue)}
+#ia-facturation .ia-panel {overflow:visible}
+#ia-facturation .ia-cols {position:sticky;top:0;z-index:1;border-radius:12px 12px 0 0;box-shadow:0 1px var(--ia-line)}
+#ia-facturation .ia-result {border-radius:0 0 12px 12px}
+#ia-facturation button.ia-grid {text-align:left;padding:14px 16px}
+#ia-facturation .ia-grid {grid-template-columns:minmax(0,1.9fr) minmax(109px,.9fr) minmax(109px,.9fr) minmax(119px,1fr) minmax(0,1.6fr) 63px}
+#ia-facturation .ia-item {position:relative}
+#ia-facturation .ia-item [aria-expanded=true] {background:var(--ia-tint)}
+#ia-facturation .ia-item [data-select] {position:absolute;top:16px;left:11px;width:18px;height:18px;accent-color:var(--ia-blue);cursor:pointer}
+#ia-facturation .ia-item [data-select]+button.ia-grid {padding-left:39px}
+#ia-facturation .ia-item .ia-toggle:after {content:"⌄";font-size:15px;line-height:1;margin-top:-3px}
+#ia-facturation .ia-item [aria-expanded=true] .ia-toggle:after {transform:rotate(180deg);margin:4px 0 0}
+#ia-facturation .ia-follow,#ia-facturation .ia-details {overflow-wrap:anywhere}
+#ia-facturation .ia-rows small.ia-red {color:var(--ia-bad);font-weight:600}
+#ia-facturation .ia-details p {margin:6px 0;color:var(--ia-sub);font-size:13px}
+#ia-facturation .ia-details h3 {font-size:15px;font-weight:680;line-height:1.4;margin:0 0 6px;color:inherit}
+#ia-facturation .ia-details summary {font-weight:550;padding:6px 0}
+#ia-facturation .ia-invoice {background:var(--ia-bg);border:1px solid var(--ia-line);border-radius:9px;padding:14px;margin:12px 0 0}
+#ia-facturation .ia-invoice .ia-actions,#ia-facturation .ia-history {margin-top:12px}
+#ia-facturation .ia-history {grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));margin-bottom:10px}
+#ia-facturation .ia-detail-line {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:5px 16px;padding:7px 0;border-top:1px solid var(--ia-line)}
+#ia-facturation #ia-bulk {margin-bottom:10px;background:var(--ia-tint);padding:10px;border-radius:10px}
+#ia-facturation #ia-n {flex:1}
+#ia-facturation #ia-pages {margin:10px 0;justify-content:flex-end}
+#ia-facturation .ia-help {color:var(--ia-sub);font-size:12px;padding:14px 0;max-width:960px}
+#ia-facturation .ia-help p {font-size:13px;margin:8px 0}
+@container(max-width:890px) {
+  #ia-facturation .ia-kpis {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #ia-facturation button.ia-grid {grid-template-columns:1fr 1fr 1.15fr 18px;gap:11px 5px;padding:14px}
+  #ia-facturation .ia-kpis b {font-size:clamp(16px,4.2cqw,25px)}
+  #ia-facturation .ia-num {font-size:13px;white-space:normal;overflow-wrap:anywhere}
+  #ia-facturation .ia-payer {padding-right:64px}
+  #ia-facturation .ia-item [data-select] {left:8px}
+}
+@container(max-width:545px){
+  #ia-facturation .ia-top {display:flex;gap:7px;justify-content:space-between}
+  #ia-facturation .ia-top>a {display:none}
+  #ia-facturation .ia-top strong {font-size:13px;margin-right:auto}
+  #ia-facturation .ia-actions :is(a,button),#ia-facturation #ia-menu summary {font-size:12px;padding:9px}
+  #ia-facturation .ia-details,#ia-facturation .ia-invoice {padding:10px}
+  #ia-facturation .ia-search {flex:1 1 100%}
+  #ia-facturation .ia-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #ia-facturation .ia-rows .ia-balance {font-size:15px}
+  #ia-facturation .ia-grid .ia-num {font-size:clamp(11px,3.35cqw,15px)}
+}
+@container(max-width:356px){
+  #ia-facturation .ia-top strong {display:none}
+  #ia-facturation .ia-kpis .ia-key:after {display:none}
+  #ia-facturation .ia-grid .ia-num {font-size:12px}
+}
+#ia-facturation .ia-tools select {width:auto;flex:0 1 auto}
+#ia-facturation .ia-tools .ia-search {width:auto}
+#ia-facturation .ia-tools .ia-search input {width:100%;margin:0}
+#ia-facturation .ia-grid .ia-follow small {line-height:1.4}
+#ia-facturation .ia-filters select {width:100%}
+@container(min-width:891px){
+  #ia-facturation .ia-kpis .ia-key,#ia-facturation .ia-toggle,#ia-facturation .ia-state {font-size:14px}
+  #ia-facturation .ia-grid,#ia-facturation .ia-payer {font-size:16px}
+  #ia-facturation .ia-rows small,#ia-facturation .ia-kpis small,#ia-facturation .ia-title span {font-size:13px}
+  #ia-facturation .ia-cols {font-size:14px}
+  #ia-facturation .ia-rows .ia-balance {font-size:19px}
+  #ia-facturation .ia-kpis b {font-size:clamp(20px,2.4cqw,30px)}
+  #ia-facturation .ia-tools :is(select,button,input) {font-size:15px}
+  #ia-facturation .ia-tools :is(select,button,.ia-search) {min-height:44px}
+}
+@media print {
+  @page {size:A4 landscape;margin:10mm}
+  .endpoint-admin-sessions-billing :is(.admin-sidebar,.topbar,.no-print,.ia-help,.ia-toggle,.ia-details,.ia-inset,.ia-kpis,.ia-actions,.ia-alert button) {display:none!important}
+  .endpoint-admin-sessions-billing :is(.container,.main-content,.partner-layout,.partner-main,#ia-facturation,.ia-content) {margin:0!important;padding:0!important;overflow:visible!important;width:100%!important;max-width:none!important;display:block!important;box-shadow:none!important}
+  #ia-facturation {color-scheme:light;container-type:normal;background:white;font-size:11px}
+  #ia-facturation .ia-panel {border:0}
+  #ia-facturation .ia-grid,#ia-facturation button.ia-grid {display:grid!important;grid-template-columns:2fr 1fr 1fr 1fr 2fr!important;padding:6px 0!important;position:static}
+  #ia-facturation .ia-item {break-inside:avoid}
+  #ia-facturation .ia-grid span {font-size:11px!important;grid-row:auto;grid-column:auto}
+  #ia-facturation .ia-rows small {font-size:10px!important}
+}

@@ -31,10 +31,13 @@ body.endpoint-admin-session-financial-report .app-shell{width:100%;max-width:non
     </div>
     <div class="financial-actions no-print">
       <a class="btn btn-outline financial-back" href="{{ url_for('admin_trainees', session_id=session.id) }}">Retour</a>
+      {% if partner_has_module is defined and partner_has_module('billing') and partner_has_module('financing') %}
+      <a class="btn btn-outline" href="{{ url_for('admin_sessions_billing', session=session.id) }}">Factures de la session</a>
+      {% endif %}
       <button class="btn btn-outline" type="button" onclick="window.print()">Imprimer</button>
     </div>
   </header>
-  <p class="financial-context">Retrouvez les factures, les paiements reçus et les sommes restant à encaisser. Le CPF est suivi séparément.</p>
+  <p class="financial-context">Le solde de formation inclut les parts non facturées. Le CPF est suivi séparément. Le suivi des factures distingue les sommes déjà facturées des montants à émettre. Un repère vert jusqu’à 5 € ne signifie pas que la facture est soldée.</p>
   <section class="financial-kpis" aria-label="Encaissements hors CPF">
     <article class="financial-card financial-card--balance">
       <span class="financial-card__label">Reste à encaisser</span>

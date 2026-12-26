@@ -88,6 +88,9 @@ def _invoice(host, source):
                 (due is not None and due != total - paid) or (state == "paid" and paid != total))
     record = dict(number=str(source.get("number") or ""), state=state,
                   total=total, paid=None if conflict else paid, conflict=conflict)
+    for field in ("issue_date", "due_date"):
+        if source.get(field):
+            record[field] = str(source[field])[:10]
     if conflict:
         # Display the contradictory figures, but never use them as a receipt.
         record.update(reported_paid=paid, reported_due=due)
