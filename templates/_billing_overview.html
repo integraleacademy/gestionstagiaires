@@ -1,4 +1,4 @@
-<link rel="stylesheet" href="{{ url_for('static', filename='css/billing-overview.css', v='20261226-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/billing-overview.css', v='20261226-2') }}">
 <section id="ia-facturation" lang="fr" aria-label="Suivi de facturation" data-write="{{ 0 if is_read_only else 1 }}">
   <div class="ia-top no-print">
     <span class="ia-logo">IA</span><strong>Gestion Stagiaires</strong>
@@ -24,6 +24,7 @@
         <button type="button" id="ia-export" class="ia-primary" disabled>Exporter le reste dû · Excel</button>
       </div>
     </div>
+    <div id="ia-feedback" role="status" hidden class="no-print"></div>
     <div class="ia-alert" id="ia-alert" role="status" hidden></div>
     <div class="ia-kpis" role="group" aria-label="Filtrer les lignes affichées">
       {% for key, title in [('open','Reste à encaisser'), ('late','Dont en retard'), ('issue','À facturer'), ('check','À vérifier')] %}
@@ -54,7 +55,7 @@
         <label>Règlement<select id="ia-payment">
           <option value="">Tous</option><option value="partial">Partiel</option><option value="unpaid">Non réglé</option><option value="paid">Soldé</option>
           <option value="next">Prélèvement prévu</option><option value="missing">SEPA sans prochaine date</option><option value="reject">Rejet SEPA</option>
-          <option value="plan">Échéancier à vérifier</option><option value="specific">Cas spécifique</option>
+          <option value="plan">Échéancier à vérifier</option><option value="specific">Cas spécifique</option><option value="excess">Trop-perçu possible</option><option value="credit">Avoir à rapprocher</option>
           <option value="unknown">Solde à confirmer</option><option value="stale">Données anciennes</option></select></label>
         {% if can_use_chorus %}<label>Chorus Pro<select id="ia-chorus">
           <option value="">Tous les canaux</option><option value="any">Chorus Pro uniquement</option><option value="to_deposit">À déposer</option>

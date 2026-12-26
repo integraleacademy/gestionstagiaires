@@ -6,6 +6,14 @@
   if (!root) return;
   const el = key => document.getElementById('ia-' + key);
   const esc = escapeHtml;
+  const toast = (message,type) => {
+    const notice=el('feedback');
+    notice.textContent=message;
+    notice.hidden=false;
+    notice.classList.toggle('ia-failure',type==='error');
+    clearTimeout(notice.timer);
+    notice.timer=setTimeout(()=>{notice.hidden=true;},type==='error'?10000:5000);
+  };
   const money = new Intl.NumberFormat('fr-FR', {style:'currency', currency:'EUR'});
   const euros = n => Number.isSafeInteger(n) ? money.format(n/100) : '—';
   const date = value => value ? String(value).slice(0,10).split('-').reverse().join('/') : '—';
@@ -15,7 +23,15 @@
   const sum = (rows, key) => rows.reduce((a, r) => a + r[key], 0);
   const count = (n, word) => n + ' ' + word + (n > 1 ? 's' : '');
   const checked = r => Object.keys(r.flags).length > 0;
-  const checkCount = rows => new Set(rows.filter(checked).map(r => r.sid && r.tid ? JSON.stringify([r.sid, r.tid]) : r.id)).size;
+  const registrationKey = r => r.sid && r.tid ? JSON.stringify([r.sid,r.tid]) : r.id;
+  const checkCount = rows => new Set(rows.filter(checked).map(registrationKey)).size;
+  function contextCounts(list) {
+    const files=new Set(list.map(registrationKey)).size;
+    const invoices=list.filter(r=>r.invoiced && !r.flags.duplicate).length;
+    const payers=new Set(list.filter(r=>r.payer && !r.flags.orphan).map(r=>
+      r.funding==='PERSONNEL'?registrationKey(r):r.funding+'|'+normalize(r.payer))).size;
+    return [count(files,'dossier'),count(invoices,'facture'),count(payers,'payeur')].join(' · ');
+  }
   const groups = {open:r=>r.due>0, late:r=>r.late>0, issue:r=>r.bill>0, check:checked, all:()=>true};
   const titles = {open:'À encaisser',late:'En retard',issue:'À facturer',check:'À vérifier',all:'Toutes les lignes'};
   const mainKey = {open:'due',late:'late',issue:'bill',check:'due',all:'due'};
@@ -26,7 +42,7 @@
     partial:r=>r.due && r.paid>0, unpaid:r=>r.due && !r.paid,
     paid:r=>r.invoiced && !r.excluded && r.due===0, next:r=>!!r.next,
     missing:r=>r.due && r.sepa && !r.next, reject:r=>r.flags.reject, plan:r=>r.flags.plan,
-    specific:r=>r.flags.specific, unknown:r=>r.excluded && checked(r), stale:r=>r.stale
+    specific:r=>r.flags.specific, excess:r=>r.flags.excess, credit:r=>r.flags.credit, unknown:r=>r.excluded && checked(r), stale:r=>r.stale
   };
   const names = ['search','funding','session','formation','person','status','payment','chorus','dates','from','to','min','max','sort'].filter(k=>el(k));
   const values = () => Object.fromEntries(names.map(k=>[k,el(k).value]));
@@ -108,7 +124,7 @@
     else if(r.due && !r.sepa && r.deadline)sub='Échéance le '+date(r.deadline);
     else if(r.due && r.sepa)sub='Aucune prochaine date confirmée';
     else if(r.issued)sub='Émission le '+date(r.issued);
-    const flag = r.flags.chorus || r.flags.plan || r.flags.edit || (r.flags.reject && label==='Rejet SEPA' ? '' : Object.values(r.flags)[0]);
+    const flag = r.flags.excess || r.flags.chorus || r.flags.plan || r.flags.edit || (r.flags.reject && label==='Rejet SEPA' ? '' : Object.values(r.flags)[0]);
     return `<span class="ia-follow"><span class="ia-state ${tone}">${esc(label)}</span>
       ${r.late?`<small class="ia-red">${euros(r.late)} en retard</small>`:''}
       ${sub?`<small>${esc(sub)}</small>`:''}
@@ -152,6 +168,7 @@
     el('more').textContent=advanced.length?`Filtres (${advanced.length})`:'Filtres';
     el('clear').hidden=!active.length;
     el('scope').textContent=titles[group]+' · '+count(list.length,'ligne')+
+      (list.length && (group==='all'||group==='check')?' · '+contextCounts(list):'')+
       (printing&&active.length?' · '+active.map(k=>el(k).selectedOptions?.[0]?.text||f[k]).join(' · '):'');
     el('label').textContent=group==='issue'?'À facturer':group==='all'||group==='check'?'Solde / à émettre':'Reste dû';
     const due=sum(list,'due'), late=sum(list,'late'), bill=sum(list,'bill');
@@ -281,12 +298,17 @@
         ${stat(r.excluded?'Règlement à vérifier':'Encaissé',r.excluded&&!r.paid?null:r.paid,'paid')}
         ${stat(r.bill?'À facturer':'Reste dû',r.excluded?null:r.bill||r.due,'open')}
         ${r.due?stat('Dont en retard',r.late,'late'):''}
+        ${r.excess?stat('Excédent à confirmer',r.excess,'check'):''}
         ${r.flags.local?stat('Financement prévu',r.local,'check'):''}
       </div>
       ${r.transfers.map(t=>ledger('Virement · '+date(t.date),euros(t.cents),t.status==='completed'?'Rapproché':t.status==='reversed'?'Annulé':'En attente')).join('')}
       ${r.sepa?`<p><b>Échéancier SEPA</b> · Montant prévu ${euros(r.planned)} · Échéances actives ${euros(r.scheduled)} · Mandat ${esc(mandate(r.mandate))}</p>
         ${r.plan.map(it=>ledger(date(it.date),euros(it.cents),it.label)).join('')||'<p>Aucune échéance enregistrée.</p>'}
         <p>Dernière lecture SEPA · ${time(r.debitSync)}</p>`:''}
+      ${r.creditReference?`<p>Référence de l’avoir · ${esc(r.creditReference)}</p>`:''}
+      ${r.wedofSynced?`<p>Dernière lecture WEDOF · ${time(r.wedofSynced)}</p>`:''}
+      ${r.transferSync?`<p>Dernier contrôle des virements · ${time(r.transferSync)}</p>`:''}
+      ${r.chorusSynced?`<p>Dernière lecture de la pièce Chorus · ${time(r.chorusSynced)}</p>`:''}
       ${r.bankId?`<p>Dernière lecture de la facture Qonto · ${time(r.synced)}</p>`:''}
       <div class="ia-actions">${links.join('')}</div>
       <details><summary>Historique · ${r.history.length}</summary>
@@ -393,9 +415,12 @@
     const items=current.filter(r=>chosen.has(r.id)&&r.generate);
     if(!writable||!items.length||failed)return;
     const ids=items.map(r=>r.id);
-    const message=items.map(r=>`${r.payer} · ${r.formation} · ${euros(r.bill)}`).join('\n');
+    const excluded=current.filter(r=>chosen.has(r.id)&&!r.generate);
+    const message=items.map((r,i)=>`${i+1}. ${r.payer} · ${r.formation} · ${euros(r.bill)}`).join('\n')+
+      (excluded.length?'\n\nDéjà facturées ou non éligibles, exclues de la création\n'+
+        excluded.map(r=>[r.payer,r.number,states[r.state]].filter(Boolean).join(' · ')).join('\n'):'');
     if(!await ask(`Créer et finaliser ${count(items.length,'facture')} dans Qonto · ${euros(sum(items,'bill'))}`,
-      message+'\nSeules les lignes indiquées seront facturées.','Créer et finaliser'))return;
+      message+'\n\nSeules les lignes numérotées seront facturées.','Créer et finaliser'))return;
     if(!ids.every(id=>chosen.has(id)&&current.some(r=>r.id===id&&r.generate)))throw new Error('Sélection modifiée. Recommencez.');
     try{
       const result=await billingApi('/api/admin/billing-lines/bulk-generate',{ids,finalize:true,expected:Object.fromEntries(items.map(r=>[r.id,r.bill]))});

@@ -215,3 +215,25 @@
   #ia-facturation .ia-grid span {font-size:11px!important;grid-row:auto;grid-column:auto}
   #ia-facturation .ia-rows small {font-size:10px!important}
 }
+
+/* Keep the list of recipients scrollable independently of the confirmation. */
+body.endpoint-admin-sessions-billing #appModalRoot .app-modal-card {
+  display:flex;flex-direction:column;max-height:calc(100dvh - 44px);max-width:100%;
+}
+body.endpoint-admin-sessions-billing #appModalRoot .app-modal-content {
+  min-height:0;overflow:auto;align-items:flex-start;overscroll-behavior:contain;
+}
+body.endpoint-admin-sessions-billing #appModalRoot .app-modal-copy {min-width:0;overflow-wrap:anywhere}
+body.endpoint-admin-sessions-billing #appModalRoot .app-modal-message {white-space:pre-line}
+body.endpoint-admin-sessions-billing #appModalRoot .app-modal-actions {
+  flex-shrink:0;border-top:1px solid #e2e8f0;background:#fff;
+}
+body.endpoint-admin-sessions-billing #appModalRoot .app-modal-x {z-index:2}
+@media (max-height:520px) {
+  body.endpoint-admin-sessions-billing #appModalRoot .app-modal-actions {
+    flex-direction:row;padding:8px;gap:6px;max-height:42dvh;overflow:auto
+  }
+  body.endpoint-admin-sessions-billing #appModalRoot .app-modal-btn {width:auto;padding:7px;min-height:36px}
+}
+#ia-facturation #ia-feedback {position:fixed;bottom:18px;right:18px;max-width:min(420px,90vw);border-radius:10px;padding:14px 18px;font-size:14px;color:#fff;background:#115f46;z-index:2000;box-shadow:0 6px 25px #0f172a25}
+#ia-facturation #ia-feedback.ia-failure {background:#9e332d}

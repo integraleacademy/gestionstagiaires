@@ -138,7 +138,7 @@ def attach_chorus(host, lines):
                             qontoLastSyncedAt=details.get("synced"), qonto_total_amount_cents=details.get("total"),
                             qonto_amount_paid_cents=details.get("paid"))
                 lines.append(line)
-            line.update(chorus=state, chorusDate=day(stamp), chorusKey=key)
+            line.update(chorus=state, chorusDate=day(stamp), chorusKey=key, chorusSynced=details.get("synced"))
             if details.get("state") == "pending":
                 line["pendingChorus"] = True
     except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
@@ -254,7 +254,8 @@ def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, 
     if line.get("specificCase"):
         issues["specific"] = "Cas spécifique"
     if line.get("creditNoteStatus") in {"requested", "issued", "created", "pending"} or line.get("qontoCreditNoteId"):
-        issues["credit"] = "Avoir à rapprocher"
+        issues["credit"] = ("Demande d’avoir sans confirmation" if not line.get("qontoCreditNoteId")
+                            else "Avoir à rapprocher du montant de la facture")
     if draft and not qid(line):
         issues["state"] = "Brouillon sans référence bancaire"
     if line.get("generationInProgress") or line.get("pendingChorus"):
@@ -276,9 +277,15 @@ def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, 
     if line.get("cpfPaymentUnknown") or (issued and (paid_state in {"control", "unknown", "not_found"}
             or (not paid and (external or (line.get("separate") and not line.get("qontoLastSyncedAt")))))):
         issues["unknown"] = "Règlement à confirmer"
-    if (paid > total or paid < 0 or total <= 0 or line.get("invalidReceipt") or (bank and (bank.get("conflict")
+    # An overpayment can be real (e.g. cash and transfer) or an inconsistent
+    # bank snapshot. Do not apply it to a different invoice or count it as cash.
+    excess = max(0, paid - total, line.get("reportedExcess", 0), (bank.get("reported_paid") or 0) - total)
+    if excess:
+        issues["excess"] = "Trop-perçu possible à vérifier"
+    if (excess or paid < 0 or total <= 0 or line.get("invalidReceipt") or (bank and (bank.get("conflict")
             or bank.get("total") != total or (bank.get("state") in CANCELLED and not cancelled)))):
-        issues["amount"] = "Montants ou états contradictoires"
+        if not excess:
+            issues["amount"] = "Montants ou états contradictoires"
     if (issued and bank and bank.get("paid") is not None and bank["paid"] != paid
             and not line.get("directDebitInstallments") and not line.get("qontoBankTransfers")
             and not person.get("cash_payment_enabled")):
@@ -292,7 +299,7 @@ def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, 
     if line.get("fundingConflict"):
         issues["block"] = "Facturation bloquée"
     sepa = schedule(host, line, today, issues)
-    excluded = bool(issues.keys() & {"duplicate", "state", "unknown", "cash", "credit", "amount", "block",
+    excluded = bool(issues.keys() & {"duplicate", "state", "unknown", "cash", "credit", "amount", "excess", "block",
                                     "unlinked", "processing"}) or inactive or cancelled
     due = host._payment_due_cents(total - paid) if issued and not excluded else 0
     to_bill = total if (draft or pending) and not excluded and funding != "CPF" else 0
@@ -332,8 +339,12 @@ def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, 
                nextAmount=sepa["nextAmount"], flags=issues, pdf=bool(qid(line)) and not line.get("separate"),
                generate=bool(pending and to_bill and not issues and not line.get("separate")
                              and not sepa["sepa"] and not line.get("chorus")))
+    if excess:
+        row["excess"] = excess
     if details:
-        row.update(plan=sepa["plan"], planned=sepa["expected"], scheduled=sepa["scheduled"],
+        row.update(creditReference=line.get("qontoCreditNoteId"), chorusSynced=line.get("chorusSynced"),
+                   wedofSynced=line.get("cpfWedofSyncedAt"), transferSync=line.get("qontoBankTransferSyncedAt"),
+                   plan=sepa["plan"], planned=sepa["expected"], scheduled=sepa["scheduled"],
                    reason=line.get("specificCaseReason"), note=line.get("externalInvoiceNote"),
                    mandate=line.get("mandateStatus") or line.get("qonto_mandate_status"),
                    bankId=qid(line), chorusDate=line.get("chorusDate"), wedof=line.get("cpfWedofUrl"),
@@ -399,6 +410,7 @@ def build(host, data, detail=None, now=None):
             try:
                 line["invalidReceipt"] = amount is not None and not (
                     0 <= int(amount) <= int(line.get("qonto_total_amount_cents") or 0))
+                line["reportedExcess"] = max(0, int(amount or 0) - int(line.get("qonto_total_amount_cents") or 0))
             except (TypeError, ValueError):
                 line["invalidReceipt"] = True
             if prior.get("qontoSyncError"):

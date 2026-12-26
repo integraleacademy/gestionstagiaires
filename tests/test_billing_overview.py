@@ -206,3 +206,10 @@ def test_bulk_rejects_stale_amount_before_any_creation(store):
             patch.object(app,"_create_invoice_for_billing_line",side_effect=AssertionError):
         response=client.post("/api/admin/billing-lines/bulk-generate",json={"ids":[key],"expected":{key:50000}})
     assert response.status_code==200 and len(response.json["ignored"])==1
+
+
+def test_possible_overpayment_stays_separate_from_other_balances(store):
+    store["billing_lines"][1].update(qonto_amount_paid_cents=91000, qonto_remaining_amount_cents=0)
+    rows=snapshot(store)
+    assert rows["two"]["flags"]["excess"] and rows["two"]["excess"]==1000
+    assert rows["two"]["excluded"] and rows["two"]["due"]==0 and rows["one"]["due"]==110000

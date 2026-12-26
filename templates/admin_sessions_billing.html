@@ -350,6 +350,6 @@ load().catch(showTableError);}
 document.addEventListener('DOMContentLoaded',()=>{if(!$('ia-facturation')){initBillingPage();scheduleLocalBillingPoll();}});
 </script>
 {% if request.args.get('view') != 'legacy' %}
-<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261226-1') }}"></script>
+<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261226-2') }}"></script>
 {% endif %}
 {% endblock %}
