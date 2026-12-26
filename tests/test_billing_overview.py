@@ -271,3 +271,39 @@ def test_external_and_assisted_accounts_keep_isolated_read(store, tmp_path):
             session.update(admin_logged_in=True, **ident)
             assert overview.read_source(app) == {"sessions": []}
             read.assert_called_with(persist_normalization=False)
+
+
+def test_wedof_references_do_not_rescan_unrelated_invoices(store):
+    sources = [{"id": str(i), "invoiceStatus": "not_invoiced", "sessionId": "s", "traineeId": str(i),
+                "financingType": "CPF"} for i in range(50)]
+    refs = [dict(r, id="ref-" + r["id"], invoiceStatus="sent") for r in sources]
+    with patch.object(app, "_cpf_wedof_invoice_lines", return_value=refs), \
+            patch.object(app, "is_cpf_billing_context", wraps=app.is_cpf_billing_context) as detect:
+        rows = overview.with_cpf(app, store, sources)
+        assert len(rows) == len(refs)
+        assert all(r["id"].startswith("ref-") for r in rows)
+        assert detect.call_count == len(refs)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_orphan_sepa_alert_is_actionless_and_has_no_financial_effect(store, linked):
+    previous = snapshot(store)
+    sid, tid = ("test", "one") if linked else ("old", "absent")
+    old = dict(id="old-12345678", sessionId=sid, traineeId=tid, paymentMode="sepa_direct_debit",
+               invoiceStatus="not_invoiced", amount=745, qontoDirectDebitSyncWarning="écart",
+               directDebitInstallments=[dict(date="2027-01-15", amount=900, status="scheduled")])
+    store["billing_lines"].extend([old, dict(old, id="foreign", partner_id="other")])
+    with app.app.test_request_context("/"):
+        session.update(admin_logged_in=True, admin_role="admin")
+        result = overview.build(app, store, cards=True)
+        orphans = [r for r in result["rows"] if r.get("orphanPlan")]
+        assert len(orphans) == 1
+        row = orphans[0]
+        assert row["flags"]["plan"] and row["excluded"] and not row["generate"] and not row["pdf"]
+        assert row["due"] == row["bill"] == row["late"] == 0 and not row["invoiced"]
+        assert "source" not in row and "12345678" in row["note"]
+        assert bool(row["tid"]) == linked and bool(row.get("plan")) == linked
+        for key in ("due", "late", "bill"):
+            assert sum(r[key] for r in previous.values()) == sum(r[key] for r in result["rows"])
+        session.update(admin_role="viewer")
+        assert not any(r.get("orphanPlan") for r in overview.build(app, store)["rows"])

@@ -110,7 +110,8 @@
   }
   function follow(r){
     let label='', tone='', sub='';
-    if(r.inactive){label='Inscription annulée';tone='check';}
+    if(r.orphanPlan){label='Échéancier non rattaché';tone='check';}
+    else if(r.inactive){label='Inscription annulée';tone='check';}
     else if(r.state==='cancelled'){label='Facture annulée';}
     else if(r.excluded){label='Solde à confirmer';tone='check';}
     else if(r.bill){label=r.state==='draft'?'Brouillon':'À facturer';}
@@ -321,7 +322,7 @@
         ${r.flags.local?stat('Financement prévu',r.local,'check'):''}
       </div>
       ${(r.transfers||[]).map(t=>ledger('Virement · '+date(t.date),euros(t.cents),t.status==='completed'?'Rapproché':t.status==='reversed'?'Annulé':'En attente')).join('')}
-      ${r.sepa?`<p><b>Échéancier SEPA</b> · Montant prévu ${euros(r.planned)} · Échéances actives ${euros(r.scheduled)} · Mandat ${esc(mandate(r.mandate))}</p>
+      ${r.orphanPlan&&!r.plan?`<p>Ancien échéancier à contrôler dans Qonto. Aucun montant ajouté aux totaux.</p>`:r.sepa?`<p><b>Échéancier SEPA</b> · Montant prévu ${euros(r.planned)} · Échéances actives ${euros(r.scheduled)} · Mandat ${esc(mandate(r.mandate))}</p>
         ${(r.plan||[]).map(it=>ledger(date(it.date),euros(it.cents),it.label)).join('')||'<p>Aucune échéance enregistrée.</p>'}
         <p>Dernière lecture SEPA · ${time(r.debitSync)}</p>`:''}
       ${r.creditReference?`<p>Référence de l’avoir · ${esc(r.creditReference)}</p>`:''}
@@ -481,7 +482,10 @@
   }
   root.addEventListener('click',async event=>{
     const node=event.target.closest('button');
-    if(!node||busy||loading)return;
+    if(!node||busy)return;
+    // Keep filters responsive during a background read. Never start an
+    // invoice operation, a selection or an export from a changing snapshot.
+    if(loading && !(ready && (node.dataset.show || ['ia-more','ia-clear','ia-prev','ia-next'].includes(node.id))))return;
     if(node.dataset.show){group=node.dataset.show;change();return;}
     if(node.dataset.detailId)return expand(node);
     if(node.hasAttribute('data-reset-all'))return resetView(true);

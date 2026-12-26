@@ -104,14 +104,18 @@ def debit_lines(host, lines):
 
 def with_cpf(host, data, lines):
     rows = {line["id"]: dict(line) for line in lines}
+    # WEDOF-only documents can only replace an unissued line for the same
+    # enrolment. Never rescan other invoices (including their audit logs).
+    unissued = defaultdict(list)
+    for line in rows.values():
+        if line.get("invoiceStatus") == "not_invoiced" and not qid(line) and not number(line):
+            unissued[registration(line)].append(line["id"])
     for ref in host._cpf_wedof_invoice_lines(data, lines):
         if ref["id"] in rows:
             rows[ref["id"]].update(ref)
             continue
-        # A WEDOF-only reference replaces the matching unissued CPF placeholder.
-        candidates = [i for i, line in rows.items() if host.is_cpf_billing_context(line)
-                      and registration(line) == registration(ref) and not qid(line)
-                      and not number(line) and line.get("invoiceStatus") == "not_invoiced"]
+        candidates = [i for i in unissued.get(registration(ref), ()) if i in rows
+                      and not qid(rows[i]) and not number(rows[i]) and host.is_cpf_billing_context(rows[i])]
         if len(candidates) == 1:
             del rows[candidates[0]]
         rows[ref["id"]] = ref
@@ -476,14 +480,29 @@ def build(host, data, detail=None, now=None, *, cards=False):
                    and host._financial_status(line) not in CANCELLED)
     reviews = []
     if private and session.get("admin_role") in ("admin", "super_admin"):
-        reviews = host.billing_review.collect(data, raw, host.INTEGRALE_PARTNER_ID, host.money_value_to_cents)
+        reviews = host.billing_review.collect(
+            data, raw, host.INTEGRALE_PARTNER_ID, host.money_value_to_cents,
+            describe_detached=lambda source: source.get("id"), include_debit_warnings=True)
     for i, review in enumerate(reviews):
-        if review["kind"] == "detached":
-            lines.append(dict(id=f"detached-{i}", separate=True, detached=True,
-                              sessionId=review.get("sessionId"), traineeId=review.get("traineeId"),
-                              traineeLastName=review.get("person"), financingType="AUTRE",
-                              clientName="Pièce non rattachée", qontoInvoiceNumber=review.get("number"),
-                              qonto_total_amount_cents=review.get("invoiceCents"), invoiceStatus="control"))
+        if review["kind"] != "detached":
+            continue
+        prior = stored.get(review.get("details"), {})
+        unlinked = dict(id=f"detached-{i}", separate=True, detached=True,
+                        sessionId=review.get("sessionId"), traineeId=review.get("traineeId"),
+                        traineeLastName=review.get("person"), financingType="AUTRE",
+                        clientName="Pièce non rattachée", qontoInvoiceNumber=review.get("number"),
+                        qonto_total_amount_cents=review.get("invoiceCents"), invoiceStatus="control")
+        if prior.get("qontoDirectDebitSyncWarning"):
+            # Never infer a debt or attach a mandate by name. An unmatched
+            # historical alert stays visible even if the registration is gone.
+            unlinked.update(clientName="Ancien échéancier SEPA", paymentMode="sepa_direct_debit",
+                            qontoDirectDebitSyncWarning=True, detachedPlan=True,
+                            qontoDirectDebitLastSyncedAt=prior.get("qontoDirectDebitLastSyncedAt"),
+                            externalInvoiceNote="Référence de suivi " + str(prior["id"])[-8:].upper())
+            if review.get("traineeId"):
+                unlinked.update(pick(prior, """paymentPlan amountTTC amount directDebitInstallments
+                    sepa_payment_plan qontoReturnedCollections financial_tracking_override mandateStatus"""))
+        lines.append(unlinked)
     focus = None
     if detail is not None:
         focus = next((line for line in lines if line["id"] == detail), None)
@@ -510,7 +529,12 @@ def build(host, data, detail=None, now=None, *, cards=False):
                 accounts.append(account(host, people[key], grouped[key]))
             row["account"] = account_index[key]
         if line.get("detached"):
-            row.update(funding="AUTRE", flags={"orphan": "Facture sans rattachement actif"})
+            row.update(funding="AUTRE", flags={"orphan": "Facture sans rattachement actif"},
+                       due=0, late=0, bill=0, excluded=True, generate=False, invoiced=False)
+            if line.get("detachedPlan"):
+                row["flags"] = {"orphan": "Ancien financement sans ligne active",
+                                "plan": "Alerte SEPA à rapprocher du dossier"}
+                row["orphanPlan"] = True
         if (row["invoiced"] and qid(line) and old(line.get("qontoLastSyncedAt"), now)
                 or row["sepa"] and old(line.get("qontoDirectDebitLastSyncedAt"), now)):
             stale += 1

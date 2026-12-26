@@ -42772,7 +42772,7 @@ def _cpf_qonto_client_matches(client: Dict[str, Any]) -> bool:
 
 def _normalize_financeur_type(value: Any) -> str:
     normalized = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"\s+", " ", normalized).strip().lower()
+    return " ".join(normalized.split()).lower()
 
 def _is_cpf_financeur(value: Any) -> bool:
     normalized = _normalize_financeur_type(value)
