@@ -31,7 +31,7 @@ def _positive(value):
         return 0
 
 
-def collect(data, lines, tenant, cents, *, describe_detached=None, include_debit_warnings=False):
+def collect(data, lines, tenant, cents, *, describe_detached=None):
     def own(row):
         return isinstance(row,dict) and str(row.get('partner_id') or tenant)==tenant
     people={}
@@ -73,9 +73,6 @@ def collect(data, lines, tenant, cents, *, describe_detached=None, include_debit
         if row.get('id') in known or row.get('id') in prohibited:
             continue
         if qid(row) or row.get('qontoDraftId') or row.get('qontoInvoiceNumber') or row.get('invoiceStatus')=='external_generated':
-            add('detached',row)
-        elif include_debit_warnings and row.get('id') and row.get('qontoDirectDebitSyncWarning'):
-            # Qonto still checks archived mandates even without a linked invoice.
             add('detached',row)
     for row in visible:
         if row.get('fundingConflict') or row.get('fundingReview'):

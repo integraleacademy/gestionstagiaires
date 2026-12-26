@@ -65,7 +65,7 @@ class CpuLoadGuardTests(unittest.TestCase):
         )
         self.assertEqual(lines, [{"id": "line-1"}])
         build_lines.assert_called_once_with(data)
-        repair_lines.assert_not_called()
+        repair_lines.assert_called_once_with(data, lines)
 
     def test_browser_polling_uses_the_reduced_frequencies(self):
         project_root = Path(__file__).resolve().parents[1]
