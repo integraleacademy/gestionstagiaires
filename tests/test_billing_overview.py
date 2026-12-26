@@ -39,6 +39,7 @@ def sample():
 @pytest.fixture
 def store(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "PERSIST_DIR", str(tmp_path))
+    monkeypatch.setattr(app, "DATA_FILE", str(tmp_path / "data.json"))
     return sample()
 
 
@@ -213,3 +214,60 @@ def test_possible_overpayment_stays_separate_from_other_balances(store):
     rows=snapshot(store)
     assert rows["two"]["flags"]["excess"] and rows["two"]["excess"]==1000
     assert rows["two"]["excluded"] and rows["two"]["due"]==0 and rows["one"]["due"]==110000
+
+
+def test_quick_cards_reuse_identical_amounts_without_exposing_logs(store, tmp_path):
+    import json
+    store["unrelated_collection"] = [{"text": "not a financial field"}]
+    store["billing_lines"][0]["logs"] = [
+        dict(at="2026-12-26", message="kept for history only", action="sync", token="not exposed")]
+    store["qonto_background_sync_status"] = dict(remaining_count=1)
+    original = json.dumps(store)
+    path = tmp_path / "data.json"
+    path.write_text(original)
+    with app.app.test_request_context("/"):
+        session.update(admin_logged_in=True, admin_role="admin")
+        expected = overview.build(app, store)
+    client = app.app.test_client()
+    with client.session_transaction() as s:
+        s.update(admin_logged_in=True, admin_role="admin")
+    url = "/api/admin/billing-lines/overview"
+    with patch.object(app, "load_data", side_effect=AssertionError), \
+            patch.object(app, "save_data", side_effect=AssertionError), \
+            patch.object(app, "get_qonto_invoice", side_effect=AssertionError):
+        with app.app.test_request_context("/"):
+            session.update(admin_logged_in=True, admin_role="admin")
+            assert "unrelated_collection" not in overview.read_source(app)
+        result = client.get(url + "?cards=1")
+        assert result.status_code == 200 and "no-store" in result.headers["Cache-Control"]
+        assert b"kept for history only" not in result.data and b"not exposed" not in result.data
+        fast = result.json
+        assert fast["notices"] == expected["notices"]
+        assert len(fast["rows"]) == len(expected["rows"])
+        for row, original_row in zip(fast["rows"], expected["rows"]):
+            assert {k: row[k] for k in original_row} == original_row
+        row = next(r for r in fast["rows"] if r["tid"] == "one")
+        assert row["historyCount"] == 1 and "history" not in row
+        detail = client.get(url, query_string={"detail": row["id"], "cards": "1"}).json
+        assert fast["accounts"][row["account"]] == {k: detail[k] for k in ("training", "cash")}
+        assert row["plan"] == detail["rows"][0]["plan"]
+        event = detail["rows"][0]["history"][0]
+        assert event["message"] == "kept for history only" and "token" not in event
+        assert path.read_text() == original
+        # A separate read sees the newest snapshot, including a change of due date.
+        store["billing_lines"][1]["invoiceDueDate"] = "2026-01-01"
+        path.write_text(json.dumps(store))
+        updated = client.get(url + "?cards=1").json
+        assert next(r for r in updated["rows"] if r["tid"] == "two")["deadline"] == "2026-01-01"
+
+
+def test_external_and_assisted_accounts_keep_isolated_read(store, tmp_path):
+    import json
+    (tmp_path / "data.json").write_text(json.dumps(store))
+    with app.app.test_request_context("/"), patch.object(app, "load_data", return_value={"sessions": []}) as read:
+        for ident in (dict(admin_role="admin", partner_id="other"),
+                      dict(admin_role="super_admin", assist_partner_id="other")):
+            session.clear()
+            session.update(admin_logged_in=True, **ident)
+            assert overview.read_source(app) == {"sessions": []}
+            read.assert_called_with(persist_normalization=False)

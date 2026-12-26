@@ -10,9 +10,23 @@ from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
+from time import monotonic
 from zoneinfo import ZoneInfo
 
+import msgspec
 from flask import abort, jsonify, request, send_file, session
+
+
+class BillingSource(msgspec.Struct):
+    sessions: list
+    partners: list = []
+    users: list = []
+    billing_lines: list = []
+    wedof_links: list = []
+    qonto_background_sync_status: dict = {}
+
+
+_decoder = msgspec.json.Decoder(BillingSource)
 
 PARIS = ZoneInfo("Europe/Paris")
 CANCELLED = {"cancelled", "canceled", "deleted", "void", "voided"}
@@ -218,7 +232,7 @@ def kind(host, line):
     return "AUTRE" if "AUTRE" in str(line.get("financingType") or "").upper() else "PERSONNEL"
 
 
-def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, details):
+def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, details, *, compact=False):
     issues = {}
     sid, tid = registration(line)
     funding = kind(host, line)
@@ -353,8 +367,10 @@ def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, 
                    sent=day(line.get("sentAt")), local=total_local,
                    transfers=[dict(date=day(t.get("paid_at")), cents=t.get("amount_cents"), status=t.get("status"))
                               for t in line.get("qontoBankTransfers") or [] if isinstance(t, dict)],
-                   history=[pick(event, "at action result message") for event in line.get("logs") or []
-                            if isinstance(event, dict)][::-1])
+                   historyCount=sum(isinstance(e, dict) for e in line.get("logs") or []))
+        if not compact:
+            row["history"] = [pick(event, "at action result message") for event in line.get("logs") or []
+                              if isinstance(event, dict)][::-1]
         if not (line.get("cpfWedofReferenceOnly") or line.get("separate")):
             row["source"] = pick(line, """id traineeId sessionId traineeFirstName traineeLastName formationName sessionName
                 financingType financeurName financingLabel amount amountTTC vatRate fundingTotalCents invoicePartIndex
@@ -365,6 +381,17 @@ def project(host, line, person, bank, today, duplicate, cash_count, linked_ids, 
                 row["source"].update(qonto_direct_debit_mandate_id=True,
                                      paymentPlan=pick(line.get("paymentPlan") or {}, "installments debitAmount"),
                                      directDebitInstallments=sepa["plan"])
+        if compact:
+            if "source" in row and not to_bill:
+                row["source"] = pick(line, "id qontoInvoiceId specificCase")
+            # Keep the summary fields intact, omit empty optional details.
+            for field in ("creditReference", "chorusSynced", "wedofSynced", "transferSync", "reason",
+                          "note", "mandate", "bankId", "chorusDate", "wedof", "wedofState", "synced",
+                          "debitSync", "paidAt", "sent", "transfers", "plan", "planned", "scheduled"):
+                if not row[field] and not (row["sepa"] and field in ("scheduled", "planned")):
+                    del row[field]
+            if "local" not in issues:
+                del row["local"]
     return row
 
 
@@ -373,7 +400,34 @@ def internal(host):
                 or host._is_external_partner_session() or host._current_partner_id() not in ("", host.INTEGRALE_PARTNER_ID))
 
 
-def build(host, data, detail=None, now=None):
+def read_source(host):
+    """Read one committed version. Never share it between requests or save this projection."""
+    if internal(host):
+        try:
+            with open(host.DATA_FILE, "rb") as source:
+                data = msgspec.structs.asdict(_decoder.decode(source.read()))
+        except (OSError, msgspec.DecodeError):
+            pass
+        else:
+            host.collapse_registration_copies(data, lambda *_: None)
+            data = host._overlay_partner_postgres_for_platform(data)
+            host.normalize_sessions_schema(data, archive_duplicates=False)
+            host._ensure_multi_partner_payload(data)
+            return data
+    # Keep the canonical isolated store for partners, including assisted access.
+    return host.load_data(persist_normalization=False)
+
+
+def account(host, person, lines):
+    summary = host.calculate_trainee_financial_summary(person, lines, include_cancelled=True, log_summary=False)
+    return dict(training=pick(summary, """planned_total_cents invoiced_total_cents paid_total_cents
+                remaining_total_cents cash_paid_total_cents registration_cancelled"""),
+                cash=[dict(date=day(c.get("date") or c.get("paid_at") or c.get("created_at")),
+                           cents=host.money_value_to_cents(c.get("amount") or 0))
+                      for c in person.get("cash_payment_installments") or [] if isinstance(c, dict)])
+
+
+def build(host, data, detail=None, now=None, *, cards=False):
     now = now or datetime.now(PARIS)
     today = now.date().isoformat()
     raw = host._billing_lines(data)
@@ -435,6 +489,12 @@ def build(host, data, detail=None, now=None):
         focus = next((line for line in lines if line["id"] == detail), None)
         if focus is None:
             abort(404)
+    grouped = defaultdict(list)
+    if cards or focus is not None:
+        for line in raw:
+            grouped[registration(line)].append(line)
+    accounts = []
+    account_index = {}
     rows = []
     stale = 0
     for line in lines:
@@ -443,7 +503,12 @@ def build(host, data, detail=None, now=None):
             continue
         duplicate = bool((qid(line) and ids[qid(line)] > 1) or refs[number(line).casefold()] > 1)
         row = project(host, line, people.get(key, {}), bank.get(qid(line), {}), today,
-                      duplicate, cash[key], all_ids, focus is not None)
+                      duplicate, cash[key], all_ids, focus is not None or cards, compact=cards)
+        if cards and all(key) and key in people:
+            if key not in account_index:
+                account_index[key] = len(accounts)
+                accounts.append(account(host, people[key], grouped[key]))
+            row["account"] = account_index[key]
         if line.get("detached"):
             row.update(funding="AUTRE", flags={"orphan": "Facture sans rattachement actif"})
         if (row["invoiced"] and qid(line) and old(line.get("qontoLastSyncedAt"), now)
@@ -459,17 +524,12 @@ def build(host, data, detail=None, now=None):
     result = dict(ok=True, rows=rows, notices=notices, today=today, updated=sync.get("finished_at") or "",
                   start=host.BILLING_START_DATE.isoformat(), checked=monitor.bank_at.isoformat()
                   if monitor and monitor.bank_at else "")
+    if cards:
+        result["accounts"] = accounts
     if focus is not None:
         key = registration(focus)
         if all(key) and key in people:
-            person = people[key]
-            summary = host.calculate_trainee_financial_summary(person, [l for l in raw if registration(l) == key],
-                                                                include_cancelled=True, log_summary=False)
-            result["training"] = pick(summary, """planned_total_cents invoiced_total_cents paid_total_cents
-                remaining_total_cents cash_paid_total_cents registration_cancelled""")
-            result["cash"] = [dict(date=day(c.get("date") or c.get("paid_at") or c.get("created_at")),
-                                   cents=host.money_value_to_cents(c.get("amount") or 0))
-                              for c in person.get("cash_payment_installments") or [] if isinstance(c, dict)]
+            result.update(account(host, people[key], grouped[key]))
     return result
 
 
@@ -528,16 +588,21 @@ def workbook(rows, overview):
 
 
 def register(host):
-    def read(detail=None):
+    def read(detail=None, *, cards=False):
         if not host.partner_has_module("billing") or not host._financing_partner_module_enabled():
             abort(403)
-        data = host.load_data(persist_normalization=False)
-        return build(host, data, detail=detail)
+        start = monotonic()
+        data = read_source(host)
+        loaded = monotonic()
+        result = build(host, data, detail=detail, cards=cards and detail is None)
+        host.app.logger.info("BILLING_READ source_ms=%d overview_ms=%d",
+                             (loaded - start) * 1000, (monotonic() - loaded) * 1000)
+        return result
 
     @host.app.get("/api/admin/billing-lines/overview")
     @host.admin_login_required
     def api_admin_billing_overview():
-        response = jsonify(read(request.args.get("detail")))
+        response = jsonify(read(request.args.get("detail"), cards=request.args.get("cards") == "1"))
         response.headers["Cache-Control"] = "private, no-store"
         return response
 

@@ -46783,6 +46783,11 @@ def admin_sessions_billing():
         if not can_use_chorus:
             abort(403)
         return render_template('admin_chorus.html', title='CHORUS · Facturation')
+    if request.args.get('view') != 'legacy' and billing_overview.internal(sys.modules[__name__]):
+        # The navigation header needs the same small snapshot as the Sessions listing.
+        g.sessions_source = _sessions_dashboard_data()
+        g.sessions_partner = next((p for p in g.sessions_source.get("partners", []) if isinstance(p, dict)
+                                   and p.get("id") == _current_partner_id()), None)
     return render_template('admin_sessions_billing.html', can_use_chorus=can_use_chorus)
 
 
@@ -46795,7 +46800,8 @@ def admin_direct_debits():
 @app.get('/api/admin/billing-lines')
 @admin_login_required
 def api_admin_billing_lines():
-    data = load_data(persist_normalization=False)
+    data = (billing_overview.read_source(sys.modules[__name__]) if request.args.get('view') == 'sepa'
+            else load_data(persist_normalization=False))
     lines = _billing_lines(data)
     if request.args.get('view') == 'sepa':
         return jsonify(ok=True, lines=billing_overview.debit_lines(sys.modules[__name__], lines))

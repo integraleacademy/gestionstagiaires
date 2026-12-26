@@ -222,7 +222,7 @@
     loading=true;
     el('refresh').disabled=true;
     try{
-      data=await get(api);
+      data=await get(api+'?cards=1');
       rows=data.rows;
       for(const r of rows)r.search=normalize([r.payer,r.name,r.number,r.formation,r.session,r.ref,r.funding,
         r.total/100,r.due/100,euros(r.total),euros(r.due),...Object.values(r.flags)].join(' '));
@@ -264,6 +264,25 @@
   const action = (r,cmd,label,style='')=>`<button type="button" class="${style}" data-cmd="${cmd}" data-line="${esc(r.id)}">${esc(label)}</button>`;
   const stat = (title,amount,color='')=>`<div class="${color}">${title}<b>${euros(amount)}</b></div>`;
   const ledger = (a,b,c)=>`<div class="ia-detail-line"><span>${esc(a)}</span><strong>${esc(b)}</strong><span>${esc(c)}</span></div>`;
+  const historyLines = events=>events.map(h=>ledger(time(h.at),h.action||'',
+    [h.result,h.message].filter(Boolean).join(' · '))).join('')||'<p>Aucun événement enregistré pour cette ligne.</p>';
+  root.addEventListener('toggle',async event=>{
+    const box=event.target;
+    if(!box.open||!box.dataset?.log||box.dataset.loading)return;
+    const id=box.dataset.log, body=box.querySelector('div');
+    box.dataset.loading='1';
+    body.textContent='Lecture de l’historique…';
+    try{
+      const info=await get(api+'?detail='+encodeURIComponent(id));
+      if(!root.contains(box))return;
+      const line=info.rows.find(r=>r.id===id);
+      body.innerHTML=historyLines(line.history);
+      box.querySelector('summary').textContent='Historique · '+line.history.length;
+      delete box.dataset.log;
+    }catch{
+      body.textContent='Historique indisponible. Fermez puis rouvrez pour réessayer.';
+    }finally{delete box.dataset.loading;}
+  },true);
   function invoice(r) {
     const links=[], edits=[];
     const src=r.source;
@@ -301,9 +320,9 @@
         ${r.excess?stat('Excédent à confirmer',r.excess,'check'):''}
         ${r.flags.local?stat('Financement prévu',r.local,'check'):''}
       </div>
-      ${r.transfers.map(t=>ledger('Virement · '+date(t.date),euros(t.cents),t.status==='completed'?'Rapproché':t.status==='reversed'?'Annulé':'En attente')).join('')}
+      ${(r.transfers||[]).map(t=>ledger('Virement · '+date(t.date),euros(t.cents),t.status==='completed'?'Rapproché':t.status==='reversed'?'Annulé':'En attente')).join('')}
       ${r.sepa?`<p><b>Échéancier SEPA</b> · Montant prévu ${euros(r.planned)} · Échéances actives ${euros(r.scheduled)} · Mandat ${esc(mandate(r.mandate))}</p>
-        ${r.plan.map(it=>ledger(date(it.date),euros(it.cents),it.label)).join('')||'<p>Aucune échéance enregistrée.</p>'}
+        ${(r.plan||[]).map(it=>ledger(date(it.date),euros(it.cents),it.label)).join('')||'<p>Aucune échéance enregistrée.</p>'}
         <p>Dernière lecture SEPA · ${time(r.debitSync)}</p>`:''}
       ${r.creditReference?`<p>Référence de l’avoir · ${esc(r.creditReference)}</p>`:''}
       ${r.wedofSynced?`<p>Dernière lecture WEDOF · ${time(r.wedofSynced)}</p>`:''}
@@ -311,8 +330,8 @@
       ${r.chorusSynced?`<p>Dernière lecture de la pièce Chorus · ${time(r.chorusSynced)}</p>`:''}
       ${r.bankId?`<p>Dernière lecture de la facture Qonto · ${time(r.synced)}</p>`:''}
       <div class="ia-actions">${links.join('')}</div>
-      <details><summary>Historique · ${r.history.length}</summary>
-        ${r.history.map(h=>ledger(time(h.at),h.action||'', [h.result,h.message].filter(Boolean).join(' · '))).join('')||'<p>Aucun événement enregistré pour cette ligne.</p>'}</details>
+      <details data-log="${!r.history&&r.historyCount?esc(r.id):''}"><summary>Historique · ${r.historyCount??r.history?.length??0}</summary>
+        <div>${r.historyCount&&!r.history?'':historyLines(r.history||[])}</div></details>
       ${edits.length?`<details><summary>Autres actions</summary><div class="ia-actions">${edits.join('')}</div></details>`:''}</section>`;
   }
   function mandate(raw){
@@ -353,10 +372,15 @@
     detailId=id;
     button.setAttribute('aria-expanded','true');panel.hidden=false;panel.textContent='Chargement de la fiche financière…';
     try{
-      const info=await get(api+'?detail='+encodeURIComponent(id));
+      const focus=list.find(r=>r.id===id);
+      // Use the very same snapshot for the card, the invoice and its other payers.
+      const info=data.accounts ? {
+        ...data.accounts[focus.account],
+        rows:rows.filter(r=>r.id===id || (focus.sid && focus.tid && r.sid===focus.sid && r.tid===focus.tid))
+      } : await get(api+'?detail='+encodeURIComponent(id));
       if(token!==serial)return;
       detailRows=info.rows;
-      panel.innerHTML=dossier(list.find(r=>r.id===id),info);
+      panel.innerHTML=dossier(focus,info);
     }catch{if(token===serial)panel.textContent='Fiche indisponible. Fermez puis rouvrez le détail.';}
   }
   function syncSelection(){
