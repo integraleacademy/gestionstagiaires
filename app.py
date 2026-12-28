@@ -21683,6 +21683,22 @@ def _sales_today_count(data):
     return total
 
 
+def _sales_comparison(revenue, previous, *, started, through=None):
+    """Keep the full reference period available alongside the like-for-like figures."""
+    reference = previous["to_date"] if through else previous
+    amount = round(reference["revenue"], 2)
+    delta = round(revenue - amount, 2) if started else None
+    return {
+        "revenue": amount,
+        "inscriptions": reference["inscriptions"],
+        "through": through.isoformat() if through else None,
+        "delta": delta,
+        "percent": round(100 * delta / amount, 1) if started and amount else None,
+        "full_revenue": round(previous["revenue"], 2),
+        "full_inscriptions": previous["inscriptions"],
+    }
+
+
 def _build_sales_tracking_metrics(
     data: Dict[str, Any],
     selected_year: int,
@@ -21691,7 +21707,17 @@ def _build_sales_tracking_metrics(
 ) -> Dict[str, Any]:
     today = today or _sales_today()
     yesterday = today - datetime.timedelta(days=1)
-    week_start = today - datetime.timedelta(days=today.weekday())
+    week_start = max(today.replace(month=1, day=1), today - datetime.timedelta(days=today.weekday()))
+    previous_year = selected_year - 1
+    # 29 February compares through 28 February in a non-leap year.
+    through = today.replace(year=previous_year, day=min(
+        today.day, calendar.monthrange(previous_year, today.month)[1]
+    )) if selected_year == today.year else None
+    # Index zero holds the year. Indices 1–12 hold individual months.
+    previous = [
+        {"revenue": 0, "inscriptions": 0, "to_date": {"revenue": 0, "inscriptions": 0}}
+        for _ in range(13)
+    ]
 
     monthly_rows: List[Dict[str, Any]] = []
     for month_index, month_name in enumerate(SALES_TRACKING_MONTH_LABELS, start=1):
@@ -21727,14 +21753,23 @@ def _build_sales_tracking_metrics(
             if _trainee_registration_is_cancelled(trainee):
                 continue
             anchor_date = _sales_trainee_anchor_date(session, trainee, training_label)
-            if not anchor_date:
+            if not anchor_date or anchor_date > today:
                 continue
 
             training_price = _sales_trainee_price(trainee, training_type_raw, training_label, session)
             if not registrations.include(session, trainee, anchor_date, training_label, training_price):
                 continue
-            trainee_ref = str(trainee.get("id") or trainee.get("email") or trainee.get("nom") or trainee.get("name") or "")
-            sale_markers.append(f"{session_id}|{trainee_ref}|{anchor_date.isoformat()}|{training_price}")
+            if anchor_date.year == previous_year:
+                for period in (previous[0], previous[anchor_date.month]):
+                    period["revenue"] += training_price
+                    period["inscriptions"] += 1
+                    if through and anchor_date <= through:
+                        period["to_date"]["revenue"] += training_price
+                        period["to_date"]["inscriptions"] += 1
+
+            # Only the explicitly labelled previous day can cross the year boundary.
+            if anchor_date.year != selected_year and not (selected_year == today.year and anchor_date == yesterday):
+                continue
             trainee_item = _sales_trainee_item(trainee, session_id, session) if include_trainee_details else None
 
             if anchor_date == today:
@@ -21756,6 +21791,8 @@ def _build_sales_tracking_metrics(
             if anchor_date.year != selected_year:
                 continue
 
+            trainee_ref = str(trainee.get("id") or trainee.get("email") or trainee.get("nom") or trainee.get("name") or "")
+            sale_markers.append(f"{session_id}|{trainee_ref}|{anchor_date.isoformat()}|{training_price}")
             month_index = anchor_date.month
             if month_index < 1 or month_index > 12:
                 continue
@@ -21800,6 +21837,12 @@ def _build_sales_tracking_metrics(
         monthly_objectives = {}
 
     for month_row in monthly_rows:
+        month = month_row["month_index"]
+        month_row["comparison"] = _sales_comparison(
+            month_row["revenue"], previous[month],
+            started=(selected_year, month) <= (today.year, today.month),
+            through=through if month == today.month else None,
+        )
         month_row["objective"] = _parse_positive_int(monthly_objectives.get(str(month_row["month_index"])))
         month_row["trainings"] = sorted(
             month_row["trainings"].values(),
@@ -21839,6 +21882,9 @@ def _build_sales_tracking_metrics(
 
     return {
         "selected_year": selected_year,
+        "annual_comparison": _sales_comparison(
+            annual_revenue, previous[0], started=selected_year <= today.year, through=through,
+        ),
         "annual_objective": annual_objective,
         "annual_revenue": annual_revenue,
         "annual_inscriptions": annual_inscriptions,

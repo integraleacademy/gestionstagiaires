@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
+{% set live_year = today_iso[:4]|int %}
+{% set is_live = selected_year == live_year %}
+{% set is_preview = selected_year > live_year %}
 <style>
 .sales-page{display:flex;flex-direction:column;gap:14px;}
 .sales-hero{border:1px solid #dbeafe;background:linear-gradient(120deg,#eff6ff 0%,#ede9fe 45%,#ecfeff 100%);border-radius:18px;padding:16px;box-shadow:0 12px 26px rgba(37,99,235,.12);}
@@ -149,12 +152,25 @@
 .current-month-mini .mini-help{font-size:12px;color:rgba(255,255,255,.72);margin-top:4px;}
 .sales-section-title{display:flex;align-items:end;justify-content:space-between;gap:10px;margin:6px 2px -4px;}
 .sales-section-title h2{margin:0;color:#0f172a;font-size:22px;font-weight:950;letter-spacing:-.03em;}.sales-section-title p{margin:3px 0 0;color:#64748b;font-size:13px;}
-.month-grid{grid-template-columns:repeat(auto-fit,minmax(350px,1fr));}
+.month-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));}
 .month-card{border-radius:22px;border-color:#e5e7eb;box-shadow:0 16px 34px rgba(15,23,42,.07);transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease;}
 .month-card:hover{transform:translateY(-2px);box-shadow:0 22px 46px rgba(15,23,42,.1);border-color:#bfdbfe;}
 .month-card--current{border:2px solid #2563eb;background:linear-gradient(180deg,#eff6ff 0%,#fff 46%);box-shadow:0 22px 48px rgba(37,99,235,.16);}
 .month-badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:950;text-transform:uppercase;letter-spacing:.06em;padding:6px 9px;}
 .month-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;}.month-kpi{background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:10px;}.month-kpi-label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#64748b;font-weight:900;}.month-kpi-value{font-size:18px;font-weight:950;color:#0f172a;margin-top:3px;}
+.sales-controls form{flex-wrap:wrap;}
+.sales-controls a.sales-btn{text-decoration:none;}
+.sales-controls input[name=year]{width:96px;color:#0f172a;}
+.sales-comparison{display:flex;align-items:baseline;gap:6px 18px;flex-wrap:wrap;margin-top:10px;padding:10px 12px;border-radius:12px;background:#f1f5f9;color:#475569;font-size:13px;font-variant-numeric:tabular-nums;}
+.sales-comparison:empty{display:none;}
+.sales-comparison strong{color:#0f172a;}
+.sales-comparison .gain{color:#047857;}
+.sales-comparison .loss{color:#b91c1c;}
+.sales-comparison--annual{background:#fff;border:1px solid #dbeafe;justify-content:space-between;font-size:14px;}
+.sales-comparison--live{background:rgba(15,23,42,.28);color:#e0e7ff;}
+.sales-comparison--live strong{color:#fff;}
+.sales-comparison--live .gain{color:#bbf7d0;}
+.sales-comparison--live .loss{color:#fed7aa;}
 @media(max-width:980px){.current-month-panel{grid-template-columns:1fr 1fr;}.current-month-main{grid-column:1/-1;}}
 @media(max-width:620px){.current-month-panel,.month-kpis{grid-template-columns:1fr;}.current-row{align-items:flex-start;flex-direction:column;}.current-goal{text-align:left;}}
 
@@ -188,7 +204,11 @@
     <div class="sales-hero-top">
       <div>
         <h1 class="sales-title">Suivi des ventes {{ selected_year }}</h1>
-        <div class="sales-sub">Tableau de bord commercial : priorité au mois en cours, progression vers l’objectif, rythme à tenir et ventes récentes.</div>
+        <div class="sales-sub">
+          {% if is_preview %}Les compteurs démarreront le 1er janvier {{ selected_year }}. Les objectifs sont déjà modifiables.
+          {% elif is_live %}Ventes, objectifs et comparaison avec {{ selected_year - 1 }} à la même date.
+          {% else %}Bilan de l’année et comparaison avec {{ selected_year - 1 }}.{% endif %}
+        </div>
       </div>
       <div class="sales-controls">
         {% if is_super_admin %}<a href="{{ url_for('admin_integrale_watch') }}" class="sales-btn sales-btn--ghost">⌚ Apple Watch</a>{% endif %}
@@ -196,6 +216,11 @@
         <button id="dailyRecapSend" class="sales-btn" type="button">📨 Envoyer le mail de 08h</button>
         <span id="dailyRecapSendFeedback" role="status" aria-live="polite" style="font-size:13px;font-weight:800;"></span>
         <a href="{{ url_for('admin_sessions') }}" class="btn btn-outline">← Retour sessions</a>
+        {% if not is_live %}
+          <a class="sales-btn sales-btn--ghost" href="{{ url_for('admin_sales_tracking') }}">Année en cours</a>
+        {% elif current_month_index == 12 and selected_year < 2100 %}
+          <a class="sales-btn sales-btn--ghost" href="{{ url_for('admin_sales_tracking', year=selected_year + 1) }}">Voir {{ selected_year + 1 }}</a>
+        {% endif %}
         <form method="get" action="{{ url_for('admin_sales_tracking') }}" style="display:flex;gap:8px;align-items:center;">
           <input class="sales-input" name="year" type="number" min="2020" max="2100" value="{{ selected_year }}" aria-label="Année du suivi des ventes">
           <button class="sales-btn sales-btn--ghost" type="submit">Changer d'année</button>
@@ -211,6 +236,7 @@
     </aside>
     {% endif %}
 
+    {% if is_live %}
     <div class="current-month-panel" aria-label="Performance du mois en cours">
       <section class="current-month-main">
         <div class="current-eyebrow"><span class="live-dot" aria-hidden="true"></span> Mois en cours · {{ current_month_name }} {{ selected_year }}</div>
@@ -228,6 +254,7 @@
             <span id="currentMonthRemaining" data-euro="{{ current_month_remaining }}">{{ current_month_remaining }}</span>
           </div>
         </div>
+        <div id="currentMonthComparison" class="sales-comparison sales-comparison--live"></div>
         <div id="currentMonthStatus" class="current-status current-status--{{ current_month_status }}">
           {% if current_month_status == 'ahead' %}✅ En avance sur le rythme du mois{% elif current_month_status == 'behind' %}⚠️ Retard estimé sur le rythme du mois{% else %}🎯 Définis un objectif mensuel pour suivre l’avancement{% endif %}
         </div>
@@ -239,18 +266,23 @@
 
     <div class="sales-flash-kpis">
       <div class="flash-kpi flash-kpi--today"><div class="flash-label">Ventes du jour</div><div id="todayRevenue" class="flash-value" data-euro="{{ today_revenue }}">{{ today_revenue }}</div><div id="todayCount" class="flash-helper">{{ today_inscriptions }} inscription(s)</div></div>
-      <div class="flash-kpi flash-kpi--yesterday"><div class="flash-label">Ventes de la veille</div><div id="yesterdayRevenue" class="flash-value" data-euro="{{ yesterday_revenue }}">{{ yesterday_revenue }}</div><div id="yesterdayCount" class="flash-helper">{{ yesterday_inscriptions }} inscription(s)</div></div>
-      <div class="flash-kpi flash-kpi--week"><div class="flash-label">Ventes de la semaine</div><div id="weekRevenue" class="flash-value" data-euro="{{ week_revenue }}">{{ week_revenue }}</div><div id="weekCount" class="flash-helper">{{ week_inscriptions }} inscription(s)</div></div>
+      <div class="flash-kpi flash-kpi--yesterday"><div class="flash-label">Ventes de la veille · {{ yesterday_iso[8:] }}/{{ yesterday_iso[5:7] }}/{{ yesterday_iso[:4] }}</div><div id="yesterdayRevenue" class="flash-value" data-euro="{{ yesterday_revenue }}">{{ yesterday_revenue }}</div><div id="yesterdayCount" class="flash-helper">{{ yesterday_inscriptions }} inscription(s)</div></div>
+      <div class="flash-kpi flash-kpi--week"><div class="flash-label">Ventes de la semaine · depuis le {{ week_start_iso[8:] }}/{{ week_start_iso[5:7] }}</div><div id="weekRevenue" class="flash-value" data-euro="{{ week_revenue }}">{{ week_revenue }}</div><div id="weekCount" class="flash-helper">{{ week_inscriptions }} inscription(s)</div></div>
     </div>
+    {% endif %}
   </div>
 
   <div class="sales-hero">
     <div class="sales-hero-metrics">
       <div class="kpi"><div class="kpi-label">Objectif annuel (€)</div><input id="annualObjective" class="sales-input" type="text" inputmode="numeric" value="{{ annual_objective }}" style="width:100%;margin-top:8px;"><div class="helper" style="margin-top:6px;">Modifier l’annuel répartit automatiquement l’objectif sur les 12 mois.</div></div>
+      {% if is_preview %}
+      <div class="kpi"><div class="kpi-label">Objectif de janvier {{ selected_year }}</div><div id="januaryObjective" class="kpi-value" data-euro="{{ monthly_rows[0].objective }}">{{ monthly_rows[0].objective }}</div><div class="helper">Les 12 objectifs mensuels figurent ci-dessous.</div></div>
+      {% endif %}
       <div class="kpi"><div class="kpi-label">CA annuel atteint</div><div id="annualRevenue" class="kpi-value" data-euro="{{ annual_revenue }}">{{ annual_revenue }}</div><div id="annualCount" class="helper">{{ annual_inscriptions }} inscriptions</div></div>
       <div class="kpi"><div class="kpi-label">Progression annuelle</div><div id="annualProgressValue" class="kpi-value">{{ (annual_progress_ratio * 100)|round(1) }}%</div><div class="progress-wrap"><div class="progress-rail"><div id="annualProgressFill" class="progress-fill" style="width: {{ [annual_progress_ratio * 100, 100]|min }}%;"></div></div></div></div>
     </div>
-    <div style="margin-top:12px;"><button id="saveObjectivesBtn" class="sales-btn">Enregistrer les objectifs</button><span id="saveFeedback" class="helper" style="margin-left:8px;"></span></div>
+    <div id="annualComparison" class="sales-comparison sales-comparison--annual" aria-label="Comparaison avec {{ selected_year - 1 }}"></div>
+    <div style="margin-top:12px;"><button id="saveObjectivesBtn" class="sales-btn">Enregistrer les objectifs</button><span id="saveFeedback" class="helper" role="status" style="margin-left:8px;"></span></div>
   </div>
 
   <section class="training-annual">
@@ -310,6 +342,7 @@
           </div>
         </div>
 
+        <div class="sales-comparison" data-compare-month="{{ month.month_index }}"></div>
         <div style="margin-top:10px;display:flex;align-items:center;gap:8px;">
           <label class="helper" for="objective-{{ month.month_index }}">Objectif (€)</label>
           <input id="objective-{{ month.month_index }}" class="sales-input month-objective" data-month="{{ month.month_index }}" type="text" inputmode="numeric" value="{{ month.objective }}" style="max-width:160px;">
@@ -443,8 +476,52 @@
 
   const selectedYear = {{ selected_year }};
   const currentMonthIndex = Number({{ current_month_index }});
-  const isSelectedCurrentYear = selectedYear === Number(String({{ today_iso|tojson }}).slice(0, 4));
-  const dataEndpoint = '{{ url_for("admin_sales_tracking_data") }}?year={{ selected_year }}';
+  const reportDate = {{ today_iso|tojson }};
+  const liveYear = Number(reportDate.slice(0, 4));
+  const isSelectedCurrentYear = selectedYear === liveYear;
+  const dataEndpoint = '{{ url_for("admin_sales_tracking_data") }}' +
+    (new URLSearchParams(location.search).get('year') ? '?year=' + selectedYear : '');
+  const comparisonYear = selectedYear - 1;
+  const monthNames = {{ monthly_rows|map(attribute='month_name')|list|tojson }};
+  const signedEuro = new Intl.NumberFormat('fr-FR', {style:'currency', currency:'EUR', maximumFractionDigits:0, signDisplay:'exceptZero'});
+  const signedRate = new Intl.NumberFormat('fr-FR', {maximumFractionDigits:1, signDisplay:'exceptZero'});
+  const shortDate = (iso) => iso.split('-').reverse().join('/');
+
+  const comparisonHtml = (ref, month = 0, compact = false) => {
+    if (!ref) return '';
+    const period = month ? monthNames[month - 1] + ' ' + comparisonYear : 'CA ' + comparisonYear;
+    if (comparisonYear > liveYear || (comparisonYear === liveYear && month > currentMonthIndex)) {
+      return '<span>' + period + ' · à venir</span>';
+    }
+    const partial = comparisonYear === liveYear && (!month || month === currentMonthIndex);
+    const label = ref.through
+      ? (month ? 'Du 01/' + ref.through.slice(5, 7) : 'Cumul') + ' au ' + shortDate(ref.through)
+      : period + (partial ? ' au ' + shortDate(reportDate) : '');
+    const total = (title, revenue, count) =>
+      `<span>${escapeHtml(title)} · <strong>${euroFmt.format(revenue)}</strong> · ${count} inscription${count > 1 ? 's' : ''}</span>`;
+    const parts = [total(label, ref.revenue, ref.inscriptions)];
+    if (ref.delta !== null) {
+      const tone = ref.delta > 0 ? 'gain' : ref.delta < 0 ? 'loss' : '';
+      const rate = ref.percent === null ? '' : ' (' + signedRate.format(ref.percent) + ' %)';
+      parts.push(`<span>Écart de CA · <strong class="${tone}">${signedEuro.format(ref.delta)}${rate}</strong></span>`);
+    }
+    if (ref.through && !compact && (ref.full_inscriptions !== ref.inscriptions || !month)) {
+      const fullLabel = month ? 'Total de ' + period.toLowerCase() : 'Total ' + comparisonYear;
+      parts.push(total(fullLabel, ref.full_revenue, ref.full_inscriptions));
+    }
+    return parts.join('');
+  };
+
+  const renderComparisons = (annual, months) => {
+    document.getElementById('annualComparison').innerHTML = comparisonHtml(annual);
+    const current = document.getElementById('currentMonthComparison');
+    if (current) current.innerHTML = comparisonHtml(months[currentMonthIndex - 1], currentMonthIndex, true);
+    document.querySelectorAll('[data-compare-month]').forEach((node) => {
+      const index = Number(node.dataset.compareMonth);
+      node.innerHTML = comparisonHtml(months[index - 1], index);
+    });
+  };
+  renderComparisons({{ annual_comparison|tojson }}, {{ monthly_rows|map(attribute='comparison')|list|tojson }});
   const fireworksLayer = document.getElementById('fireworksLayer');
   const celebrationEmoji = document.getElementById('celebrationEmoji');
   const celebrationEmojiGlyph = document.getElementById('celebrationEmojiGlyph');
@@ -468,8 +545,8 @@
   let celebrationTimeoutId = null;
   let fireworksTimeoutId = null;
   let isCelebrationActive = false;
-  const seenSignatureKey = `salesTrackingSeenSignature:${selectedYear}`;
-  const seenCountKey = `salesTrackingSeenCount:${selectedYear}`;
+  const seenSignatureKey = `salesTrackingYearSignature:${selectedYear}`;
+  const seenCountKey = `salesTrackingYearCount:${selectedYear}`;
 
   const getStoredValue = (key) => {
     try {
@@ -481,7 +558,7 @@
 
   const rememberCurrentSalesSnapshot = (signature = knownSalesSignature, count = knownSalesCount) => {
     try {
-      if (!window.localStorage || !signature) return;
+      if (!window.localStorage) return;
       window.localStorage.setItem(seenSignatureKey, String(signature));
       window.localStorage.setItem(seenCountKey, String(Number(count) || 0));
     } catch (_err) {
@@ -696,13 +773,23 @@
 
   const bindObjectiveInputNormalization = () => {
     const objectiveInputs = Array.from(document.querySelectorAll('.month-objective'));
-    [annualInput, ...objectiveInputs].forEach((input) => {
-      input?.addEventListener('blur', () => normalizeInput(input));
-    });
+    objectiveInputs.forEach((input) => input.addEventListener('blur', () => normalizeInput(input)));
     return objectiveInputs;
   };
 
   let objectiveInputs = bindObjectiveInputNormalization();
+  let editingObjectives = false;
+  let pollVersion = 0;
+  const markObjectivesChanged = () => {
+    editingObjectives = true;
+    feedback.textContent = 'Enregistre les objectifs pour reprendre l’actualisation.';
+    const january = document.getElementById('januaryObjective');
+    if (january) january.textContent = euroFmt.format(parseIntSafe(objectiveInputs[0].value));
+  };
+  monthGrid.addEventListener('input', (event) => {
+    if (event.target.matches('.month-objective')) markObjectivesChanged();
+  });
+  annualInput.addEventListener('blur', () => normalizeInput(annualInput));
 
   const syncMonthlyObjectivesFromAnnual = () => {
     const annualValue = parseIntSafe(annualInput?.value);
@@ -716,6 +803,7 @@
   const handleAnnualObjectiveChange = () => {
     normalizeInput(annualInput);
     syncMonthlyObjectivesFromAnnual();
+    markObjectivesChanged();
   };
 
   annualInput?.addEventListener('input', handleAnnualObjectiveChange);
@@ -733,6 +821,7 @@
             <div class="helper">${month.inscriptions || 0} inscriptions · <strong data-euro="${month.revenue || 0}">${month.revenue || 0}</strong> de CA</div>
           </div>
         </div>
+        <div class="sales-comparison" data-compare-month="${month.month_index}"></div>
         <div style="margin-top:10px;display:flex;align-items:center;gap:8px;">
           <label class="helper" for="objective-${month.month_index}">Objectif (€)</label>
           <input id="objective-${month.month_index}" class="sales-input month-objective" data-month="${month.month_index}" type="text" inputmode="numeric" value="${month.objective || 0}" style="max-width:160px;">
@@ -828,7 +917,10 @@
     }
 
     const months = Array.isArray(payload.monthly_rows) ? payload.monthly_rows : [];
+    annualInput.value = String(payload.annual_objective || 0);
+    document.getElementById('januaryObjective')?.setAttribute('data-euro', months[0]?.objective || 0);
     monthGrid.innerHTML = months.map(monthCardHtml).join('');
+    renderComparisons(payload.annual_comparison, months.map((month) => month.comparison));
     const annualTrainings = Array.isArray(payload.annual_trainings) ? payload.annual_trainings : [];
     if (annualTrainingsCount) {
       annualTrainingsCount.textContent = String(annualTrainings.length);
@@ -839,8 +931,6 @@
         : '<div class="training-empty">Aucune vente enregistrée sur cette année pour l’instant.</div>';
     }
     objectiveInputs = bindObjectiveInputNormalization();
-    annualInput?.removeEventListener('input', handleAnnualObjectiveChange);
-    annualInput?.addEventListener('input', handleAnnualObjectiveChange);
     fmtEuroNodes();
   };
 
@@ -861,6 +951,9 @@
   });
 
   saveBtn?.addEventListener('click', async () => {
+    ++pollVersion;
+    saveBtn.disabled = true;
+    [annualInput, ...objectiveInputs].forEach((input) => { input.disabled = true; });
     feedback.textContent = 'Enregistrement…';
     const monthlyObjectives = {};
     objectiveInputs.forEach((input) => {
@@ -881,33 +974,49 @@
       if (!response.ok || !payload.ok) {
         throw new Error(payload.error || 'save_failed');
       }
+      editingObjectives = false;
       feedback.textContent = '✅ Objectifs enregistrés.';
-      setTimeout(() => { feedback.textContent = ''; }, 1600);
-      await pollSalesData();
+      setTimeout(() => { if (!editingObjectives && !saveBtn.disabled) feedback.textContent = ''; }, 1600);
     } catch (err) {
       feedback.textContent = '❌ Impossible d’enregistrer les objectifs.';
+    } finally {
+      saveBtn.disabled = false;
+      [annualInput, ...objectiveInputs].forEach((input) => { input.disabled = false; });
     }
+    if (!editingObjectives) await pollSalesData();
   });
 
+  let pendingPoll = null;
   const pollSalesData = async () => {
+    if (editingObjectives || saveBtn.disabled || pendingPoll === pollVersion) return;
+    const version = ++pollVersion;
+    pendingPoll = version;
     try {
-      const response = await fetch(dataEndpoint, { headers: { 'Accept': 'application/json' } });
+      const response = await fetch(dataEndpoint, { cache: 'no-store', headers: { 'Accept': 'application/json' } });
       if (!response.ok) return;
       const payload = await response.json();
-      if (!payload.ok) return;
+      if (!payload.ok || version !== pollVersion || editingObjectives || saveBtn.disabled) return;
+      // Paris dates come from the server. Reload the same URL to preserve explicit archive links.
+      if (payload.today_iso !== reportDate) {
+        window.location.reload();
+        return;
+      }
+      if (document.activeElement?.matches('#annualObjective, .month-objective')) return;
 
       const nextSignature = String(payload.sales_signature || '');
       const nextSalesCount = Number(payload.sales_count || 0);
-      if (nextSignature && knownSalesSignature && nextSignature !== knownSalesSignature) {
+      if (isSelectedCurrentYear && nextSignature !== knownSalesSignature) {
         const salesDiff = nextSalesCount - knownSalesCount;
         handleSalesDiff(salesDiff);
         rememberCurrentSalesSnapshot(nextSignature, nextSalesCount);
       }
-      knownSalesSignature = nextSignature || knownSalesSignature;
+      knownSalesSignature = nextSignature;
       knownSalesCount = Number.isFinite(nextSalesCount) ? nextSalesCount : knownSalesCount;
       refreshView(payload);
     } catch (_err) {
       // mode silencieux: la page continue d'afficher les dernières données connues
+    } finally {
+      if (pendingPoll === version) pendingPoll = null;
     }
   };
 
@@ -931,7 +1040,10 @@
     rememberCurrentSalesSnapshot();
   };
 
-  triggerInitialSalesCelebrationIfNeeded();
+  if (isSelectedCurrentYear) triggerInitialSalesCelebrationIfNeeded();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollSalesData();
+  });
   setInterval(pollSalesData, 12000);
   pollSalesData();
 })();
