@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from campus import INTEGRALE_PARTNER_ID
+from campus.identity import _trainee_registration_is_cancelled
 import security_exam_jury
 
 FIRST_SESSION = date(2027, 1, 1)
@@ -72,8 +73,22 @@ def access_details():
                 bus=BUS, parking=PARKING, url=DIRECTIONS_URL, map_file=MAP_FILE)
 
 
+def _street_door_code():
+    return os.environ.get("DESP_PARIS_STREET_DOOR_CODE", "").strip()
+
+
+def trainee_access(training, trainee):
+    """Only for the authenticated enrolment. Keep the general venue data public-safe."""
+    if not applies(training):
+        return None
+    details = access_details()
+    if trainee and not _trainee_registration_is_cancelled(trainee):
+        details["door_code"] = _street_door_code()
+    return details
+
+
 def invitation_entrance():
-    code = os.environ.get("DESP_PARIS_STREET_DOOR_CODE", "").strip()
+    code = _street_door_code()
     return f"1er étage · Code de la porte côté rue : {code}" if code else "1er étage"
 
 

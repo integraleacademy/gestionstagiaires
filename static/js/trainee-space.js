@@ -357,7 +357,8 @@
     const day = estimate || parseDate(el.dataset.day);
     const end = estimate ? new Date(week.getFullYear(),week.getMonth(),week.getDate()+6,12) : parseDate(el.dataset.end);
     return {day, end:end && day && end >= day ? end : day, title:el.textContent.trim(),
-      detail:el.dataset.note, kind:estimate ? 'estimate' : el.dataset.kind, pinned};
+      detail:el.dataset.note, kind:estimate ? 'estimate' : el.dataset.kind, pinned,
+      kickoff:el.hasAttribute('data-kickoff')};
   }).sort((a,b) => (a.day?.getTime() ?? Infinity) - (b.day?.getTime() ?? Infinity));
   const upcoming = events.filter(event => !event.end || event.end >= today);
   const focusDay = e => e.day <= today && e.end >= today ? today : e.day;
@@ -397,6 +398,13 @@
     const date = spanLabel(day,end);
     const line = [date,detail].filter(Boolean).join(' · ') || 'Date à confirmer';
     one('.ia-copy small',a).textContent = line;
+    if (event.kickoff) {
+      a.setAttribute('data-kickoff','');
+      one('.ia-copy small',a).textContent = date;
+      const hours = document.createElement('strong');
+      hours.textContent = detail;
+      one('.ia-copy',a).append(hours);
+    }
     a.setAttribute('aria-label', title+', '+line);
     if (shortcut) a.addEventListener('click',() => {
       const focus = focusDay(event);
@@ -410,7 +418,7 @@
   const relevant = upcoming.filter(e => !e.pinned);
   if (!relevant.length) {
     one('.ia-next h2').textContent = 'Dates de la session';
-    const past = events.filter(e => !e.pinned).slice(-3);
+    const past = events.filter(e => !e.pinned).slice(events.some(e => e.kickoff) ? -4 : -3);
     next.replaceChildren(...(events.length ? past.map(e => row(e,true)) : [empty('Aucune date n’est encore programmée.')]));
   } else next.replaceChildren(...relevant.slice(0,4).map(e => row(e,true)));
 
@@ -442,9 +450,11 @@
       if (matches.length) {
         el.type = 'button';
         el.dataset.kind = ['exam','onsite','remote','period','estimate'].find(k => matches.some(e=>e.kind === k));
+        if (matches.some(e => e.kickoff)) el.setAttribute('data-kickoff','');
         if (matches.some(e => e.kind === 'estimate')) el.setAttribute('data-estimated','');
         el.setAttribute('aria-pressed','false');
-        el.title = matches.map(e => e.kind === 'estimate' ? 'Semaine estimée de l’examen pratique VTC · jour à confirmer' : e.title).join(' · ');
+        el.title = matches.map(e => e.kind === 'estimate' ? 'Semaine estimée de l’examen pratique VTC · jour à confirmer' :
+          e.kickoff ? e.title + ' · ' + e.detail : e.title).join(' · ');
         el.setAttribute('aria-label',longDay(date) + ' · ' + el.title);
         el.addEventListener('click', () => {
           list.replaceChildren(...matches.map(e=>row(e)));

@@ -3,7 +3,7 @@
   {% if portal.place %}
     {% if portal.plan %}<a class="ia-place" href="#acces-formation">{% else %}<span class="ia-place">{% endif %}
       {{ icon('pin') }}<span>{% if show_vtc %}<span class="ia-place-label">{{ 'Pratique' if vtc_individual_offer != 'vehicle' else 'Centre de formation' }} </span>{% endif %}{{ portal.place }}</span>
-      {% if portal.plan %}<small>Plan d’accès</small>{{ icon('chevron') }}</a>{% else %}</span>{% endif %}
+      {% if portal.plan %}<small>{{ 'Plan et code d’entrée' if desp_paris_access and desp_paris_access.door_code else 'Plan d’accès' }}</small>{{ icon('chevron') }}</a>{% else %}</span>{% endif %}
   {% endif %}
 {%- endmacro %}
 {% macro heading(title, sub='') -%}
@@ -46,11 +46,12 @@
   {% else %}<span class="ia-pill ia-{{ tone }}">{{ action }}</span>{% endif %}
 </div>
 {%- endmacro %}
-{% macro doc(title, badge, url='', done=false) %}
+{% macro doc(title, badge, url='') %}
+  {% set ready = badge in ('Disponible', 'Signée') %}
   <div class="ia-line ia-doc">
-    <span class="ia-tile {{ 'ia-rose' if url else '' }}">{{ icon('file') }}</span>
+    <span class="ia-tile {{ 'ia-green' if ready else '' }}">{{ icon('file') }}</span>
     <div class="ia-copy"><b>{{ title }}</b></div>
-    <span class="ia-pill {{ 'ia-green' if done else 'ia-blue' if url else '' }}">{{ badge }}</span>
+    <span class="ia-pill {{ 'ia-green' if ready else 'ia-amber' if badge == 'À signer' else '' }}">{{ badge }}</span>
     {% if url %}<a class="ia-eye" href="{{ url }}" target="_blank" rel="noopener" aria-label="Consulter le document {{ title }}">{{ icon('eye') }}</a>{% endif %}
   </div>
 {% endmacro %}

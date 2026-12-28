@@ -2,7 +2,7 @@
 {% block extra_head %}
   <meta name="referrer" content="same-origin">
   <link rel="preload" href="{{ url_for('static', filename='fonts/espace/700Bold.woff') }}" as="font" type="font/woff" crossorigin>
-  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261221-pj2') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/trainee-space.js', v='20261228-agenda') }}"></script>
 {% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/professional-experience.css', v='20261221-pj2') }}">
@@ -62,7 +62,7 @@
 
   .invoice-list{display:grid;gap:10px;margin-top:12px}
   .invoices-card{margin-top:14px;margin-bottom:8px}
-  .invoice-row{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;border:1px solid #e5e7eb;border-radius:14px;padding:12px;background:#f8fafc}
+  .invoice-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;border:1px solid #e5e7eb;border-radius:14px;padding:12px;background:#f8fafc;overflow-wrap:anywhere}
   .invoice-title{font-weight:950;color:#111827}
   .invoice-subtitle{font-size:12px;color:#6b7280;margin-top:2px}
   @media(max-width:640px){.invoice-row{grid-template-columns:1fr}.invoice-row .btn{width:100%}}
@@ -642,7 +642,7 @@
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/public-trainee-components.css', v='20261022-vtc-spacing') }}">
 
-<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261221-pj2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-space.css', v='20261228-agenda') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/trainee-justificatifs.css', v='20261221-pj2') }}">
 {% set tt = (session.training_type or '')|string|upper %}
 {% set is_vtc_training = 'VTC' in tt %}
@@ -811,6 +811,11 @@
     {% set convention_action_required = conv_sig.signature_link and conv_sig.status not in ['signed', 'done'] %}
     {% set convention_pdf_token = conv_sig.signed_pdf_token or conv_sig.unsigned_pdf_token %}
     {% set portal = trainee_portal_details(session, trainee, token_safe, desp_paris_access|default(none)) if trainee_portal_details is defined else {} %}
+    {% set meeting = portal.kickoff %}
+    {% if meeting %}
+      {% set meeting_title = 'Réunion de démarrage APS en présentiel' if meeting.onsite else 'Réunion de démarrage DESP sur Zoom' %}
+      {% set meeting_note = meeting.hours ~ (' · ' ~ portal.place if meeting.onsite and portal.place else '') %}
+    {% endif %}
     {% set financement_done = portal.alternance or trainee.financement_status == 'validated' %}
     {% set convention_done = convention_state == 'signed' %}
     {% set dossier_done = dossier_ok %}
@@ -1597,8 +1602,8 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
     <div class="ia-box ia-callout">{{ line('upload','Mes pièces justificatives','Déposez vos fichiers et suivez leur validation dans votre dossier.','Mon dossier','#justificatifs','blue') }}</div>
     {% endif %}
     {% if convention_done or convention_pdf_token or convention_action_required or public_convocation_available or is_aps_training or ('SSIAP' in tt) %}<section class="trainee-overview-card documents-card" aria-labelledby="documentsTitle"><div><p class="card-kicker">Vos documents</p><h2 id="documentsTitle" class="card-title">Documents de formation</h2></div><div class="documents-list">
-      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><div class="document-title">Convention de formation</div><div class="document-subtitle">{% if convention_done %}Signée{% elif convention_action_required %}Prête à signer{% elif convention_pdf_token %}Disponible{% else %}En préparation{% endif %}</div></div>{% if convention_done %}<span class="pill green">Signée</span>{% elif convention_action_required %}<span class="pill blue">À signer</span>{% elif convention_pdf_token %}<span class="pill blue">Disponible</span>{% else %}<span class="pill gray">À venir</span>{% endif %}<div class="document-actions">{% if convention_done %}<a class="btn outline small" href="{{ url_for('public_signed_convention', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% elif convention_pdf_token %}<a class="btn outline small" href="{{ url_for('public_download_file', token=token_safe, file_token=convention_pdf_token) }}" target="_blank" rel="noopener">Consulter</a>{% endif %}{% if convention_action_required %}<a class="btn small" href="{{ url_for('public_convention_signature_redirect', token=token_safe) }}" target="_blank" rel="noopener">Signer</a>{% endif %}</div></div>
-      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 2v4M16 2v4M8 12h8M8 16h5"/></svg></span><div><div class="document-title">{{ convocation_label }}</div><div class="document-subtitle">{{ 'Disponible' if public_convocation_available else 'Disponible prochainement' }}</div></div>{% if public_convocation_available %}<span class="pill blue">Disponible</span><a class="btn outline small" href="{{ url_for('public_training_convocation', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
+      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 15h6M9 18h3"/></svg></span><div><div class="document-title">Convention de formation</div>{% if not (convention_done or convention_action_required or convention_pdf_token) %}<div class="document-subtitle">En préparation</div>{% endif %}</div>{% if convention_done %}<span class="pill green">Signée</span>{% elif convention_action_required %}<span class="pill blue">À signer</span>{% elif convention_pdf_token %}<span class="pill green">Disponible</span>{% else %}<span class="pill gray">À venir</span>{% endif %}<div class="document-actions">{% if convention_done %}<a class="btn outline small" href="{{ url_for('public_signed_convention', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% elif convention_pdf_token %}<a class="btn outline small" href="{{ url_for('public_download_file', token=token_safe, file_token=convention_pdf_token) }}" target="_blank" rel="noopener">Consulter</a>{% endif %}{% if convention_action_required %}<a class="btn small" href="{{ url_for('public_convention_signature_redirect', token=token_safe) }}" target="_blank" rel="noopener">Signer</a>{% endif %}</div></div>
+      <div class="document-card"><span class="document-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 2v4M16 2v4M8 12h8M8 16h5"/></svg></span><div><div class="document-title">{{ convocation_label }}</div>{% if not public_convocation_available %}<div class="document-subtitle">Disponible prochainement</div>{% endif %}</div>{% if public_convocation_available %}<span class="pill green">Disponible</span><a class="btn outline small" href="{{ url_for('public_training_convocation', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
     </div></section>{% endif %}
   {% if public_invoices %}
   <section class="saas-section-card invoices-card" style="padding:20px 22px;">
@@ -1612,11 +1617,10 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
       {% for invoice in public_invoices %}
       <div class="invoice-row">
         <div>
-          <div class="invoice-title">Facture {{ invoice.number }}</div>
+          <div class="invoice-title">Facture {{ invoice.number }}{% if invoice.amount_label %} · {{ invoice.amount_label }}{% endif %}</div>
           <div class="invoice-subtitle">{{ invoice.financeur or 'Formation' }}{% if invoice.generated_at %} · Générée le {{ invoice.generated_at[:10]|frdate }}{% endif %}</div>
         </div>
-        <span class="pill {{ 'green' if invoice.status in ['sent','paid','finalized'] else 'blue' }}">{{ invoice.status_label }}</span>
-        <a class="btn outline small" target="_blank" rel="noopener" href="{{ url_for('public_trainee_invoice_pdf', token=token_safe, line_id=invoice.id) }}">Voir le PDF{% if invoice.amount_label %} · {{ invoice.amount_label }}{% endif %}</a>
+        <a class="ia-button ia-small" download href="{{ url_for('public_trainee_invoice_pdf', token=token_safe, line_id=invoice.id, download=1) }}" aria-label="Télécharger ma facture {{ invoice.number }}">Télécharger ma facture</a>
       </div>
       {% endfor %}
     </div>
@@ -1636,13 +1640,13 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
       {% set end_attestation_token = trainee.attestation_fin_aps_pdf_token or deliv.get('attestation_fin_formation') %}
       <div class="deliverables-list">
         {% if not is_dirigeant_training %}
-        <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h5M7 12h3M16 12h1"/></svg></span><div><div class="deliverable-title">Ma carte SST</div><div class="deliverable-subtitle">{{ 'Disponible' if deliv.get('carte_sst') else 'Disponible prochainement' }}</div></div>{% if deliv.get('carte_sst') %}<span class="pill green">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ deliv.get('carte_sst') }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
+        <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h5M7 12h3M16 12h1"/></svg></span><div><div class="deliverable-title">Ma carte SST</div>{% if not deliv.get('carte_sst') %}<div class="deliverable-subtitle">Disponible prochainement</div>{% endif %}</div>{% if deliv.get('carte_sst') %}<span class="pill green">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ deliv.get('carte_sst') }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
         {% endif %}
         <div class="deliverable-row">
           <span class="deliverable-icon" aria-hidden="true">{{ icon('cap') }}</span>
           <div>
             <div class="deliverable-title">Mon diplôme</div>
-            <div class="deliverable-subtitle">{{ 'Disponible' if diploma_url else 'Disponible prochainement' }}</div>
+            {% if not diploma_url %}<div class="deliverable-subtitle">Disponible prochainement</div>{% endif %}
           </div>
           {% if diploma_url %}
             <span class="pill green">Disponible</span>
@@ -1652,13 +1656,13 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
             <span class="pill gray">À venir</span><span></span>
           {% endif %}
         </div>
-        <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span><div><div class="deliverable-title">Attestation d'entrée en formation</div><div class="deliverable-subtitle">{{ 'Disponible' if trainee.attestation_entree_aps_pdf_token else 'Disponible prochainement' }}</div></div>{% if trainee.attestation_entree_aps_pdf_token %}<span class="pill blue">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ trainee.attestation_entree_aps_pdf_token }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
-        <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 14h6M9 18h4"/></svg></span><div><div class="deliverable-title">Attestation de fin de formation</div><div class="deliverable-subtitle">{{ 'Disponible' if end_attestation_token else 'Disponible prochainement' }}</div></div>{% if end_attestation_token %}<span class="pill blue">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ end_attestation_token }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
+        <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span><div><div class="deliverable-title">Attestation d'entrée en formation</div>{% if not trainee.attestation_entree_aps_pdf_token %}<div class="deliverable-subtitle">Disponible prochainement</div>{% endif %}</div>{% if trainee.attestation_entree_aps_pdf_token %}<span class="pill green">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ trainee.attestation_entree_aps_pdf_token }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
+        <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M9 14h6M9 18h4"/></svg></span><div><div class="deliverable-title">Attestation de fin de formation</div>{% if not end_attestation_token %}<div class="deliverable-subtitle">Disponible prochainement</div>{% endif %}</div>{% if end_attestation_token %}<span class="pill green">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="/espace/{{ token_safe }}/download/{{ end_attestation_token }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
         {% if ssiap_success %}
         <div class="deliverable-row"><span class="deliverable-icon" aria-hidden="true">✓</span><div><div class="deliverable-title">Attestation de réussite à l’examen SSIAP 1</div><div class="deliverable-subtitle">Examen du {{ ssiap_success.exam }}</div></div><span class="pill green">Disponible</span><a class="btn outline small" href="{{ url_for('public_ssiap_success', token=token_safe) }}" target="_blank" rel="noopener">Consulter</a></div>
         {% endif %}
         {% for document in a3p_attestations %}
-        <div class="deliverable-row" data-a3p-attestation="{{ document.kind }}"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span><div><div class="deliverable-title">{{ document.label }}</div><div class="deliverable-subtitle">{{ 'Disponible' if document.available else 'Disponible avec votre attestation de fin de formation' }}</div></div>{% if document.available %}<span class="pill green">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="{{ document.url }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
+        <div class="deliverable-row" data-a3p-attestation="{{ document.kind }}"><span class="deliverable-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span><div><div class="deliverable-title">{{ document.label }}</div>{% if not document.available %}<div class="deliverable-subtitle">Disponible avec votre attestation de fin de formation</div>{% endif %}</div>{% if document.available %}<span class="pill green">Disponible</span><a class="btn outline small" target="_blank" rel="noopener" href="{{ document.url }}">Consulter</a>{% else %}<span class="pill gray">À venir</span><span></span>{% endif %}</div>
         {% endfor %}
       </div>
     </section>
@@ -1721,6 +1725,10 @@ La Chambre des Métiers vous adressera prochainement votre convocation, sous ré
         <p class="card-kicker">Présentiel et examen · DESP Paris</p>
         <h2 id="parisVenueTitle" class="card-title">{{ desp_paris_access.street }}</h2>
         <p class="paris-venue-address"><strong>{{ desp_paris_access.name }} · {{ desp_paris_access.city }}</strong><br>{{ desp_paris_access.landmark }}.</p>
+        <div class="ia-entrance">
+          <h3>Entrée de l’immeuble</h3>
+          <p>{% if desp_paris_access.door_code %}Tapez le code <strong class="ia-door-code">{{ desp_paris_access.door_code }}</strong> sur le digicode de la porte côté rue.<br>{% endif %}La salle de formation se trouve au <strong>1er étage</strong>.</p>
+        </div>
         <h3>Venir en métro</h3>
         <p><strong>{{ desp_paris_access.metro }}</strong><br>{{ desp_paris_access.walk }}</p>
         <details>

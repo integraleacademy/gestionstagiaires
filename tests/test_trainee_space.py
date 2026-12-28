@@ -21,6 +21,8 @@ def route(endpoint, **kwargs):
         return "/static/" + kwargs["filename"]
     if endpoint == "public_download_file":
         return f"/espace/{kwargs['token']}/download/{kwargs['file_token']}"
+    if endpoint == "public_trainee_invoice_pdf":
+        return f"/espace/{kwargs['token']}/factures/{kwargs['line_id']}?download={kwargs['download']}"
     return "/" + endpoint
 
 
@@ -284,13 +286,91 @@ class TraineePortalTests(unittest.TestCase):
         self.assertFalse(page.xpath('//*[@data-welcome or @id="welcomeModal"]'))
         self.assertEqual([(i.get("data-kind"),i.get("data-day"),i.get("data-end")) for i in
                           page.xpath('//*[@data-events]/li')], [
+            ("onsite","08/01/2027",""),
             ("remote","08/01/2027","22/01/2027"), ("onsite","25/01/2027","11/02/2027"), ("exam","12/02/2027","")])
+        first, = page.xpath('//*[@data-events]/li[@data-kickoff]')
+        self.assertIn("APS en présentiel", first.text_content())
+        self.assertEqual(first.get("data-note"), "8 h 30 – 10 h 30 · Puget-sur-Argens")
+        self.assertIn(first.text_content(), page.get_element_by_id("accueil").text_content())
         page = html.fromstring(render("DIRIGEANT initial",session=dict(crm_center="Paris",name="Puget"),
                                       desp_paris_access=dict(map_file="images/desp-paris-acces.png",street="34 rue Poissonnière")))
         self.assertIn("Paris",page.get_element_by_id("accueil").text_content())
         self.assertNotIn("parking-puget.svg",page.xpath('//*[@id="acces-formation"]//img/@src')[0])
         for info in (dict(partner_id="other"),dict(training_location="Lyon"),dict(individual_aps_access=True)):
             self.assertNotIn("parking-puget.svg",render("APS",session=info))
+
+    def test_kickoff_precedes_slide_release_and_keeps_both_events_on_day_one(self):
+        for city in ("Paris", "Puget-sur-Argens"):
+            training = dict(crm_center=city, dirigeant_remote_start="2027-01-04", dirigeant_remote_end="2027-02-05",
+                            dirigeant_in_person_start="2027-02-08", dirigeant_in_person_end="2027-02-18",
+                            exam_date="2027-02-19", convocation_time="09h15")
+            page = html.fromstring(render("DIRIGEANT initial", session=training,
+                                         desp_kickoff=dict(city=city, available=False)))
+            meeting, remote, onsite, exam = page.xpath('//*[@data-events]/li')
+            self.assertEqual(meeting.get("data-kind"), "remote")
+            self.assertEqual(meeting.get("data-day"), "04/01/2027")
+            self.assertEqual(remote.get("data-day"), meeting.get("data-day"))
+            self.assertEqual(meeting.get("data-end"), "")
+            self.assertEqual(meeting.get("data-note"), "09h15")
+            self.assertEqual(onsite.get("data-day"), "08/02/2027")
+            self.assertEqual(exam.get("data-day"), "19/02/2027")
+            for panel in ("accueil", "cours", "agenda"):
+                self.assertIn("Réunion de démarrage DESP sur Zoom", page.get_element_by_id(panel).text_content())
+            self.assertNotIn("public_desp_kickoff_pdf", html.tostring(page, encoding="unicode"))
+
+    def test_kickoff_uses_the_enrolment_and_never_invents_a_day(self):
+        from trainee_space import kickoff
+        training = dict(training_type="APS", date_start="2027-01-20", aps_remote_start="2027-01-08")
+        self.assertEqual(kickoff(training, {})["day"], "2027-01-08")
+        self.assertEqual(kickoff(dict(training_type="DESP", date_debut="04/01/2027"), {})["day"], "2027-01-04")
+        desp = dict(training_type="DIRIGEANT initial", date_start="2027-01-04", crm_center="Paris")
+        self.assertEqual(kickoff(desp, {})["hours"], "9 h")
+        self.assertEqual(kickoff(dict(desp, heure_convocation="09h45"), {})["hours"], "09h45")
+        self.assertEqual(kickoff(dict(desp, crm_center="Puget"), {})["hours"], "8 h 30 – 10 h 30")
+        self.assertIsNone(kickoff(training, dict(registration_cancelled=True)))
+        for changes in (dict(afc_enabled=True), dict(individual_aps_access=True), dict(partner_id="other"),
+                        dict(date_start="", aps_remote_start=""), dict(training_type="MAC APS"),
+                        dict(training_type="A3P"), dict(training_type="DIRIGEANT VAE"), dict(training_type="VTC")):
+            self.assertIsNone(kickoff({**training, **changes}, {}))
+
+    def test_paris_entry_code_only_in_eligible_private_view(self):
+        import os
+        from unittest.mock import patch
+        import desp_paris_venue as venue
+        training = dict(training_type="DIRIGEANT initial", crm_center="Paris", date_start="2027-01-04")
+        with patch.dict(os.environ, DESP_PARIS_STREET_DOOR_CODE="DEMO-ENTRY"):
+            access = venue.trainee_access(training, dict(id="test"))
+            page = html.fromstring(render("DIRIGEANT initial", session=training, desp_paris_access=access))
+            entry = page.get_element_by_id("acces-formation").text_content()
+            self.assertIn("1er étage", entry)
+            self.assertIn("DEMO-ENTRY", entry)
+            self.assertIn("Plan et code d’entrée", page.get_element_by_id("accueil").text_content())
+            self.assertNotIn("DEMO-ENTRY", str(venue.access_details()))
+            self.assertNotIn("DEMO-ENTRY", str(venue.trainee_access(training, dict(registration_cancelled=True))))
+            for changes in (dict(crm_center="Puget"), dict(training_type="DIRIGEANT VAE"),
+                            dict(partner_id="other"), dict(date_start="2026-12-01")):
+                self.assertIsNone(venue.trainee_access({**training, **changes}, dict(id="test")))
+        with patch.dict(os.environ, DESP_PARIS_STREET_DOOR_CODE=""):
+            page = html.fromstring(render("DIRIGEANT initial", session=training,
+                                         desp_paris_access=venue.trainee_access(training, dict(id="test"))))
+            self.assertFalse(page.xpath('//*[@class="ia-door-code"]'))
+            self.assertIn("1er étage", page.get_element_by_id("acces-formation").text_content())
+
+    def test_green_available_documents_and_individual_invoice_downloads(self):
+        person = dict(convention_signature=dict(unsigned_pdf_token="convention.pdf"),
+                      attestation_entree_aps_pdf_token="entry.pdf", attestation_fin_aps_pdf_token="end.pdf")
+        bills = [dict(id=str(n), number=f"F-{n}", status_label="Facture envoyée", amount_label="100 €")
+                 for n in (1, 2)]
+        page = html.fromstring(render("APS", person, public_convocation_available=True, public_invoices=bills))
+        self.assertEqual(len(page.xpath('//*[@class="ia-pill ia-green" and text()="Disponible"]')), 2)
+        self.assertEqual(len(page.xpath('//*[@class="pill green" and text()="Disponible"]')), 4)
+        self.assertNotIn("Facture envoyée", page.text_content())
+        links = page.xpath('//*[@class="invoice-row"]/a[@download and text()="Télécharger ma facture"]')
+        self.assertEqual([link.get("href") for link in links],
+                         ["/espace/test/factures/1?download=1", "/espace/test/factures/2?download=1"])
+        person["convention_signature"]["signature_link"] = "https://example.invalid"
+        pending = html.fromstring(render("APS", person))
+        self.assertFalse(pending.xpath('//*[contains(@class,"green") and text()="À signer"]'))
 
     def test_vtc_agenda_uses_the_estimated_week_without_booking_a_day(self):
         for offer, personal, monday in [

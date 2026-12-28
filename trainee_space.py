@@ -1,5 +1,6 @@
 """Read-only projections for the trainee portal and its contact form."""
 from contextlib import closing
+from datetime import datetime
 import hashlib
 import hmac
 from html import escape
@@ -10,12 +11,48 @@ import sqlite3
 import time
 import unicodedata
 
+import desp_paris_venue
+import security_exam_jury
 import vtc_practice
 from campus import INTEGRALE_PARTNER_ID
+from campus.identity import _trainee_registration_is_cancelled
 from training_days import french_public_holidays
 
 
 SCHOOL = "ecole@integraleacademy.com"
+
+
+def kickoff(training, trainee):
+    """The first appointment is independent of the release of the slide deck."""
+    if (training.get("individual_aps_access") or training.get("afc_enabled")
+            or training.get("partner_id") not in (None, "", INTEGRALE_PARTNER_ID)
+            or _trainee_registration_is_cancelled(trainee)):
+        return None
+    level = security_exam_jury.level(training)
+    if level not in ("APS", "DESP initial"):
+        return None
+
+    def day(value):
+        raw = str(value or "").strip()[:10]
+        try:
+            return datetime.strptime(raw, "%d/%m/%Y" if "/" in raw else "%Y-%m-%d").date()
+        except ValueError:
+            return None
+
+    start = day(training.get("date_start") or training.get("date_debut"))
+    if level == "APS":
+        # Older records may use date_start for the first full day at the centre.
+        remote = day(training.get("aps_remote_start"))
+        start = min(filter(None, (start, remote)), default=None)
+    else:
+        start = day(training.get("dirigeant_remote_start")) or start
+    if not start:
+        return None
+    hour = str(training.get("convocation_time") or training.get("heure_convocation") or "").strip()
+    if not hour and level == "DESP initial" and desp_paris_venue.is_paris(training):
+        hour = "9 h"
+    hours = "8 h 30 – 10 h 30" if not hour or re.fullmatch(r"0?8\s*[:hH]\s*30", hour) else hour
+    return dict(day=start.isoformat(), hours=hours, onsite=level == "APS")
 
 
 def venue(training, trainee, paris_access=False):
@@ -83,7 +120,7 @@ def register(host):
             training = {**training, "name": training["_ssiap_group_name"]}
         place, plan = venue(training, trainee, paris_access)
         week = vtc_practice.exam_week_start(vtc_practice.exam_reference(training, trainee))
-        return dict(place=place, plan=plan, holidays=holidays(training),
+        return dict(place=place, plan=plan, holidays=holidays(training), kickoff=kickoff(training, trainee),
                     vtc_week=week.strftime("%d/%m/%Y") if week else "",
                     alternance=host._is_alternance_convention(training, trainee),
                     contact_key=form_key(token, create=True) if token else "")

@@ -32350,11 +32350,12 @@ def public_trainee_invoice_pdf(token: str, line_id: str):
         abort(getattr(exc, "status_code", 502), str(exc))
 
     safe_filename = secure_filename(filename) or f"facture-qonto-{secure_filename(invoice_id) or 'facture'}.pdf"
+    disposition = "attachment" if request.args.get("download") == "1" else "inline"
     return Response(
         pdf_content,
         mimetype="application/pdf",
         headers={
-            "Content-Disposition": f'inline; filename="{safe_filename}"',
+            "Content-Disposition": f'{disposition}; filename="{safe_filename}"',
             "Cache-Control": "private, no-store",
         },
     )
@@ -35628,7 +35629,7 @@ def public_trainee_space(token):
         public_qcus=public_qcus,
         aps_kickoff=aps_kickoff.view(sys.modules[__name__], s, t),
         desp_kickoff=desp_kickoff.view(sys.modules[__name__], s, t),
-        desp_paris_access=desp_paris_venue.access_details() if desp_paris_venue.applies(s) else None,
+        desp_paris_access=desp_paris_venue.trainee_access(s, t),
         uv_questionnaires=uv_questionnaires.view(sys.modules[__name__], s, t),
         ssiap_success=ssiap_success_certificate.document_fields(sys.modules[__name__], s, t, data=data),
         a3p_attestations=a3p_documents.view(sys.modules[__name__], s, t, token),

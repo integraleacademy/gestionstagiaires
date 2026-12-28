@@ -1,7 +1,7 @@
 {# Chaque entrée garde sa propre plage. Une estimation de la CMA n'est jamais un jour confirmé. #}
-{% macro event(day, title, kind, note='', end='', tentative=false, pinned=false) -%}
+{% macro event(day, title, kind, note='', end='', tentative=false, pinned=false, kickoff=false) -%}
   {% if day or tentative %}
-    <li data-kind="{{ kind }}" data-day="{{ day|frdate if day else '' }}" data-end="{{ end|frdate if end else '' }}" data-note="{{ note or '' }}"{% if pinned %} data-pinned{% endif %}>{{ title }}</li>
+    <li data-kind="{{ kind }}" data-day="{{ day|frdate if day else '' }}" data-end="{{ end|frdate if end else '' }}" data-note="{{ note or '' }}"{% if pinned %} data-pinned{% endif %}{% if kickoff %} data-kickoff{% endif %}>{{ title }}</li>
   {% endif %}
 {%- endmacro %}
 {% macro period_event(start, end, title, kind, note='') -%}
@@ -12,6 +12,9 @@
   {% endif %}
 {%- endmacro %}
 <ul hidden data-events data-holidays="{{ portal.holidays|default([])|join(',') }}">
+{% if meeting %}
+  {{ event(meeting.day, meeting_title, 'onsite' if meeting.onsite else 'remote', meeting_note, kickoff=true) }}
+{% endif %}
 {% if show_vtc %}
   {% if not vtc_individual_reduced %}
     {{ period_event(session.remote_start or session.date_start, session.remote_end or session.date_end, 'Théorie à distance', 'remote') }}
@@ -81,6 +84,7 @@
       </div>
     </div>
     <div class="ia-legend">
+      {% if meeting %}<span class="ia-kickoff-key">Réunion de démarrage</span>{% endif %}
       {% for kind, name in [('remote','À distance'),('onsite','En présentiel'),('exam','Examen / jury' if is_dirigeant_vae else 'Examen'),('period','Formation')] %}
       <span data-kind="{{ kind }}">{{ name }}</span>
       {% endfor %}

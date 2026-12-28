@@ -254,6 +254,8 @@ body.endpoint-public-trainee-space{
 #ia-space a.ia-place:hover{border-color:#7a96be;background:#f9fbfe}
 #ia-space #acces-formation p+p,#ia-space #acces-formation p+.btn{margin-top:13px}
 #ia-space #acces-formation img{aspect-ratio:auto}
+#ia-space .ia-entrance{background:#e8f7f1;border-radius:14px;padding:14px 16px;margin:0 0 18px;color:#143d34}
+#ia-space .ia-door-code{display:inline-block;font-size:1.13em;letter-spacing:.08em;color:#075a41;background:white;border-radius:7px;padding:1px 7px;overflow-wrap:anywhere}
 
 /* La cloche reste disponible dans chaque rubrique, y compris sur téléphone. */
 .ia-tools{position:relative;flex-shrink:0;gap:12px}
@@ -286,6 +288,11 @@ body.endpoint-public-trainee-space{
 .ia-legend span:before{content:"";width:11px;height:11px;background:var(--event-accent);border-radius:4px}
 .ia-event[data-kind] .ia-square{color:var(--event-ink);background:var(--event-light)}
 .ia-event[data-kind] .ia-copy b{color:var(--event-ink)}
+.ia-event[data-kickoff] .ia-copy strong{display:block;color:var(--event-ink);font-size:.91em;margin-top:3px}
+.ia-legend .ia-kickoff-key{color:var(--ia-ink)}
+.ia-days button[data-kickoff]{position:relative}
+.ia-legend .ia-kickoff-key:before,.ia-days button[data-kickoff]:after{content:"";width:9px;height:9px;border-radius:50%;background:#ffcc62;box-shadow:0 0 0 1.5px #714300}
+.ia-days button[data-kickoff]:after{position:absolute;top:10%;right:10%;width:7px;height:7px}
 .ia-days button[data-kind=exam]{background:#bb2049;color:white;box-shadow:none}
 .ia-days button[data-kind]:is(:hover,[aria-pressed=true]){background:var(--ia-ink);color:#fff;box-shadow:inset 0 -4px var(--event-accent)}
 #ia-space .ia-contact p{margin:9px 0;color:var(--ia-muted);overflow-wrap:anywhere}
