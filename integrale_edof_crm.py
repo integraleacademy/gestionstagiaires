@@ -77,6 +77,7 @@ def register_crm_feed(app, store, vault, snapshot, category, authorized, active)
     def load_directory():
         rows, checked = {}, None
         pending_ids, pending_revision = None, None
+        ft_pending, ft_revision = None, None
         private = vault()
         for owner in sorted(snapshot_owners(private)):
             saved = snapshot(owner)
@@ -86,6 +87,19 @@ def register_crm_feed(app, store, vault, snapshot, category, authorized, active)
             checked = max(checked or 0, base, *(saved.get(k) or 0 for k in (
                 "pending_checked", "accepted_checked", "receipt_checked")))
             subset = saved.get("rows", {})
+            # Use one complete directory and the dashboard's own classifier.
+            # Combining historical accounts or relying on the CPF request queue
+            # would resurrect old FT requests or miss dossiers awaiting a decision.
+            revision_key = (base, saved.get("pending_checked") or 0)
+            if base and isinstance(saved.get("rows"), dict) and (ft_revision is None or revision_key > ft_revision):
+                ft_revision = revision_key
+                ft_pending = [
+                    {key: row.get(key) for key in (
+                        "folder_id", "first_name", "last_name", "title",
+                        "filed_at", "session_start_date", "session_end_date",
+                    )}
+                    for row in subset.values() if category(row) == "ft"
+                ]
             # All owners observe the same academy. A newer complete request
             # list supersedes missing folders from older browser histories.
             revision = max(base, saved.get("pending_checked") or 0)
@@ -103,7 +117,7 @@ def register_crm_feed(app, store, vault, snapshot, category, authorized, active)
                 stamp = row.get("observed_at") or base
                 if ident not in rows or stamp >= rows[ident][0]:
                     rows[ident] = (stamp, row, owner, ident in saved_details)
-        return rows, checked, pending_ids
+        return rows, checked, pending_ids, ft_pending
 
     def current_directory():
         nonlocal cached, expires
@@ -127,7 +141,7 @@ def register_crm_feed(app, store, vault, snapshot, category, authorized, active)
             return jsonify(error="Page invalide"), 400
         page = int(page)
         status_only = request.path.endswith("/status")
-        rows, checked, pending_ids = current_directory()
+        rows, checked, pending_ids, ft_pending = current_directory()
         if checked is None:
             return jsonify(error="Aucune liste EDOF synchronisée"), 503
         if status_only:
@@ -158,6 +172,11 @@ def register_crm_feed(app, store, vault, snapshot, category, authorized, active)
             ids = [ident for ident in ids if ident in pending_ids and category(rows[ident][1]) == "request"]
         size = 100
         items = [export(i) for i in ids[(page-1)*size:page*size]]
-        return jsonify(items=items), 200, {"X-Current-Page": str(page), "X-Item-Per-Page": str(size),
+        extra = {}
+        if (request.args.get("scope") == "requests" and page == 1
+                and request.args.get("include_ft") == "1" and ft_pending is not None):
+            # Complete FT list, independent of pagination of newly filed requests.
+            extra["ft_pending"] = {"total": len(ft_pending), "folders": ft_pending}
+        return jsonify(items=items, **extra), 200, {"X-Current-Page": str(page), "X-Item-Per-Page": str(size),
                                           "X-Total-Count": str(len(ids))}
     app.register_blueprint(bp)

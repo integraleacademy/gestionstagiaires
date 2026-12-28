@@ -81,6 +81,43 @@ def test_requests_match_dashboard_even_with_stale_account_and_repeated_candidate
     assert "100001" in {r["externalId"] for r in all_folders}
 
 
+def test_ft_feed_matches_dashboard_instead_of_contact_or_cpf_queue(monkeypatch):
+    import datetime as dt
+    from integrale_edof_dashboard import dashboard_rows
+
+    def row(number, **fields):
+        return dict({"folder_id": number, "state": "validated", "first_name": "Test",
+                     "last_name": "Exemple", "email": "private@example.test"}, **fields)
+
+    old = {"checked": 90, "pending_checked": 300, "rows": {"100000": row("100000", ft_pending=True)}}
+    current = {"checked": 100, "rows": {
+        "100001": row("100001"),
+        "100002": row("100002", ft_pending=True),
+        "100003": row("100003", state="pendingFranceTravail"),
+        "100004": row("100004", ft_refused=True),
+        "100005": row("100005", state="cancelled", ft_pending=True),
+    }}
+    snapshots = {"a": current, "z": old}
+    app, private = Flask(__name__), Mock()
+    private.get.return_value = {}
+    monkeypatch.setattr(feed, "snapshot_owners", lambda _: snapshots)
+    monkeypatch.setattr(feed, "observed_rows", lambda store, owner, snapshot: snapshot["rows"])
+    monkeypatch.setattr(feed.details, "known_details", lambda vault, owner: set())
+    feed.register_crm_feed(app, Mock(connector_key="ok"), lambda: private, snapshots.get,
+                           category, lambda f: f, lambda: True)
+    client = app.test_client()
+    url = "/api/integrations/crm/integrale-edof/dossiers?scope=requests"
+    assert "ft_pending" not in client.get(url).json
+    response = client.get(url + "&include_ft=1")
+    assert response.json["items"] == [] and response.headers["X-Total-Count"] == "0"
+    pending = response.json["ft_pending"]
+    rows, counts = dashboard_rows(current, {}, {}, dt.datetime.now(dt.timezone.utc))
+    assert pending["total"] == counts["ft"] == 2
+    assert {r["folder_id"] for r in pending["folders"]} == {r["folder_id"] for r in rows if "ft" in r["tags"]}
+    assert b"private@example.test" not in response.data
+    assert "ft_pending" not in client.get(url + "&include_ft=1&page=2").json
+
+
 def test_crm_transfer_signs_native_body_and_checks_receipt(monkeypatch):
     import hmac
     import integrale_edof_crm_delivery as delivery
