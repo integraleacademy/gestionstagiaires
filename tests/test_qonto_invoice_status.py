@@ -564,26 +564,24 @@ class QontoInvoiceStatusTests(unittest.TestCase):
         with open(template, encoding="utf-8") as fh:
             source = fh.read()
 
-        self.assertIn("const statLines=lines;const notGenerated=statLines.filter(l=>!hasInvoice(l)), total=notGenerated.reduce", source)
-        self.assertIn("['Total à facturer',fmtMoney(total)]", source)
+        overview = (Path(__file__).resolve().parents[1] / "static/js/billing-overview.js").read_text(encoding="utf-8")
+        self.assertIn("js/billing-overview.js", source)
+        self.assertIn("BillingOverview.groupInvoices(", source)
+        self.assertIn("BillingOverview.summarize(", source)
+        self.assertIn("data-invoice-key", source)
+        self.assertIn("data-stat-filter", source)
+        self.assertIn("activeBillingStatFilter", source)
+        # External invoices have their own category, separate from work still to issue.
+        self.assertIn("function classify(", overview)
+        self.assertLess(overview.index("return result('external',"), overview.index("return result('prepare',"))
+        for category in ("prepare", "external", "issues", "scheduled", "waiting", "settled", "cancelled"):
+            self.assertRegex(overview, rf"\b{category}\b")
         self.assertNotIn("Montant non généré", source)
-        self.assertIn("['Cas spécifique',specificCases.length]", source)
-        self.assertIn("['Factures en attente de paiement',toPay.length]", source)
-        self.assertIn("['Factures payées',paid.length]", source)
-        self.assertIn("['Factures partiellement payées',partiallyPaid.length]", source)
-        self.assertLess(
-            source.index("['partially_paid','Factures partiellement payées'"),
-            source.index("['paid','Factures payées'"),
-        )
-        self.assertIn("['Factures annulées',cancelled.length]", source)
-        self.assertIn("['all','Tous les dossiers',statLines.length,fmtMoney(allAmount)]", source)
-        self.assertIn("['external_generated','Factures générées ailleurs',externalGenerated.length", source)
-        self.assertIn("if(nextFilter==='external_generated')$('invoiceFilter').value='external_generated'", source)
-        self.assertIn("filter==='all'||activeBillingStatFilter===filter", source)
-        self.assertIn("if(nextFilter==='partially_paid')$('paymentFilter').value='partially_paid'", source)
-        self.assertIn("if(nextFilter==='cancelled')$('invoiceFilter').value='cancelled'", source)
+        for field in ("invoiceFilter", "paymentFilter", "specificFilter", "scheduleFilter"):
+            self.assertIn(f'id="{field}"', source)
+        for status in ("external_generated", "cancelled", "unpaid", "partially_paid", "paid", "control"):
+            self.assertIn(f'value="{status}"', source)
         self.assertIn('<option value="paid_or_partially_paid">Payée ou partielle</option>', source)
-        self.assertIn("['Factures à contrôler',control.length]", source)
         self.assertIn("['a_controler','to_control','needs_review','pending_review']", source)
         self.assertIn("(!knownInvoiceStatuses.includes(invoiceStatus))", source)
         self.assertIn("['canceled','void','voided']", source)

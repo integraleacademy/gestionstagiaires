@@ -1,0 +1,148 @@
+// One primary follow-up status per document. Auxiliary tags never add invoices.
+(function (root) {
+  'use strict';
+  const schedules = typeof module !== 'undefined' && module.exports
+    ? require('./billing-schedule-status.js') : root.BillingSchedule;
+  const labels = {
+    detached:'Pièce hors de la liste de facturation', amount:'Écart de montant',
+    credit:'Avoir à confirmer', receipt:'Règlement sur pièce annulée',
+    duplicate:'Facture liée plusieurs fois', funding:'Financement à vérifier'
+  };
+  const clean = s => String(s ?? '').trim().toUpperCase();
+  const numberOf = l => clean(l.qontoInvoiceNumber);
+  const pair = l => JSON.stringify([l.sessionId || '', l.traineeId || l.studentId || '']);
+  const amount = l => Math.round(Number(l.amountTTC ?? l.amount ?? 0)*100);
+  const categories = ['issues','scheduled','prepare','settled','waiting','external','cancelled'];
+  const priorities = ['missing','partial','excess','uncertain','duplicate','amount','credit','receipt','funding','sync','cpf'];
+  const statusText = {
+    missing:'Sans paiement prévu', partial:'Solde non couvert', excess:'Trop programmé',
+    uncertain:'Échéancier à vérifier', covered:'Échéancier couvert', pending:'En traitement',
+    sync:'Données à vérifier', cpf:'Paiement CPF inconnu', ...labels
+  };
+
+  function classify(line, facts, signals = [], today) {
+    const {invoice, payment, control, external, cpf, exists, cancelled, p} = facts;
+    const registration = !!line.registrationCancelled;
+    const open = !registration && !cancelled && !external && exists && !line.cpfPaymentUnknown &&
+      ['sent','finalized','paid','generated'].includes(invoice) && !control;
+    const due = open ? p.remaining_amount_cents : null;
+    const plan = !cpf && ((!external && exists) || registration || cancelled) ? schedules.evaluate(line, due ?? 0, today) : null;
+    const problems = new Map();
+    function issue(code, message) {
+      if (!problems.has(code)) problems.set(code, message || statusText[code]);
+    }
+    const result = (key, title, detail) => ({
+      key, title, detail, plan, due, open, issues:Array.from(problems,([code,message])=>({code,message}))
+    });
+    for (const signal of signals) {
+      if (labels[signal.kind]) issue(signal.kind, labels[signal.kind]);
+    }
+    if (!registration && !cancelled) {
+      if (line.fundingConflict || line.fundingReview) issue('funding','Vérifier la répartition des financements.');
+      if (line.creditNoteStatus === 'requested' && !line.qontoCreditNoteId) issue('credit','Émission de l’avoir à confirmer.');
+      if (control || (exists && !external && invoice==='not_invoiced')) issue('sync',line.syncWarning || 'Contrôler la pièce dans Qonto.');
+      if (line.cpfPaymentUnknown) issue('cpf','Le paiement WEDOF reste à confirmer.');
+      if (open && (!Number.isSafeInteger(due) || !Number.isSafeInteger(p.paid_amount_cents) ||
+          p.paid_amount_cents < 0 || p.paid_amount_cents > p.total_amount_cents ||
+          (amount(line)>0 && p.total_amount_cents!==amount(line)) ||
+          Math.abs(due+p.paid_amount_cents-p.total_amount_cents)>=10)) {
+        issue('amount','Vérifier les montants de la facture et de la fiche.');
+      }
+      if (open && due > 0 && plan && !['covered','pending'].includes(plan.state)) issue(plan.state, plan.reason);
+    }
+    if (cancelled && p.paid_amount_cents > 0 && !external) issue('receipt');
+    if ((registration || cancelled || (open && due===0)) && plan && plan.items.length) {
+      issue('excess',registration || cancelled ? 'Un ordre reste prévu après annulation.' : 'Un ordre reste prévu sur une facture soldée.');
+    }
+    if (problems.size) {
+      const first=priorities.find(code=>problems.has(code)) || problems.keys().next().value;
+      return {...result('issues',statusText[first],problems.get(first)),primary:first};
+    }
+    if (cancelled || registration) return result('cancelled',registration?'Inscription annulée':'Facture annulée','Hors encaissements attendus');
+    if (external) return result('external','Hors logiciel','Paiement suivi à part');
+    if (!exists || invoice==='draft') return result('prepare',invoice==='draft'?'À finaliser':'À facturer',invoice==='draft'?'Brouillon créé':'Facture à générer');
+    if (payment==='paid' || (open && due===0)) return result('settled','Soldée','Aucun solde restant');
+    if (cpf) return result('waiting','En attente CPF','Paiement via la Caisse des Dépôts');
+    if (plan && ['covered','pending'].includes(plan.state)) return result('scheduled',statusText[plan.state],'Les échéances couvrent la totalité du solde.');
+    issue('sync');
+    return {...result('issues',statusText.sync,'Contrôler le statut de la facture.'),primary:'sync'};
+  }
+
+  // Group before filtering: an allocation conflict must survive a search for
+  // a single trainee. Use stable Qonto identifiers, never names or amounts.
+  function groupInvoices(lines, factsFor, reviews = [], today) {
+    const index = new Map(), unmatched = [], groups = [];
+    const keyOf = (l,i) => {
+      const id = clean(l.qontoInvoiceId || l.qontoDraftId);
+      const n = numberOf(l);
+      if (id) return 'id:'+id;
+      if (n && /\d/.test(n)) return 'number:'+n;
+      return 'row:'+(l.id || i);
+    };
+    const numberKeys = new Map();
+    lines.forEach((l,i)=>{
+      const n=numberOf(l);
+      if (n && /\d/.test(n) && (l.qontoInvoiceId || l.qontoDraftId)) {
+        if (!numberKeys.has(n)) numberKeys.set(n,new Set());
+        numberKeys.get(n).add(keyOf(l,i));
+      }
+    });
+    lines.forEach((l,i)=>{
+      const known=numberKeys.get(numberOf(l));
+      const key=known?.size===1 ? [...known][0] : keyOf(l,i);
+      if (!index.has(key)) {
+        const group={key,members:[],signals:[],order:i};
+        index.set(key,group);groups.push(group);
+      }
+      const g=index.get(key);
+      g.members.push(l);
+      if (known?.size>1) g.signals.push({kind:'duplicate'});
+    });
+    for (const review of reviews) {
+      const hit = review.kind==='detached' ? [] : groups.filter(g=>g.members.some(l=>{
+        if (!review.traineeId || pair(l)!==pair(review)) return false;
+        return review.kind==='funding' || (review.number && clean(review.number)===numberOf(l)) ||
+          (!review.number && review.kind!=='funding' && (l.qontoInvoiceId || l.qontoDraftId));
+      }));
+      if (hit.length===1 || (hit.length && review.kind==='funding')) hit.forEach(g=>g.signals.push(review));
+      else unmatched.push(review);
+    }
+    for (const g of groups) {
+      g.line=g.members.find(l=>!l.registrationCancelled) || g.members[0];
+      g.facts=factsFor(g.line);
+      g.conflict = g.members.length>1 || g.signals.some(r=>r.kind==='duplicate');
+      if (g.conflict) g.signals.unshift({kind:'duplicate'});
+      g.follow=g.conflict ? {
+        key:'issues', primary:'duplicate', title:labels.duplicate,
+        detail:'Contrôler le rattachement de la pièce avant de comptabiliser le règlement.',
+        plan:null, due:null, open:false,
+        issues:[...new Set(g.signals.map(s=>s.kind))].map(code=>({code,message:labels[code]}))
+      } : classify(g.line,g.facts,g.signals,today);
+      g.registrationCancelled=g.members.every(l=>l.registrationCancelled);
+      // A single document may appear against multiple dossiers. Don't
+      // attribute the receipt to any of them or sum conflicting totals.
+      g.cents = g.conflict || g.registrationCancelled || g.facts.cancelled ? null : amount(g.line);
+      if (!Number.isSafeInteger(g.cents)) g.cents=null;
+    }
+    return {groups,unmatched};
+  }
+
+  function summarize(groups) {
+    const stats=Object.fromEntries(categories.map(key=>[key,{count:0,cents:0,known:0}]));
+    let total=0;
+    for (const g of groups) {
+      const key=g.follow.key, bucket=stats[key];
+      bucket.count++;
+      if (g.cents==null) continue;
+      total+=g.cents;
+      const sum=key==='settled'?g.facts.p.paid_amount_cents:
+        ['issues','waiting','scheduled'].includes(key)?g.follow.due:g.cents;
+      if (Number.isSafeInteger(sum)) {bucket.cents+=sum;bucket.known++;}
+    }
+    return {stats,total,count:groups.length};
+  }
+
+  const api={classify,groupInvoices,summarize,categories,labels,statusText,priorities};
+  if(typeof module!=='undefined' && module.exports) module.exports=api;
+  else root.BillingOverview=api;
+})(typeof window!=='undefined'?window:globalThis);
