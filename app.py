@@ -27265,6 +27265,11 @@ def _session_financial_report(
                 total_cents = int(invoice.get("total_amount_cents") or total_cents)
                 remaining_cents = int(invoice.get("remaining_amount_cents") or max(total_cents - paid_cents, 0))
                 payment_status = str(invoice.get("payment_status") or line.get("paymentStatus") or "unpaid")
+                cash = int(line.get("cashAppliedCents") or 0)
+                if financer_type == "PERSONNEL" and 0 < cash <= total_cents - paid_cents:
+                    paid_cents += cash
+                    remaining_cents = _payment_due_cents(total_cents - paid_cents)
+                    payment_status = _tracked_payment_status(total_cents, paid_cents)
                 row_paid_cents += paid_cents
             elif external:
                 row_has_unknown_payment = True
@@ -43507,9 +43512,72 @@ def _installment_rejection_is_treated(installment: Dict[str, Any]) -> bool:
     return bool(installment.get('rejection_treated') or installment.get('rejection_treated_at'))
 
 
+def _sepa_projection_ids(rows):
+    """Match only calendar copies of an actual collection on this billing line.
+
+    A completed subscription is also expanded on its original calendar. When
+    the bank changed the presentation date, that occurrence can survive next
+    to the actual payment or return. Never collapse two bank collection IDs,
+    or infer a match from an amount or a mandate alone.
+    """
+    confirmed = {}
+    for row in rows:
+        sid = row.get('qonto_direct_debit_subscription_id')
+        if not sid or not row.get('qonto_direct_debit_collection_id'):
+            continue
+        key = (sid, money_value_to_cents(row.get('amount') or 0))
+        confirmed.setdefault(key, []).append(row)
+    shadow = set()
+    for row in rows:
+        status = str(row.get('status') or '').lower()
+        calendar_copy = (status == 'scheduled' and str(row.get('qonto_subscription_status') or '').lower()
+                         in QONTO_PAID_COLLECTION_STATUSES)
+        if (row.get('qonto_direct_debit_collection_id') or row.get('manual_tracking_entry')
+                or row.get('qonto_attachment') or row.get('tracking_pending_qonto')
+                or (status not in QONTO_PAID_COLLECTION_STATUSES and not calendar_copy)):
+            continue
+        key = (row.get('qonto_direct_debit_subscription_id'), money_value_to_cents(row.get('amount') or 0))
+        for actual in confirmed.get(key, ()):
+            scheduled = _parse_date_safe(str(row.get('due_date') or row.get('date') or '')[:10])
+            presented = _parse_date_safe(str(actual.get('due_date') or actual.get('date') or '')[:10])
+            slot = _positive_installment_int(row.get('schedule_index'))
+            bank_slot = _positive_installment_int(actual.get('schedule_index'))
+            occurrence = _positive_installment_int(row.get('qonto_subscription_occurrence'))
+            bank_occurrence = _positive_installment_int(actual.get('qonto_subscription_occurrence'))
+            if ((slot and bank_slot and slot != bank_slot)
+                    or (occurrence and bank_occurrence and occurrence != bank_occurrence)):
+                continue
+            same_slot = slot and slot == bank_slot
+            same_occurrence = occurrence and occurrence == bank_occurrence
+            same_reference = row.get('reference') and row.get('reference') == actual.get('reference')
+            ref_slot, _, _ = _qonto_reference_schedule_position(row.get('reference'))
+            close_dates = scheduled and presented and abs((presented - scheduled).days) <= 14
+            if (same_slot or same_occurrence or (scheduled and scheduled == presented)
+                    or (close_dates and same_reference and ref_slot)):
+                shadow.add(id(row))
+                break
+    return shadow
+
+
+def _mark_sepa_projections(rows):
+    """Retain the original dates and row indices for audit and future updates."""
+    shadow = _sepa_projection_ids(rows)
+    changed = False
+    for row in rows:
+        if id(row) in shadow and not row.get('qonto_projection_only'):
+            row['qonto_projection_only'] = True
+            changed = True
+        elif row.get('qonto_projection_only') and row.get('qonto_direct_debit_collection_id'):
+            # A second, independently identified bank transaction is real.
+            row.pop('qonto_projection_only')
+            changed = True
+    return changed
+
+
 def _installment_counts_toward_schedule(installment: Dict[str, Any]) -> bool:
     return not bool(
-        installment.get('excluded_from_schedule_totals')
+        (installment.get('qonto_projection_only') and not installment.get('qonto_direct_debit_collection_id'))
+        or installment.get('excluded_from_schedule_totals')
         or installment.get('tracking_removed_at')
         or _installment_rejection_is_treated(installment)
     )
@@ -43592,8 +43660,9 @@ def _effective_sepa_installments(line: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Return one current row per contractual instalment position."""
     installments = _sepa_installments(line)
     by_position: Dict[int, List[Tuple[int, Dict[str, Any]]]] = {}
+    shadow = _sepa_projection_ids(installments)
     for order, item in enumerate(installments, start=1):
-        if not _installment_counts_toward_schedule(item):
+        if id(item) in shadow or not _installment_counts_toward_schedule(item):
             continue
         position = _installment_schedule_position(item, order)
         by_position.setdefault(position, []).append((order, item))
@@ -43608,7 +43677,11 @@ def _paid_sepa_collections(line: Dict[str, Any], returned_collections=None) -> L
     if returned_collections is None:
         returned_collections = _qonto_returned_collections(line)
     rows = {}
-    for order, item in enumerate(_sepa_installments(line)):
+    installments = _sepa_installments(line)
+    shadow = _sepa_projection_ids(installments)
+    for order, item in enumerate(installments):
+        if id(item) in shadow:
+            continue
         collection_id = str(item.get('qonto_direct_debit_collection_id') or '')
         subscription_id = str(item.get('qonto_direct_debit_subscription_id') or '')
         key = ('collection', collection_id) if collection_id else (
@@ -43650,6 +43723,8 @@ def _sepa_schedule_total(line: Dict[str, Any], installments: Optional[List[Dict[
     if override.get('enabled') and override.get('source') in {'inline_schedule', 'qonto_attachment'}:
         return len(_effective_sepa_installments(line))
     installments = installments if installments is not None else _sepa_installments(line)
+    if any(item.get('qonto_projection_only') for item in installments):
+        return len(_effective_sepa_installments(line))
     if (any(item.get('qonto_schedule_bounded') for item in installments)
             and all(item.get('qonto_direct_debit_subscription_id') and not item.get('is_rejection_retry')
                     for item in installments)):
@@ -43836,6 +43911,7 @@ def _mark_line_qonto_rejection_notifications_treated(data: Dict[str, Any], line:
 
 def _sync_sepa_aliases(line: Dict[str, Any]) -> None:
     installments = _sepa_installments(line)
+    _mark_sepa_projections(installments)
     # The SEPA persistence model uses ``due_date`` while the billing API and
     # its clients historically expose ``date``.  Keep both aliases populated
     # so a signed mandate immediately shows its upcoming collections instead
@@ -44069,6 +44145,11 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
             # a single "subscription" row.
             current = dict(history.get(due_date, {}))
             status = subscription_status
+            # A completed series cannot prove that each projected occurrence
+            # was paid. Retain the single historical one-off compatibility path.
+            if (status in QONTO_PAID_COLLECTION_STATUSES and len(dates) > 1
+                    and not current.get('qonto_direct_debit_collection_id')):
+                status = 'scheduled'
             if offset and status in {'failed', 'returned', 'refunded'}:
                 status = 'scheduled'
             if (current.get('qonto_direct_debit_collection_id')
@@ -44305,6 +44386,7 @@ def _repair_sepa_schedule_slot_totals(line: Dict[str, Any]) -> bool:
 def _repair_logged_qonto_rejection_retries(data: Dict[str, Any], lines: List[Dict[str, Any]]) -> int:
     """Repair historical retry persistence and logical schedule totals."""
     repaired = 0
+    recalculated = 0
     changed = False
     for line in lines:
         line_changed = False
@@ -44339,6 +44421,11 @@ def _repair_logged_qonto_rejection_retries(data: Dict[str, Any], lines: List[Dic
                     repaired += added
                     line_changed = True
 
+        if line.pop('_projectionsRebuilt', False):
+            recalculated += 1
+            _billing_log(line, 'Échéancier rapproché des prélèvements réels', 'success',
+                         'Prévisions en double exclues du calcul sans opération bancaire.', mandate_id)
+            line_changed = True
         if _repair_sepa_schedule_slot_totals(line):
             _billing_log(
                 line, 'Comptage des mensualités corrigé', 'success',
@@ -44351,6 +44438,8 @@ def _repair_logged_qonto_rejection_retries(data: Dict[str, Any], lines: List[Dic
             changed = True
     if changed:
         save_data(data)
+        if recalculated:
+            app.logger.warning('SEPA_CALENDAR_RECONCILED lines_checked=%d corrected=%d', len(lines), recalculated)
     return repaired
 
 
@@ -45366,9 +45455,23 @@ def buildBillingLinesFromSessions(
             item_start = course["date_start"] if course else start.isoformat()
             item_end = course["date_end"] if course else (end or start).isoformat()
             item_exam = "" if course else _session_get(sess, "exam_date", "") or ""
+            start_index = len(out)
             for financing, line_id, stored in _trainee_billing_sources(session_id, trainee, existing, cpf_by_trainee, split_financings):
                 trainee_id = str(trainee['id'])
                 persisted = dict(stored)
+                # Rebuild the derived schedule on a detached copy. Keep the
+                # stored snapshot intact for concurrent-save conflict checks.
+                projections_rebuilt = False
+                if persisted.get('directDebitInstallments') or persisted.get('sepa_payment_plan'):
+                    for field in ('directDebitInstallments', 'sepa_payment_plan'):
+                        if field in persisted:
+                            persisted[field] = copy.deepcopy(persisted[field])
+                    projections_rebuilt = _mark_sepa_projections(_sepa_installments(persisted))
+                    if projections_rebuilt:
+                        _sync_sepa_aliases(persisted)
+                        # Avoid manufacturing a write timestamp on a read. The
+                        # background worker compares snapshots before saving.
+                        persisted['sepa_payment_plan']['updated_at'] = (stored.get('sepa_payment_plan') or {}).get('updated_at')
                 legacy_inv = {} if financing.get("invoicePartIndex") else _legacy_trainee_qonto_invoice_candidate(trainee, financing, persisted)
                 if legacy_inv:
                     legacy_status = _normalize_billing_invoice_status(legacy_inv.get('qonto_invoice_status') or ('draft' if legacy_inv.get('qonto_invoice_id') else 'not_invoiced'))
@@ -45552,7 +45655,12 @@ def buildBillingLinesFromSessions(
                 line['qontoCollectedAmountCents'] = sum(money_value_to_cents(row.get('amount') or 0) for row in _paid_sepa_collections(line))
                 line['mandateAvailableCents'] = _mandate_available_cents(line)
                 line['nextDirectDebitDate'] = _next_direct_debit_date(line)
+                if projections_rebuilt and not line['registrationCancelled'] and _financial_status(line) not in {
+                    'cancelled', 'canceled', 'deleted', 'control', 'draft'
+                }:
+                    line['_projectionsRebuilt'] = True
                 out.append(line)
+            _annotate_cash_display(trainee, out[start_index:])
     return out
 
 
@@ -45882,6 +45990,41 @@ def _tracked_payment_status(total_cents: int, paid_cents: int) -> str:
     return 'partially_paid' if paid_cents > 0 else 'unpaid'
 
 
+def _trainee_cash_paid_cents(trainee):
+    if not trainee.get('cash_payment_enabled'):
+        return 0
+    target = money_value_to_cents(trainee.get('cash_payment_amount') or 0)
+    if trainee.get('cash_payment_settled') and target > 0:
+        return target
+    received = sum(
+        money_value_to_cents(item.get('amount') or 0)
+        for item in (trainee.get('cash_payment_installments') or [])
+        if isinstance(item, dict)
+    )
+    return min(received, target) if target > 0 else received
+
+
+def _annotate_cash_display(trainee, lines):
+    """Allocate recorded cash once, only on an unambiguous mixed personal invoice."""
+    cash = _trainee_cash_paid_cents(trainee)
+    if cash <= 0:
+        return
+    personal = [line for line in lines if line.get('financingType') == 'PERSONNEL'
+                and _financial_status(line) not in {'cancelled', 'canceled', 'deleted'}]
+    if len(personal) != 1:
+        return
+    line = personal[0]
+    if (line.get('registrationCancelled') or line.get('invoicePartIndex') or line.get('fundingConflict')
+            or not line.get('qontoInvoiceId') or _financial_status(line) not in {'finalized', 'sent', 'paid'}):
+        return
+    invoice = line.get('qonto_invoice') or {}
+    total = int(invoice.get('total_amount_cents') or 0)
+    paid = int(invoice.get('paid_amount_cents') or 0)
+    if (total == money_value_to_cents(trainee.get('personal_amount') or 0)
+            and 0 < paid == _bank_line_paid_cents(line) and paid + cash <= total):
+        line['cashAppliedCents'] = cash
+
+
 def calculate_trainee_financial_summary(
     trainee: Dict[str, Any],
     lines: Optional[List[Dict[str, Any]]] = None,
@@ -45915,7 +46058,6 @@ def calculate_trainee_financial_summary(
     invoiced_total_cents = 0
     qonto_paid_total_cents = 0
     manual_paid_total_cents = 0
-    cash_paid_total_cents = 0
     qonto_payment_entries: List[Dict[str, Any]] = []
     cpf_invoice_entries: List[Dict[str, Any]] = []
     linked_invoice_ids = {str(l.get('qontoInvoiceId') or l.get('qontoDraftId') or '') for l in lines if l.get('qontoInvoiceId') or l.get('qontoDraftId')}
@@ -45938,19 +46080,8 @@ def calculate_trainee_financial_summary(
     # billing line.  Include them in the same centralized rollup returned to
     # the trainee finance widget, otherwise its server summary overwrites the
     # correct client-side cash total with zero.
-    if bool(trainee.get('cash_payment_enabled')):
-        cash_target_cents = money_value_to_cents(trainee.get('cash_payment_amount') or 0)
-        installment_cents = sum(
-            money_value_to_cents(item.get('amount') or 0)
-            for item in (trainee.get('cash_payment_installments') or [])
-            if isinstance(item, dict)
-        )
-        if bool(trainee.get('cash_payment_settled')) and cash_target_cents > 0:
-            cash_paid_total_cents = cash_target_cents
-        elif cash_target_cents > 0:
-            cash_paid_total_cents = min(installment_cents, cash_target_cents)
-        else:
-            cash_paid_total_cents = installment_cents
+    cash_paid_total_cents = _trainee_cash_paid_cents(trainee)
+    if cash_paid_total_cents:
         manual_paid_total_cents += cash_paid_total_cents
         by_financer['PERSONNEL']['paid_amount_cents'] += cash_paid_total_cents
 

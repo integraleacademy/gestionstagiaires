@@ -1748,7 +1748,7 @@ function updateDocsRelanceState(status, plannedDateIso){
   function installmentDate(installment){return String(installment?.date||installment?.due_date||'').slice(0,10);}
   function installmentIsRejected(installment){return ['failed','returned','rejected','refunded','declined'].includes(String(installment?.status||'').toLowerCase());}
   function installmentRejectionTreated(installment){return Boolean(installment?.rejection_treated||installment?.rejection_treated_at);}
-  function installmentCountsTowardSchedule(installment){return !installment?.tracking_removed_at&&!installment?.excluded_from_schedule_totals&&!installmentRejectionTreated(installment);}
+  function installmentCountsTowardSchedule(installment){return !installment?.qonto_projection_only&&!installment?.tracking_removed_at&&!installment?.excluded_from_schedule_totals&&!installmentRejectionTreated(installment);}
   function installmentSchedulePosition(installment,fallback=1){const value=Number(installment?.schedule_index||installment?.index||fallback);return Number.isFinite(value)&&value>0?value:fallback;}
   function installmentAttemptTime(installment){return String(installment?.created_at||installment?.reprogrammed_at||installment?.updated_at||'');}
   function installmentAttemptAuthority(installment){const status=String(installment?.status||'').toLowerCase();if(['completed','paid','succeeded','success'].includes(status))return 4;if(installmentIsRejected(installment))return 3;if(['cancelled','canceled'].includes(status))return 2;return 1;}
@@ -1756,7 +1756,7 @@ function updateDocsRelanceState(status, plannedDateIso){
   function currentInstallmentForSlot(candidates){const attempts=new Map();candidates.forEach(({item,order})=>{const subscription=String(item?.qonto_direct_debit_subscription_id||''),key=subscription?`qonto:${subscription}`:`row:${order}`,current=attempts.get(key),candidateRank=[installmentAttemptAuthority(item),Number(Boolean(item?.qonto_direct_debit_collection_id)),String(item?.updated_at||''),order],currentRank=current?[installmentAttemptAuthority(current.item),Number(Boolean(current.item?.qonto_direct_debit_collection_id)),String(current.item?.updated_at||''),current.order]:null;if(!current||installmentRankAfter(candidateRank,currentRank))attempts.set(key,{item,order});});const rows=[...attempts.values()],paid=rows.filter(({item})=>['completed','paid','succeeded','success'].includes(String(item?.status||'').toLowerCase())),pool=paid.length?paid:rows;return pool.sort((a,b)=>installmentAttemptTime(a.item).localeCompare(installmentAttemptTime(b.item))||a.order-b.order).at(-1)?.item;}
   function logicalInstallmentsForLine(line){const items=Array.isArray(line?.directDebitInstallments)?line.directDebitInstallments:[],slots=new Map();items.forEach((item,index)=>{if(!installmentCountsTowardSchedule(item))return;const position=installmentSchedulePosition(item,index+1);if(!slots.has(position))slots.set(position,[]);slots.get(position).push({item,order:index+1});});return [...slots.entries()].sort((a,b)=>a[0]-b[0]).map(([,candidates])=>currentInstallmentForSlot(candidates)).filter(Boolean);}
   function installmentScheduleTotal(line,items=Array.isArray(line?.directDebitInstallments)?line.directDebitInstallments:[]){
-    if(line?.financial_tracking_override?.source==='inline_schedule' ||
+    if(line?.financial_tracking_override?.source==='inline_schedule' || items.some(row=>row.qonto_projection_only) ||
        (items.some(row=>row.qonto_schedule_bounded) && items.every(row=>row.qonto_direct_debit_subscription_id && !row.is_rejection_retry))){
       return logicalInstallmentsForLine(line).length;
     }
@@ -1982,7 +1982,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
   // The payment plan is persisted while the mandate is awaiting signature so
   // subscriptions can be created afterwards.  It must not be presented as a
   // programmed debit schedule until Qonto confirms the mandate.
-  function allInstallments(lines){return lines.flatMap(l=>{if(!lineHasValidatedMandate(l)&&l?.financial_tracking_override?.source!=='inline_schedule')return [];const context=installmentScheduleContext(l);return context.items.map((it,i)=>({...it,line:l,sourceIndex:i,index:installmentSchedulePosition(it,i+1),total:context.total,isCurrentScheduleAttempt:context.current.has(it)}));});}
+  function allInstallments(lines){return lines.flatMap(l=>{if(!lineHasValidatedMandate(l)&&l?.financial_tracking_override?.source!=='inline_schedule')return [];const context=installmentScheduleContext(l);return context.items.map((it,i)=>({...it,line:l,sourceIndex:i,index:installmentSchedulePosition(it,i+1),total:context.total,isCurrentScheduleAttempt:context.current.has(it)})).filter(item=>!item.qonto_projection_only);});}
   function statusFromRatio(value,total,labels){if(total<=0)return [labels.none,'gray'];if(value<=0)return [labels.zero,'gray'];if(value<total)return [labels.partial,'orange'];if(value===total)return [labels.done,'green'];return [labels.over,'red'];}
   function paymentBadge(paid, planned, emptyLabel){
     const paidCents = Math.round(paid * 100);
@@ -2735,6 +2735,7 @@ function modalMessage(text,type='error'){const msg=document.getElementById('moda
       const saved=line.directDebitInstallments || [];
       const items=saved.length || bankSnapshot ? saved : (line.initialDebitSchedule || []);
       for (const [index,item] of items.entries()) {
+        if (item.qonto_projection_only) continue;
         const cid=item.qonto_direct_debit_collection_id, sid=item.qonto_direct_debit_subscription_id;
         const state=bankStates[item.qonto_collection_status_raw || item.status || 'scheduled'];
         const terminal=Boolean(state && ['green','red','gray'].includes(state[1]));

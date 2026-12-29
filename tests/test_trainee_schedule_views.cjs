@@ -266,3 +266,16 @@ test('read-only coverage modal never offers a confirmation when Qonto already co
   assert.match(source,/Actualiser et revérifier Qonto/);
   assert.match(source,/bankChecked=0/);
 });
+
+test('a calendar projection is not a second payment in history',()=>{
+  const ctx=ui();
+  ctx.currentLines=[{id:'L',financingType:'PERSONNEL',directDebitInstallments:[
+    {date:'2026-08-13',amount:380,status:'completed',qonto_projection_only:true},
+    {date:'2026-08-14',amount:380,status:'completed',qonto_direct_debit_collection_id:'receipt'}]}];
+  ctx.bankSnapshot={checked_at:'2026-11-07',upcoming:[],history:[
+    {id:'receipt',date:'2026-08-14',transaction_date:'2026-08-18',amount_cents:38000,status:'completed'}]};
+  ctx.scheduleView='history';
+  const html=ctx.scheduleReadView(finance(ctx),true);
+  assert.match(html,/2026-08-18/);
+  assert.doesNotMatch(html,/2026-08-13/);
+});
