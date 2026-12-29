@@ -26932,6 +26932,8 @@ def _next_direct_debit_date(
         # debit exists. Local edits/deletions never cancel a real bank order.
         if not (subscription_id or collection_id):
             continue
+        if not collection_id and installment.get("qonto_projection_only"):
+            continue
         raw_date = str(
             installment.get("qonto_original_due_date")
             if installment.get("tracking_pending_qonto")
@@ -26969,7 +26971,7 @@ def _next_direct_debit_date(
         }:
             continue
         if (
-            not row["collection"] and row["subscription_status"] in {
+            not row["collection"] and row["subscription_status"] in QONTO_PAID_COLLECTION_STATUSES | {
                 "cancelled", "canceled", "deleted", "expired", "suspended",
                 "pending_mandate_signature", "pending_signature",
             }
@@ -43544,26 +43546,90 @@ def _sepa_projection_ids(rows):
             bank_slot = _positive_installment_int(actual.get('schedule_index'))
             occurrence = _positive_installment_int(row.get('qonto_subscription_occurrence'))
             bank_occurrence = _positive_installment_int(actual.get('qonto_subscription_occurrence'))
-            if ((slot and bank_slot and slot != bank_slot)
-                    or (occurrence and bank_occurrence and occurrence != bank_occurrence)):
+            if occurrence and bank_occurrence and occurrence != bank_occurrence:
                 continue
             same_slot = slot and slot == bank_slot
             same_occurrence = occurrence and occurrence == bank_occurrence
             same_reference = row.get('reference') and row.get('reference') == actual.get('reference')
             ref_slot, _, _ = _qonto_reference_schedule_position(row.get('reference'))
             close_dates = scheduled and presented and abs((presented - scheduled).days) <= 14
-            if (same_slot or same_occurrence or (scheduled and scheduled == presented)
-                    or (close_dates and same_reference and ref_slot)):
+            # Cleanup of cancelled orders used to renumber every survivor
+            # chronologically, including calendar copies. Only a matching
+            # numbered reference on nearby dates can override that numbering.
+            numbered_copy = close_dates and same_reference and ref_slot
+            if slot and bank_slot and slot != bank_slot and not numbered_copy:
+                continue
+            if same_slot or same_occurrence or (scheduled and scheduled == presented) or numbered_copy:
                 shadow.add(id(row))
                 break
     return shadow
 
 
+def _unconfirmed_finished_series(rows):
+    # Older imports copied a subscription's completion flag to every month.
+    # Require explicit expansion metadata. Preserve legacy one-offs and edits.
+    recurring = {r.get('qonto_direct_debit_subscription_id') for r in rows
+                 if r.get('qonto_direct_debit_subscription_id')
+                 and _positive_installment_int(r.get('qonto_subscription_occurrence')) > 1}
+    return {id(r) for r in rows
+            if r.get('qonto_direct_debit_subscription_id') in recurring
+            and r.get('qonto_subscription_occurrence')
+            and str(r.get('qonto_subscription_status') or '').lower() in QONTO_PAID_COLLECTION_STATUSES
+            and str(r.get('status') or '').lower() in QONTO_PAID_COLLECTION_STATUSES
+            and not any(r.get(k) for k in ('qonto_direct_debit_collection_id', 'qonto_collection_status_raw',
+                        'paidAt', 'qonto_attachment', 'tracking_pending_qonto', 'manual_tracking_entry'))}
+
+
+def _restore_numbered_sepa_slots(rows):
+    """Repair a renumbered schedule only when every contractual slot is accounted for."""
+    if not any(r.get('qonto_projection_only') for r in rows):
+        return False
+    groups, headers, totals = {}, set(), set()
+    for r in rows:
+        if r.get('qonto_projection_only'):
+            continue
+        if (r.get('manual_tracking_entry') or r.get('tracking_pending_qonto') or r.get('qonto_attachment')
+                or r.get('is_rejection_retry') or not r.get('qonto_direct_debit_subscription_id')):
+            return False
+        reference = str(r.get('reference') or '').strip()
+        slot, total, retry = _qonto_reference_schedule_position(reference)
+        if retry or not 1 <= slot <= total:
+            return False
+        headers.add(_qonto_billing_reference_key(reference))
+        totals.add(total)
+        groups.setdefault(slot, []).append(r)
+    if len(headers) != 1 or totals != {len(groups)}:
+        return False
+    for attempts in groups.values():
+        if len(attempts) == 1:
+            continue
+        # A returned and a successful presentation for one numbered debit
+        # remain two bank events but fulfil only one contractual obligation.
+        keys = {(r.get('reference'), r.get('due_date') or r.get('date'),
+                 money_value_to_cents(r.get('amount') or 0)) for r in attempts}
+        if (len(keys) != 1 or not all(r.get('qonto_direct_debit_collection_id') for r in attempts)
+                or sum(r.get('status') in QONTO_PAID_COLLECTION_STATUSES for r in attempts) != 1
+                or not all(r.get('status') in QONTO_PAID_COLLECTION_STATUSES | QONTO_REJECTED_COLLECTION_STATUSES
+                           for r in attempts)):
+            return False
+    changed = False
+    for slot, attempts in groups.items():
+        for r in attempts:
+            if _positive_installment_int(r.get('schedule_index')) != slot:
+                r['schedule_index'] = slot
+                changed = True
+    return changed
+
+
 def _mark_sepa_projections(rows):
     """Retain the original dates and row indices for audit and future updates."""
     shadow = _sepa_projection_ids(rows)
+    unconfirmed = _unconfirmed_finished_series(rows)
     changed = False
     for row in rows:
+        if id(row) in unconfirmed:
+            row['status'] = 'scheduled'
+            changed = True
         if id(row) in shadow and not row.get('qonto_projection_only'):
             row['qonto_projection_only'] = True
             changed = True
@@ -43571,7 +43637,7 @@ def _mark_sepa_projections(rows):
             # A second, independently identified bank transaction is real.
             row.pop('qonto_projection_only')
             changed = True
-    return changed
+    return _restore_numbered_sepa_slots(rows) or changed
 
 
 def _installment_counts_toward_schedule(installment: Dict[str, Any]) -> bool:
@@ -43678,7 +43744,7 @@ def _paid_sepa_collections(line: Dict[str, Any], returned_collections=None) -> L
         returned_collections = _qonto_returned_collections(line)
     rows = {}
     installments = _sepa_installments(line)
-    shadow = _sepa_projection_ids(installments)
+    shadow = _sepa_projection_ids(installments) | _unconfirmed_finished_series(installments)
     for order, item in enumerate(installments):
         if id(item) in shadow:
             continue
@@ -44036,7 +44102,8 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
     for item in _sepa_installments(line):
         sid = str(item.get('qonto_direct_debit_subscription_id') or '')
         if sid:
-            day = str(item.get('qonto_original_due_date') or item.get('due_date') or item.get('date') or '')[:10]
+            day = str(item.get('qonto_original_due_date') or item.get('qonto_calendar_date')
+                      or item.get('due_date') or item.get('date') or '')[:10]
             existing.setdefault(sid, {})[day] = item
     subscriptions: List[Dict[str, Any]] = []
     page, per_page = 1, 100
@@ -44158,11 +44225,14 @@ def _recover_qonto_installments_for_mandate(line: Dict[str, Any], mandate_id: st
             if len(dates) > 1:
                 current.pop('schedule_index', None)
                 current.pop('schedule_total', None)
+            # Retain the actual bank day if refreshing the collection later fails.
+            actual_day = (current.get('date') if current.get('qonto_calendar_date') == due_date
+                          and current.get('qonto_direct_debit_collection_id') else None)
             current.update({
                 'index': len(recovered) + 1,
                 'amount': _money(amount),
-                'due_date': due_date,
-                'date': due_date,
+                'due_date': actual_day or due_date,
+                'date': actual_day or due_date,
                 # A subscription-level rejection describes the collection
                 # that was attempted, not every future monthly occurrence.
                 'status': status,
@@ -44424,7 +44494,7 @@ def _repair_logged_qonto_rejection_retries(data: Dict[str, Any], lines: List[Dic
         if line.pop('_projectionsRebuilt', False):
             recalculated += 1
             _billing_log(line, 'Échéancier rapproché des prélèvements réels', 'success',
-                         'Prévisions en double exclues du calcul sans opération bancaire.', mandate_id)
+                         'Prévisions en double ou sans confirmation exclues des encaissements.', mandate_id)
             line_changed = True
         if _repair_sepa_schedule_slot_totals(line):
             _billing_log(
@@ -46994,12 +47064,48 @@ def admin_direct_debits():
     return render_template('admin_direct_debits.html')
 
 
+def _sepa_recalculation_counts(data, lines):
+    # Recalculate legacy schedules outside the current invoice view on copies
+    # only. Never reactivate an archived registration or an orphaned invoice.
+    visible = {str(r['id']) for r in lines}
+    dossiers = {(r.get('sessionId'), r.get('traineeId')) for r in lines}
+    active = {(r.get('sessionId'), r.get('traineeId')) for r in lines if not r.get('registrationCancelled')}
+    archived = differences = errors = 0
+    for key, stored in _billing_existing_map(data).items():
+        if key in visible or not (stored.get('directDebitInstallments') or stored.get('sepa_payment_plan')):
+            continue
+        try:
+            snapshot = copy.deepcopy(stored)
+            rows = _sepa_installments(snapshot)
+            if not rows:
+                continue
+            archived += 1
+            _sync_sepa_aliases(snapshot)
+            old_paid = int(stored.get('qonto_amount_paid_cents') or 0)
+            if snapshot.get('qontoInvoiceId'):
+                normalize_qonto_invoice_storage_fields(snapshot)
+                differences += int(old_paid != snapshot['qonto_amount_paid_cents'])
+        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+            errors += 1
+    return len(dossiers), len(active), len(lines), archived, differences, errors
+
+
+_sepa_recalculation_reported = False
+
+
 @app.get('/api/admin/billing-lines')
 @admin_login_required
 def api_admin_billing_lines():
+    global _sepa_recalculation_reported
     data = load_data()
     lines = _billing_lines(data)
     _repair_logged_qonto_rejection_retries(data, lines)
+    if not _sepa_recalculation_reported and lines and session.get('admin_role') in ('admin', 'super_admin') and not _is_partner_data_scope_session():
+        app.logger.warning(
+            'SEPA_RECALCULATION dossiers=%d active=%d lines=%d archived_plans=%d archived_differences=%d errors=%d',
+            *_sepa_recalculation_counts(data, lines),
+        )
+        _sepa_recalculation_reported = True
     frontend_lines = []
     for line in lines:
         frontend_line = dict(line)
@@ -50987,6 +51093,54 @@ def _apply_synced_qonto_collection(line, item, collection):
     item['updated_at'] = _now_iso()
 
 
+def _delayed_series_collections(sid, installments, collections):
+    """Match only unambiguous delays on one monthly series, reserving exact dates and IDs."""
+    rows = [r for r in installments if r.get('qonto_direct_debit_subscription_id') == sid]
+    if len(rows) < 2:
+        return {}, False
+    def calendar_day(r):
+        return str(r.get('qonto_original_due_date') or r.get('qonto_calendar_date')
+                   or r.get('due_date') or r.get('date') or '')[:10]
+    used = {str(r.get('qonto_direct_debit_collection_id') or '') for r in installments}
+    calendar = {calendar_day(r) for r in rows}
+    reserved = {_qonto_collection_date(c) for c in collections}
+    available = [r for r in rows if not r.get('qonto_direct_debit_collection_id')
+                 and calendar_day(r) not in reserved and not r.get('tracking_pending_qonto')
+                 and not r.get('manual_tracking_entry') and not r.get('qonto_attachment')
+                 and not r.get('tracking_removed_at') and not r.get('qonto_projection_only')
+                 and not r.get('excluded_from_schedule_totals')
+                 and str(r.get('status') or '').lower() in {'scheduled', 'pending', 'active'}]
+    matches, conflicts = {}, set()
+    for c in collections:
+        cid = str(c.get('id') or '')
+        day = _qonto_collection_date(c)
+        if (not cid or cid in used or day in calendar
+                or str(c.get('direct_debit_subscription_id') or sid) != str(sid)
+                or str(c.get('status') or '').lower() in {'canceled', 'cancelled'}
+                or (isinstance(c.get('amount'), dict) and c['amount'].get('currency') not in (None, 'EUR'))
+                or _map_collection_status(c.get('status')) not in
+                    QONTO_PAID_COLLECTION_STATUSES | QONTO_REJECTED_COLLECTION_STATUSES):
+            continue
+        actual = _parse_date_safe(day)
+        amount = _qonto_collection_amount_cents(c)
+        if not actual or amount <= 0:
+            continue
+        candidates = []
+        for r in available:
+            planned = _parse_date_safe(calendar_day(r))
+            if (planned and 0 < (actual - planned).days <= 14
+                    and money_value_to_cents(r.get('amount') or 0) == amount):
+                candidates.append(id(r))
+        if len(candidates) != 1 or candidates[0] in matches:
+            conflicts.update(candidates)
+        elif cid in {str(other.get('id')) for other in matches.values()}:
+            conflicts.update(k for k, other in matches.items() if str(other.get('id')) == cid)
+            conflicts.update(candidates)
+        else:
+            matches[candidates[0]] = c
+    return {k: v for k, v in matches.items() if k not in conflicts}, bool(conflicts)
+
+
 def _sync_qonto_direct_debit_line(
     line: Dict[str, Any], *, create_missing_subscriptions: bool = True,
 ) -> Dict[str, Any]:
@@ -51069,7 +51223,8 @@ def _sync_qonto_direct_debit_line(
             )
     installments = line.get('directDebitInstallments') if isinstance(line.get('directDebitInstallments'), list) else []
     # One snapshot per series, even when it supplies several monthly rows.
-    by_subscription = {}
+    by_subscription, delayed = {}, {}
+    ambiguous_delay = False
     for item in installments:
         sid = item.get('qonto_direct_debit_subscription_id')
         if not sid:
@@ -51080,6 +51235,9 @@ def _sync_qonto_direct_debit_line(
                     _qonto_collection_items(list_qonto_direct_debit_collections(sid)),
                     key=lambda row: (_qonto_collection_date(row), str(row.get('id') or '')),
                 )
+                if not manual_tracking:
+                    delayed[sid], ambiguous = _delayed_series_collections(sid, installments, by_subscription[sid])
+                    ambiguous_delay = ambiguous_delay or ambiguous
             collections = by_subscription[sid]
         except Exception as exc:
             by_subscription[sid] = []
@@ -51107,8 +51265,12 @@ def _sync_qonto_direct_debit_line(
                 if candidate.get('qonto_direct_debit_subscription_id') == sid
             )
             if same_subscription_rows > 1:
-                continue
-            collection = collections[-1]
+                collection = delayed.get(sid, {}).get(id(item))
+                if not collection:
+                    continue
+                item['qonto_calendar_date'] = due_date
+            else:
+                collection = collections[-1]
         _apply_synced_qonto_collection(line, item, collection)
         collection_updates += 1
 
@@ -51231,6 +51393,8 @@ def _sync_qonto_direct_debit_line(
         )
     elif recovery_errors and not (recovered or collection_updates):
         warning = 'La lecture des prélèvements Qonto a échoué ; l’ancien échéancier a été conservé.'
+    if ambiguous_delay:
+        warning = (warning + ' Rapprochement ambigu de prélèvements décalés. Vérifiez les opérations dans Qonto.').strip()
     line['qontoDirectDebitSyncWarning'] = warning
     line['qontoDirectDebitLastSyncedAt'] = _now_iso()
     return {

@@ -1,5 +1,6 @@
 """Existing schedules, read-only projections and local repairs. No bank calls."""
 from copy import deepcopy
+from datetime import date, datetime
 from unittest.mock import Mock
 
 import pytest
@@ -112,6 +113,67 @@ def test_finished_series_does_not_make_uncollected_months_paid(monkeypatch):
     assert app._bank_line_paid_cents(line) == 38000
 
 
+@pytest.fixture
+def shifted_series(monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 29, 12, tzinfo=tz)
+
+    monkeypatch.setattr(app.datetime, "datetime", FixedClock)
+    _, line, _ = dossier([], total=980)
+    days = ("2026-10-24", "2026-11-24", "2026-12-24", "2027-01-24", "2027-02-24")
+    line["initialDebitSchedule"] = [dict(date=day, amount=196) for day in days]
+    line["paymentPlan"] = dict(installments=5, schedule=deepcopy(line["initialDebitSchedule"]))
+    sub = dict(id="series", direct_debit_mandate_id="mandate", status="completed",
+               schedule_type="monthly", initial_collection_date=days[0],
+               schedule_total_collection_count=5, reference="TEST - échéance 1/5",
+               amount={"value": "196.00", "currency": "EUR"})
+    # The first collection is presented ten days after its contractual date.
+    bank = [dict(id=cid, direct_debit_subscription_id="series", collection_date=day,
+                 amount={"value": "196.00", "currency": "EUR"}, status="completed")
+            for cid, day in (("shifted", "2026-11-03"), ("nov", days[1]), ("dec", days[2]))]
+    monkeypatch.setattr(app, "_resolve_qonto_direct_debit_mandate_for_line",
+                        lambda line: {"status": "active", "id": "mandate"})
+    monkeypatch.setattr(app, "list_qonto_direct_debit_subscriptions",
+                        lambda *a, **k: {"items": [deepcopy(sub)]})
+    monkeypatch.setattr(app, "list_qonto_direct_debit_collections",
+                        lambda subscription_id, **k: {"items": deepcopy(bank) if subscription_id == "series" else []})
+    for fn in ("_qonto_request", "ensure_qonto_sepa_installments_for_line", "create_qonto_direct_debit_subscription"):
+        monkeypatch.setattr(app, fn, Mock(side_effect=AssertionError(fn)))
+    yield line, bank
+    app._qonto_request.assert_not_called()
+    app.ensure_qonto_sepa_installments_for_line.assert_not_called()
+    app.create_qonto_direct_debit_subscription.assert_not_called()
+
+
+def test_shifted_collection_on_completed_series_survives_three_syncs(shifted_series):
+    line, bank = shifted_series
+    for _ in range(3):
+        result = app._sync_qonto_direct_debit_line(line, create_missing_subscriptions=False)
+        assert not result["errors"]
+        paid = app._paid_sepa_collections(line)
+        assert sorted(row["qonto_direct_debit_collection_id"] for row in paid) == ["dec", "nov", "shifted"]
+        assert app._bank_line_paid_cents(line) == 58800
+        assert line["sepa_payment_plan"]["total_paid"] == 588
+        assert app._next_direct_debit_date(line, today=date(2026, 12, 29)) is None
+        assert line["initialDebitSchedule"][0]["date"] == "2026-10-24"
+        bank.reverse()
+
+
+def test_two_plausible_shifted_ids_require_review_instead_of_guessing(shifted_series):
+    line, bank = shifted_series
+    bank.append(dict(bank[0], id="also-shifted"))
+    for _ in range(2):
+        result = app._sync_qonto_direct_debit_line(line, create_missing_subscriptions=False)
+        assert result["warning"] and line["qontoDirectDebitSyncWarning"]
+        ids = {row.get("qonto_direct_debit_collection_id") for row in line["directDebitInstallments"]}
+        assert ids.isdisjoint({"shifted", "also-shifted"})
+        assert app._bank_line_paid_cents(line) == 39200
+        assert app._next_direct_debit_date(line, today=date(2026, 12, 29)) is None
+        bank.reverse()
+
+
 def test_mixed_cash_does_not_change_qonto_or_get_added_twice():
     trainee, _, data = dossier([due("2026-10-17", cid="D", amount=300)], total=902,
                                cash_payment_enabled=True, cash_payment_amount=602,
@@ -130,3 +192,70 @@ def test_mixed_cash_does_not_change_qonto_or_get_added_twice():
         del candidate["cashAppliedCents"]
         app._annotate_cash_display(trainee, [candidate])
         assert "cashAppliedCents" not in candidate
+
+
+def test_rebuild_old_recurring_import_needs_individual_payment_evidence(monkeypatch):
+    rows = [dict(due(day, slot=n, cid="paid" if n == 1 else ""), qonto_subscription_occurrence=n,
+                 qonto_subscription_status="completed")
+            for n, day in enumerate(["2026-10-24", "2026-11-24", "2026-12-24"], 1)]
+    _, original, data = dossier(rows, total=1140)
+    saved = Mock()
+    monkeypatch.setattr(app, "save_data", saved)
+    assert app._reconciled_qonto_paid_cents(original, 114000) == 38000
+    for _ in range(2):
+        lines = app._billing_lines(data)
+        app._repair_logged_qonto_rejection_retries(data, lines)
+        stored = data["billing_lines"][0]
+        assert stored["qonto_amount_paid_cents"] == 38000
+        assert [row["status"] for row in stored["directDebitInstallments"]] == ["completed", "scheduled", "scheduled"]
+    saved.assert_called_once()
+
+
+def test_rebased_installments_after_cancellations_keep_five_slots_and_one_return(monkeypatch):
+    def item(index, day, sid, cid, status, slot):
+        return dict(due(day, sid=sid, cid=cid, status=status, amount=196, slot=index),
+                    reference=f"TEST - échéance {slot}/5", schedule_total=8,
+                    qonto_subscription_occurrence=1)
+    rows = [item(1, "2026-10-24", "A", "", "completed", 1),
+            item(2, "2026-10-24", "B", "", "completed", 1),
+            item(3, "2026-11-03", "B", "ret", "returned", 1),
+            item(4, "2026-11-03", "A", "ok", "completed", 1),
+            item(5, "2026-11-24", "C", "nov", "completed", 2),
+            item(6, "2026-12-24", "D", "dec", "completed", 3),
+            item(7, "2027-01-24", "E", "", "scheduled", 4),
+            item(8, "2027-02-24", "F", "", "scheduled", 5)]
+    _, original, data = dossier(rows, total=980)
+    original.update(paymentPlan={"installments": 8}, qonto_amount_paid_cents=98000, invoiceStatus="paid")
+    saved = Mock()
+    monkeypatch.setattr(app, "save_data", saved)
+    for _ in range(3):
+        lines = app._billing_lines(data)
+        app._repair_logged_qonto_rejection_retries(data, lines)
+        stored = data["billing_lines"][0]
+        assert stored["qonto_amount_paid_cents"] == 58800
+        assert stored["qonto_remaining_amount_cents"] == 39200
+        assert stored["invoiceStatus"] != "paid"
+        plan = stored["sepa_payment_plan"]
+        assert (plan["total_installments"], plan["paid_installments"], plan["total_due"]) == (5, 3, 980)
+        assert [x["index"] for x in plan["installments"]] == list(range(1,9))
+        assert plan["installments"][2]["status"] == "returned"
+        assert app._next_direct_debit_date(stored, today=date(2026, 12, 29)) == "2027-01-24"
+    saved.assert_called_once()
+
+
+def test_reference_does_not_override_distinct_recurring_occurrences():
+    rows = [dict(due("2026-08-13"), qonto_subscription_occurrence=1),
+            dict(due("2026-08-14", cid="C"), qonto_subscription_occurrence=2)]
+    assert not app._sepa_projection_ids(rows)
+
+
+def test_off_list_schedule_recalculated_without_reactivating_archived_record(monkeypatch):
+    _, original, data = dossier([due("2026-08-13"), due("2026-08-14", cid="collection")])
+    old = deepcopy(original)
+    old.update(id="archived", traineeId="prior", sessionId="older", registrationCancelled=True)
+    data["billing_lines"].append(old)
+    before = deepcopy(data)
+    monkeypatch.setattr(app, "_qonto_request", Mock(side_effect=AssertionError("network")))
+    assert app._sepa_recalculation_counts(data, app._billing_lines(data)) == (1, 1, 1, 1, 1, 0)
+    assert data == before
+    app._qonto_request.assert_not_called()
