@@ -111,7 +111,7 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/billing-schedule-status.js', v='20261229-fiscal3') }}"></script>
-<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261229-fiscal4') }}"></script>
+<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261229-paid') }}"></script>
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
@@ -238,7 +238,7 @@ function renderPeriods(){
   const help={
     waiting:'La Caisse des Dépôts doit encore régler ce solde selon les données disponibles. Aucune date de versement n’est confirmée.',
     unconfirmed:'La facture est référencée, mais son règlement est inconnu. Son montant est exclu du reste à encaisser.',
-    specific:'Suivi individuel, hors anomalies. Le paiement et les éventuelles échéances restent visibles sur chaque ligne.'
+    specific:'Suivi individuel, hors anomalies. Les factures intégralement réglées passent dans « Soldées ».'
   }[activeBillingStatFilter]||'';
   $('periodNote').textContent=[note,help].filter(Boolean).join(' ');
   $('periodNote').hidden=!$('periodNote').textContent;
@@ -274,7 +274,7 @@ function searchText(l,g){
   return fold([fullName(l),l.traineeFirstName,l.traineeLastName,l.qontoInvoiceNumber,l.qontoInvoiceId,l.qontoDraftId,
     l.formationName,l.financingType,l.financingLabel,l.financeurName,l.amount,fmtMoney(l.amount),fmtMoneyCents(p.paid_amount_cents),
     fmtMoneyCents(p.remaining_amount_cents),invoiceStatusLabel(invoice),paymentStatusLabel(payment),l.sessionName,l.dateLabel,
-    l.cpfWedofExternalId,l.cpfWedofBillingState,l.cpfWedofState,l.specificCaseReason,l.specificCase?'cas spécifique':'',
+    l.cpfWedofExternalId,l.cpfWedofBillingState,l.cpfWedofState,l.specificCaseReason,g.follow.key==='specific'?'cas spécifique':'',
     ...(l.otherCpfSessions||[]).flatMap(ref=>[ref.cpfWedofExternalId,ref.sessionName,ref.dateLabel]),
     g.follow.title,g.follow.detail,formatBillingDateFr(g.follow.plan?.nextDate),formatBillingDateFr(invoiceDate(l)),
     g.follow.issues.map(i=>i.message).join(' ')].join(' '));
@@ -503,7 +503,7 @@ function followCell(g){
   const date=p?.nextDate;
   const next=date?`<span class="bl-due">${p.nextCents!=null?shortMoney(p.nextCents)+' · ':''}${formatBillingDateFr(date)}</span>`:'';
   const extra=f.issues.length>1?` <span class="bl-extra">+${f.issues.length-1}</span>`:'';
-  const caption=f.key==='specific'&&f.notes?.length?f.notes[0].message:(f.key==='scheduled'&&date)?'':sub;
+  const caption=f.notes?.length?f.notes[0].message:(f.key==='scheduled'&&date)?'':sub;
   return `<span class="bl-follow bl-${f.key}" title="${escapeHtml(f.detail)}">${billIcon(billKinds[f.key][1])}${escapeHtml(f.title)}${extra}</span>
     ${caption?`<span class="cell-sub">${escapeHtml(caption)}</span>`:''}${next}`;
 }
@@ -513,9 +513,10 @@ function invoiceLink(l,primary=false){
   const label=normalizedInvoiceStatus(l)==='draft'?'Voir le brouillon':'Voir la facture';
   return `<a class="bl-quick" href="/admin/qonto/invoices/${encodeURIComponent(id)}/pdf" target="_blank" rel="noopener" title="${label} PDF" aria-label="${label} PDF ${escapeHtml(l.qontoInvoiceNumber||fullName(l))}">${billIcon('files')}${primary?'PDF':''}</a>`;
 }
-function specificControl(l){
+function specificControl(l,follow){
   if(isCpfSource(l)||l.historicalReadOnly)return '';
   return `<div class="bl-specific"><label class="specific-case-label"><input type="checkbox" data-specific-case="${escapeHtml(l.id)}" ${l.specificCase?'checked':''} ${l.registrationCancelled?'disabled':''}> Cas spécifique</label>
+    ${l.specificCase&&follow.key==='settled'?'<span class="cell-sub">Facture soldée. Le motif reste dans l’historique, hors du compteur « Cas spécifiques ».</span>':''}
     ${l.specificCaseAutomatic?'<span class="cell-sub">Activé automatiquement pour un paiement en espèces. Vous pouvez le décocher.</span>':''}
     ${l.specificCaseReason?`<span class="specific-case-reason">${escapeHtml(l.specificCaseReason)}</span>`:''}</div>`;
 }
@@ -560,7 +561,7 @@ function detailView(g){
         ${(r.otherCpfSessions||[]).map(ref=>`<p><b>Autre session référencée par WEDOF</b><br>
           <a class="trainee-link" href="${traineeUrl(ref)}">${escapeHtml(ref.sessionName||ref.formationName||'Voir la session')}</a>
           <br>${escapeHtml(ref.dateLabel||'')}<br>${wedofCell(ref)}</p>`).join('')}
-        ${specificControl(r)}
+        ${specificControl(r,g.follow)}
       </section>
       ${scheduleDetails(g)}
       <section><h3>Facture et actions</h3>

@@ -131,12 +131,13 @@ test('specific cases are exclusive, retain payment info and do not manufacture a
     .map(row => ({...row, specificCase: true, specificCaseReason: 'Paiement en espèces'}));
   const {groups} = group(cases, [review(cases[0], 'credit')]);
   const {stats,count} = summarize(groups);
-  assert.equal(stats.specific.count, 4);
+  assert.equal(stats.specific.count, 3);
+  assert.deepEqual(stats.settled,{count:1,cents:38000,known:1});
   assert.equal(stats.specific.cents, 76000);
   assert.equal(stats.issues.count, 0);
   assert.equal(countBuckets(stats), count);
-  for (const {follow} of groups) {
-    assert.equal(follow.key, 'specific');
+  for (const {line:row,follow} of groups) {
+    assert.equal(follow.key, row.id==='2'?'settled':'specific');
     assert.equal(follow.primary, undefined);
     assert.deepEqual(follow.issues, []);
   }
@@ -145,6 +146,22 @@ test('specific cases are exclusive, retain payment info and do not manufacture a
   assert.equal(groups[2].follow.plan.state,'covered');
   assert.equal(groups[3].follow.due,null);
   assert.equal(status({...cases[0],specificCase:false}).primary,'missing');
+});
+
+test('a specific case follows its actual receipts, including a return after settlement', () => {
+  const row=Object.freeze(line('6',{specificCase:true,specificCaseAutomatic:true,
+    invoiceStatus:'paid',qonto_amount_paid_cents:38000}));
+  assert.equal(status(row).key,'settled');
+  assert.equal(group([row]).groups[0].follow.key,'settled');
+  assert.equal(status({...row,qonto_amount_paid_cents:20000}).key,'specific');
+  assert.equal(status({...row,qonto_amount_paid_cents:0}).key,'specific');
+  assert.equal(status({...row,invoiceStatus:'draft'}).key,'specific');
+  assert.equal(status({...row,registrationCancelled:true}).key,'specific');
+  const withOrder=status({...row,directDebitInstallments:[debit(380)]});
+  assert.equal(withOrder.key,'settled');
+  assert.equal(withOrder.notes[0].code,'excess');
+  assert.equal(withOrder.plan.items.length,1);
+  assert.equal(row.specificCase,true);
 });
 
 test('one tagged attachment excludes the entire document without guessing disputed amounts', () => {
@@ -284,9 +301,10 @@ test('unissued and undated records do not pollute fiscal years', () => {
 });
 
 test('CPF reference on another session retains the real receipt + both links, once per view', () => {
-  for (const paid of [0,150000]) {
+  for (const paid of [0,60000,150000]) {
+    const settled=paid===150000;
     const active=line('9',{financingType:'CPF',amount:1500,qontoInvoiceNumber:'FL-2026-976',
-      qonto_amount_paid_cents:paid,invoiceStatus:paid?'paid':'sent'});
+      qonto_amount_paid_cents:paid,invoiceStatus:settled?'paid':'sent'});
     const ref={...active,id:'ref',sessionId:'old',amount:0,cpfPaymentUnknown:true,
       cpfWedofReferenceOnly:true,qontoInvoiceId:'',qonto_amount_paid_cents:0};
     const views=cpfSessionLinks([active],[ref,{...active,cpfWedofInvoice:true}],factsFor);
@@ -295,12 +313,20 @@ test('CPF reference on another session retains the real receipt + both links, on
       const {groups}=group(rows);
       assert.equal(rows.length,1);
       assert.deepEqual(rows[0].otherCpfSessions,[ref]);
-      assert.equal(groups[0].follow.primary,'attachment');
+      assert.equal(groups[0].follow.primary,settled?undefined:'attachment');
+      assert.equal(groups[0].follow.key,settled?'settled':'issues');
       assert.equal(groups[0].year,'2026');
       assert.equal(groups[0].follow.due,150000-paid);
       assert.equal(summarize(groups).total,150000);
-      assert.equal(summarize(groups).stats.issues.count,1);
-      assert.equal(status({...rows[0],specificCase:true}).key,'specific');
+      assert.equal(summarize(groups).stats.issues.count,settled?0:1);
+      assert.equal(summarize(groups).stats.settled.cents,settled?150000:0);
+      assert.equal(status({...rows[0],specificCase:true}).key,settled?'settled':'specific');
+      if (settled) {
+        assert.deepEqual(groups[0].follow.issues,[]);
+        assert.equal(status(rows[0],[review(rows[0],'amount')]).primary,'amount');
+        assert.equal(status({...rows[0],cpfPaymentUnknown:true}).key,'issues');
+        assert.equal(status({...rows[0],qonto_amount_paid_cents:0}).primary,'attachment');
+      }
     }
     for (const mismatch of [{traineeId:'other'}, {qontoInvoiceId:'remote'}, {amount:100},
       {qonto_amount_paid_cents:1}, {cpfPaymentUnknown:false}, {qontoInvoiceNumber:'FL-2026-977'}]) {

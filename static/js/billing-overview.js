@@ -80,6 +80,8 @@
     return years.size===1 ? [...years][0] : 'unknown';
   }
   function separateCase(follow, member) {
+    // Keep the flag on the source record in case a return reopens the balance.
+    if (follow.key==='settled') return follow;
     const {primary, issues, ...financial} = follow;
     return {...financial, key:'specific', title:'Cas spécifique',
       detail:member.specificCaseReason || 'Suivi individuel', issues:[], notes:issues};
@@ -94,6 +96,7 @@
     const open = !registration && !cancelled && !external && exists && !line.cpfPaymentUnknown &&
       ['sent','finalized','paid','generated'].includes(invoice) && !control;
     const due = open ? p.remaining_amount_cents : null;
+    const paidInFull = open && due===0 && payment==='paid' && p.total_amount_cents>0;
     const plan = !cpf && ((!external && exists) || registration || cancelled) ? schedules.evaluate(line, due ?? 0, today) : null;
     const problems = new Map();
     function issue(code, message) {
@@ -102,7 +105,9 @@
     const result = (key, title, detail) => ({
       key, title, detail, plan, due, open, issues:Array.from(problems,([code,message])=>({code,message}))
     });
-    if (line.otherCpfSessions?.length) {
+    // These are strictly zero-value references to the same trainee and
+    // invoice. Once paid, keep the old session as information in the detail.
+    if (line.otherCpfSessions?.length && !paidInFull) {
       issue('attachment','Même référence CPF sur plusieurs sessions. Le montant de la facture est compté une seule fois.');
     }
     for (const signal of signals) {
@@ -124,6 +129,11 @@
     if ((registration || cancelled || (open && due===0)) && plan && plan.items.length) {
       issue('excess',registration || cancelled ? 'Un ordre reste prévu après annulation.' : 'Un ordre reste prévu sur une facture soldée.');
     }
+    if (line.specificCase && paidInFull && !problems.has('amount')) {
+      // Preserve any warnings (including an outstanding debit) on the row.
+      const {issues, ...paid}=result('settled','Soldée','Aucun solde restant');
+      return {...paid,issues:[],notes:issues};
+    }
     if (problems.size) {
       const first=priorities.find(code=>problems.has(code)) || problems.keys().next().value;
       return {...result('issues',statusText[first],problems.get(first)),primary:first};
@@ -134,7 +144,8 @@
     if (cpf && line.cpfPaymentUnknown) {
       return result('unconfirmed','CPF à confirmer','Facture référencée, règlement inconnu. Solde exclu des encaissements attendus.');
     }
-    if (payment==='paid' || (open && due===0)) return result('settled','Soldée','Aucun solde restant');
+    if (payment==='paid' || (open && due===0)) return result('settled','Soldée',
+      line.otherCpfSessions?.length ? 'Autre session référencée dans WEDOF' : 'Aucun solde restant');
     if (cpf && due>0) return result('waiting','CPF à recevoir','Solde dû par la Caisse des Dépôts. Date de versement non confirmée.');
     if (plan && ['covered','pending'].includes(plan.state)) return result('scheduled',statusText[plan.state],'Les échéances couvrent la totalité du solde.');
     issue('sync');
@@ -192,7 +203,7 @@
         issues:[...new Set(g.signals.map(s=>s.kind))].map(code=>({code,message:labels[code]}))
       } : classify(g.line,g.facts,g.signals,today);
       const tagged = g.members.find(l=>l.specificCase);
-      if (tagged && g.follow.key!=='specific') g.follow=separateCase(g.follow,tagged);
+      if (g.conflict && tagged) g.follow=separateCase(g.follow,tagged);
       g.year=documentPeriod(g.members);
       g.registrationCancelled=g.members.every(l=>l.registrationCancelled);
       // A single document may appear against multiple dossiers. Don't
