@@ -1,4 +1,5 @@
 import datetime
+import json
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +82,33 @@ class AdminBillingSpecificCasesTests(unittest.TestCase):
         self.assertFalse(lines[0]["specificCase"])
         self.assertFalse(lines[0]["specificCaseAutomatic"])
         self.assertTrue(lines[0]["specificCaseCashDismissed"])
+
+    def test_dismissing_cash_case_survives_post_and_reload(self):
+        data = {"sessions": [self._session(cash=True)]}
+        initial = app._billing_lines(data)[0]
+        self.assertTrue(initial["specificCaseAutomatic"])
+        client = app.app.test_client()
+        with client.session_transaction() as session:
+            session["admin_logged_in"] = True
+            session["admin_role"] = "admin"
+
+        with patch.object(app, "load_data", return_value=data), \
+                patch.object(app, "save_data") as save, \
+                patch.object(app, "_qonto_request", side_effect=AssertionError("Unexpected Qonto call")):
+            response = client.post(
+                f"/api/admin/billing-lines/{initial['id']}/specific-case",
+                json={"enabled": False},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        save.assert_called_once()
+        reloaded = json.loads(json.dumps(save.call_args.args[0]))
+        for line in (response.get_json()["line"], app._billing_lines(reloaded)[0]):
+            self.assertTrue(line["specificCaseCashDismissed"])
+            self.assertFalse(line["specificCase"])
+            self.assertFalse(line["specificCaseAutomatic"])
+            self.assertEqual(line["specificCaseReason"], "")
+        self.assertTrue(reloaded["sessions"][0]["trainees"][0]["cash_payment_enabled"])
 
     def test_billing_page_contains_specific_case_controls(self):
         template = open("templates/admin_sessions_billing.html", encoding="utf-8").read()

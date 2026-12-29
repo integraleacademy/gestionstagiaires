@@ -2,7 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const {classify, groupInvoices, summarize, categories} = require('../static/js/billing-overview.js');
+const {period, calendarYear, classify, groupInvoices, summarize, categories} = require('../static/js/billing-overview.js');
 
 const today = '2026-12-29';
 const next = '2027-01-05';
@@ -45,17 +45,19 @@ test('one and only one primary KPI per document with amounts in cents', () => {
     line('5', {financingType: 'CPF', cpfWedofInvoice: true, qontoInvoiceId: '', qonto_amount_paid_cents: 10000}),
     line('6', {invoiceStatus: 'external_generated', qontoInvoiceId: '', qontoInvoiceNumber: ''}),
     line('7', {invoiceStatus: 'cancelled'}),
+    line('8', {specificCase: true, qonto_amount_paid_cents: 5000}),
+    line('9', {financingType: 'CPF', cpfPaymentUnknown: true}),
   ];
   const {groups} = group(rows);
   const {stats, count, total} = summarize(groups);
   assert.equal(count, rows.length);
   assert.equal(countBuckets(stats), count);
-  assert.equal(total, 6 * 38000);
+  assert.equal(total, 8 * 38000);
   const expected = {issues: 38000, scheduled: 23000, prepare: 38000, settled: 38000,
-    waiting: 28000, external: 38000, cancelled: 0};
+    waiting: 28000, external: 38000, cancelled: 0, specific: 33000, unconfirmed: 0};
   assert.deepEqual(new Set(categories), new Set(Object.keys(expected)));
   for (const [key, cents] of Object.entries(expected)) {
-    assert.deepEqual(stats[key], {count: 1, cents, known: key === 'cancelled' ? 0 : 1}, key);
+    assert.deepEqual(stats[key], {count: 1, cents, known: ['cancelled','unconfirmed'].includes(key) ? 0 : 1}, key);
   }
   assert.equal(countBuckets(summarize([]).stats), 0);
 });
@@ -123,12 +125,38 @@ test('external invoices and documents in preparation are outside the payment que
   assert.equal(status(line('5', {invoiceStatus: 'control'})).primary, 'sync');
 });
 
-test('specific cases stay in the same financial categories without an additional KPI', () => {
-  const rows = [line('1'), line('2', {qonto_amount_paid_cents: 38000}),
-    line('3', {directDebitInstallments: [debit(380)]})];
-  const tagged = rows.map(row => ({...row, specificCase: true, specificCaseReason: 'Paiement en espèces'}));
-  assert.deepEqual(summarize(group(tagged).groups), summarize(group(rows).groups));
-  assert.equal(summarize(group(tagged).groups).count, 3);
+test('specific cases are exclusive, retain payment info and do not manufacture anomalies', () => {
+  const cases = [line('1'), line('2', {qonto_amount_paid_cents: 38000}),
+    line('3', {directDebitInstallments: [debit(380)]}), line('4', {registrationCancelled:true})]
+    .map(row => ({...row, specificCase: true, specificCaseReason: 'Paiement en espèces'}));
+  const {groups} = group(cases, [review(cases[0], 'credit')]);
+  const {stats,count} = summarize(groups);
+  assert.equal(stats.specific.count, 4);
+  assert.equal(stats.specific.cents, 76000);
+  assert.equal(stats.issues.count, 0);
+  assert.equal(countBuckets(stats), count);
+  for (const {follow} of groups) {
+    assert.equal(follow.key, 'specific');
+    assert.equal(follow.primary, undefined);
+    assert.deepEqual(follow.issues, []);
+  }
+  assert.deepEqual(groups[0].follow.notes.map(x=>x.code), ['credit','missing']);
+  assert.equal(groups[1].follow.due,0);
+  assert.equal(groups[2].follow.plan.state,'covered');
+  assert.equal(groups[3].follow.due,null);
+  assert.equal(status({...cases[0],specificCase:false}).primary,'missing');
+});
+
+test('one tagged attachment excludes the entire document without guessing disputed amounts', () => {
+  const a=line('1'), b={...a,id:'2',traineeId:'2',specificCase:true};
+  for (const members of [[a,b],[b,a]]) {
+    const {groups}=group(members);
+    assert.equal(groups.length,1);
+    assert.equal(groups[0].follow.key,'specific');
+    assert.equal(groups[0].follow.notes[0].code,'duplicate');
+    assert.equal(groups[0].cents,null);
+    assert.equal(summarize(groups).stats.issues.count,0);
+  }
 });
 
 test('CPF amounts follow WEDOF and never require a direct debit', () => {
@@ -138,8 +166,11 @@ test('CPF amounts follow WEDOF and never require a direct debit', () => {
   assert.equal(status(cpf).key, 'waiting');
   assert.equal(status({...cpf, qonto_amount_paid_cents: 38000}).key, 'settled');
   const unknown = status({...cpf, cpfPaymentUnknown: true});
-  assert.equal(unknown.key, 'issues');
-  assert.equal(unknown.primary, 'cpf');
+  assert.equal(unknown.key, 'unconfirmed');
+  assert.equal(unknown.primary, undefined);
+  assert.deepEqual(unknown.issues, []);
+  assert.equal(status({...cpf,cpfPaymentUnknown:true,fundingConflict:true}).primary,'funding');
+  assert.equal(status({...cpf,cpfPaymentUnknown:true,specificCase:true}).key,'specific');
   assert.equal(unknown.due, null);
 });
 
@@ -220,4 +251,34 @@ test('browser global uses the loaded schedule evaluator without CommonJS', () =>
   }
   const row = line('1', {directDebitInstallments: [debit(380)]});
   assert.equal(context.window.BillingOverview.classify(row, factsFor(row), [], today).key, 'scheduled');
+});
+
+test('calendar periods use Paris at rollover and give the issue day precedence', () => {
+  assert.equal(calendarYear(new Date('2026-12-31T22:59:59Z')), '2026');
+  assert.equal(calendarYear(new Date('2026-12-31T23:00:00Z')), '2027');
+  const late=line('1',{invoiceDate:'2026-12-31', dateStart:'2027-01-03', paidAt:'2027-01-15',
+    invoiceGeneratedAt:'2027-01-02T00:00:00Z',qontoInvoiceNumber:'FL-2027-001'});
+  assert.equal(period(late).year,'2026');
+  assert.equal(group([late]).groups[0].year,'2026');
+  assert.equal(period({invoiceGeneratedAt:'2026-12-31T23:35:12Z'}).year,'2027');
+  assert.equal(period({invoiceDate:'2027-01-01',paidAt:'2026-12-31'}).year,'2027');
+  assert.equal(period({invoice_date:'2027-02-29'}).year,'unknown');
+  assert.equal(period({qonto_invoice:{issue_date:'2026-05-01'}}).year,'2026');
+});
+
+test('unissued and undated records do not pollute fiscal years', () => {
+  for (const value of [
+    {paidAt:'2026-12-31',dateStart:'2026-12-31',finalizedAt:'2027-01-01'},
+    {invoiceStatus:'external_generated',externalInvoiceMarkedAt:'2026-12-01'},
+    {cpfWedofSyncedAt:'2027-01-02',qontoInvoiceNumber:'NOT-2026-001'},
+  ]) assert.equal(period(value).year,'unknown');
+  assert.equal(period({invoiceStatus:'not_invoiced',dateStart:'2027-01-01'}).year,'pending');
+  assert.equal(period({invoiceStatus:'draft',invoiceDate:'2026-10-10'}).year,'pending');
+  assert.deepEqual(period({qontoInvoiceNumber:'FL-2026-112',invoiceGeneratedAt:'2027-01-02'}),
+    {year:'2026',date:'',source:'number'});
+  const a=line('4',{invoiceDate:'2026-12-31'}), b={...a,id:'5',invoiceDate:'2027-01-01'};
+  const {groups}=group([a,b]);
+  assert.equal(groups.length,1);
+  assert.equal(groups[0].year,'unknown');
+  assert.equal(groups[0].cents,null);
 });

@@ -71,7 +71,7 @@ def extract_folder(folder: Dict[str, Any]) -> Dict[str, Any]:
             *FRANCE_TRAVAIL_FIELDS, "candidate_amount", "created_at",
             "updated_at", "wedof_url", "waiting_reason", "step_dates",
             "billing_state", "invoice_number", "qonto_invoice_id",
-            "qonto_invoice_number", "invoice_status", "invoice_paid_at",
+            "qonto_invoice_number", "invoice_status", "invoice_paid_at", "invoice_issue_date",
         )
         return {key: folder.get(key) for key in allowed}
     return {
@@ -135,6 +135,11 @@ def extract_folder(folder: Dict[str, Any]) -> Dict[str, Any]:
             folder,
             "invoice.status", "billing.invoice.status", "qontoInvoiceStatus",
             "data.invoice.status", "data.qontoInvoiceStatus",
+        ),
+        "invoice_issue_date": _nested(
+            folder, "invoice.issueDate", "invoice.issue_date", "billing.invoice.issueDate",
+            "billing.invoice.issue_date", "data.invoice.issueDate", "data.invoice.issue_date",
+            "qontoInvoiceIssueDate", "data.qontoInvoiceIssueDate",
         ),
         "invoice_paid_at": _nested(
             folder,

@@ -63,6 +63,10 @@ def collect(data, lines, tenant, cents, *, describe_detached=None):
         associated=(sid,tid) in people
         reviews.append(dict(kind=kind,sessionId=sid if associated else '',traineeId=tid if associated else '',
             person=people.get((sid,tid),'')[:150],
+            specificCase=bool(row.get('specificCase')),
+            invoiceDate=str(row.get('issue_date') or row.get('issueDate') or row.get('invoiceDate') or row.get('invoice_date') or '')[:10],
+            invoiceGeneratedAt=str(row.get('invoiceGeneratedAt') or '')[:40],
+            invoiceStatus=str(row.get('invoiceStatus') or '')[:30],
             number=str(row.get('qontoInvoiceNumber') or row.get('invoiceNumber') or '')[:96],
             invoiceCents=_positive(row.get('qonto_total_amount_cents') or row.get('qontoTotalAmountCents')) or None,
             localCents=expected))

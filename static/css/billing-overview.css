@@ -42,6 +42,18 @@
 .bl-totals{color:#485b74;font-size:14px;font-weight:630}
 .admin-billing-page #scopeFilter{font-size:13px;min-height:30px;padding:4px 5px;background:none;border-color:transparent}
 .admin-billing-page #scopeFilter:hover{border-color:var(--line)}
+.bl-periods{display:flex;align-items:center;gap:12px 24px;flex-wrap:wrap;border:1px solid var(--line);border-radius:14px;background:#fff;margin:0 0 12px;padding:12px 16px}
+.bl-period-label{display:grid;gap:2px;color:var(--ink);font-size:14px}
+.bl-period-label span{font-size:12px;color:var(--muted)}
+#fiscalPeriods{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+.admin-billing-page .bl-year{margin:0;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:8px 12px;background:#f3f6fb;border:1px solid transparent;color:#445875;border-radius:9px;font-size:13px;font-weight:650;line-height:1.35}
+.bl-year span{font-size:12px;color:#425777;background:#e4eaf3;border-radius:15px;min-width:23px;padding:2px 6px}
+.bl-year:hover{color:#154cb0;border-color:#acc8f7}
+.bl-year[aria-pressed=true]{color:white;background:#185ad1;box-shadow:0 2px 4px #154cb01a}
+.bl-year[aria-pressed=true] span{color:white;background:#ffffff30}
+.admin-billing-page .bl-guidance{margin:0 0 12px;font-size:13px;color:#365373;padding:0 4px;line-height:1.5}
+.bl-specific{--hue:#834614;--tint:#fff1df;--stroke:#eccda7}
+.bl-unconfirmed{--hue:#3c5a79;--tint:#e7f1fc;--stroke:#bfd7f0}
 .bl-issues{--hue:#b72c38;--tint:#fff0f0;--stroke:#ecc1c6}
 .bl-scheduled{--hue:#155cc1;--tint:#eaf3ff;--stroke:#c8defb}
 .bl-prepare{--hue:#a1580b;--tint:#fff3dc;--stroke:#f2d9a7}
@@ -51,7 +63,7 @@
 .bill-stats{display:grid;grid-template-columns:repeat(var(--bl-count,6),minmax(0,1fr));gap:11px;margin-bottom:16px}
 .admin-billing-page .bl-stat{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:3px;min-width:0;background:#fff;border:1px solid var(--line);border-radius:14px;padding:15px 16px 14px;color:var(--ink);box-shadow:0 2px 3px #0e2b5011;transition:box-shadow .16s,background .16s,border-color .16s}
 .bl-stat.bl-issues{border-color:var(--stroke);background:linear-gradient(110deg,#fff8f8,#fff)}
-.bl-stat .bl-kpi-title{display:flex;align-items:center;gap:7px;color:var(--hue);font-size:14px;font-weight:700;line-height:1.22}
+.bl-stat .bl-kpi-title{display:flex;overflow-wrap:anywhere;align-items:center;gap:7px;color:var(--hue);font-size:14px;font-weight:700;line-height:1.22}
 .bl-stat .bl-icon{width:26px;height:26px;border-radius:7px;background:var(--tint);padding:4px}
 .bl-stat b{font-size:30px;line-height:1.2;font-weight:750;letter-spacing:-.035em;margin-top:5px}
 .bl-stat small{font-size:12px;color:var(--muted);font-weight:550;line-height:1.35}
@@ -137,7 +149,7 @@
 .bl-details section+section{border-left:1px solid #d4dfef;padding-left:22px}
 .bl-details h3{margin:0 0 7px;font-size:14px;font-weight:740}
 .bl-details p{font-size:13px;margin:4px 0;color:#4b617b}
-.bl-specific{margin-top:10px;font-size:13px}
+.bl-details .bl-specific{margin-top:10px;font-size:13px}
 .specific-case-label{font-weight:650;cursor:pointer}
 .specific-case-reason{display:block;color:#894907;font-size:13px;margin-top:5px}
 .bl-coverage{display:flex;gap:4px 15px;flex-wrap:wrap;color:#465977;font-size:13px}
@@ -153,6 +165,12 @@
 .bl-causes button b{background:#edf1f7;border-radius:12px;padding:2px 6px;font-size:12px;min-width:22px}
 .bl-causes button:hover,.bl-causes button[aria-pressed=true]{border-color:#cf5760;background:#fff2f3;color:#ac2132}
 .bl-causes button[aria-pressed=true] b{color:#fff;background:#b72c38}
+@container billing (min-width:976px) and (max-width:1390px){
+  .bill-stats:has(> :nth-child(8)){grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@container billing (min-width:976px) and (max-width:1150px){
+  .bill-stats:has(> :nth-child(7)){grid-template-columns:repeat(4,minmax(0,1fr))}
+}
 @container billing (max-width:1180px){
   .bill-tabs{gap:16px}.bill-actions .bl-btn{font-size:12px;padding:8px 9px}
   .bill-stats{gap:8px}.admin-billing-page .bl-stat{padding:12px}
@@ -186,6 +204,14 @@
   .bl-details section+section{padding:0;border:0}
 }
 @container billing (max-width:720px){
+  .bl-periods{padding:10px;gap:8px}
+  .bl-period-label{width:100%;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;font-size:13px}
+  .bl-period-label span{font-size:11px}
+  #fiscalPeriods{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .admin-billing-page .bl-year{font-size:12px;gap:5px;padding:7px 5px}
+  .bl-year[data-year=all]:nth-child(odd){grid-column:1/-1}
+  .bl-year span{font-size:11px}
+  .admin-billing-page .bl-guidance{font-size:12px}
   .bill-top h1{font-size:25px}.bill-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
   .bill-actions .bl-btn{min-width:0;white-space:normal;text-align:center;padding:7px;line-height:1.2}
   .bill-tabs{gap:4px 12px}.bill-tabs button,.bill-tabs a{font-size:12px;padding:7px 0;gap:5px}

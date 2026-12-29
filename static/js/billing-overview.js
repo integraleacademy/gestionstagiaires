@@ -12,15 +12,59 @@
   const numberOf = l => clean(l.qontoInvoiceNumber);
   const pair = l => JSON.stringify([l.sessionId || '', l.traineeId || l.studentId || '']);
   const amount = l => Math.round(Number(l.amountTTC ?? l.amount ?? 0)*100);
-  const categories = ['issues','scheduled','prepare','settled','waiting','external','cancelled'];
-  const priorities = ['missing','partial','excess','uncertain','duplicate','amount','credit','receipt','funding','sync','cpf'];
+  const categories = ['issues','scheduled','specific','prepare','settled','waiting','unconfirmed','external','cancelled'];
+  const priorities = ['missing','partial','excess','uncertain','duplicate','amount','credit','receipt','funding','sync'];
   const statusText = {
     missing:'Sans paiement prévu', partial:'Solde non couvert', excess:'Trop programmé',
     uncertain:'Échéancier à vérifier', covered:'Échéancier couvert', pending:'En traitement',
-    sync:'Données à vérifier', cpf:'Paiement CPF inconnu', ...labels
+    sync:'Données à vérifier', ...labels
   };
 
+  const paris = new Intl.DateTimeFormat('sv-SE', {
+    timeZone:'Europe/Paris', year:'numeric', month:'2-digit', day:'2-digit'
+  });
+  const calendarYear = (now = new Date()) => paris.format(now).slice(0,4);
+  function day(value) {
+    const s = String(value || '').trim();
+    if (!/^20\d\d-\d\d-\d\d(?:$|[T ])/.test(s)) return '';
+    const date = new Date(s.slice(0,10)+'T00:00:00Z');
+    if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0,10)!==s.slice(0,10)) return '';
+    if (s.length===10 || !/(Z|[+-]\d\d:?\d\d)$/i.test(s)) return s.slice(0,10);
+    const instant = new Date(s);
+    return Number.isFinite(instant.valueOf()) ? paris.format(instant) : '';
+  }
+  // An exercise follows the document, never a training, payment or sync date.
+  // Never invent an issue day from a number, a draft or an external marker.
+  function period(line) {
+    const status = clean(line.invoiceStatus);
+    const number = clean(line.qontoInvoiceNumber || line.number);
+    if (status==='DRAFT' || (['NOT_INVOICED','NOT_GENERATED'].includes(status) &&
+        !line.qontoInvoiceId && !number && !line.cpfWedofInvoice)) {
+      return {year:'pending', date:'', source:'pending'};
+    }
+    const issue = day(line.invoiceDate) || day(line.qonto_invoice?.issue_date) ||
+      day(line.issue_date) || day(line.issueDate) || day(line.invoice_date);
+    if (issue) return {year:issue.slice(0,4), date:issue, source:'issue'};
+    const ref = /^FL-(20\d\d)-\d+$/.exec(number)?.[1];
+    const created = day(line.invoiceGeneratedAt);
+    if (ref && (!created || created.slice(0,4)!==ref)) return {year:ref, date:'', source:'number'};
+    if (created) return {year:created.slice(0,4),date:created,source:'creation'};
+    return {year:'unknown',date:'',source:'unknown'};
+  }
+  function documentPeriod(members) {
+    const years = new Set(members.map(l=>period(l).year));
+    return years.size===1 ? [...years][0] : 'unknown';
+  }
+  function separateCase(follow, member) {
+    const {primary, issues, ...financial} = follow;
+    return {...financial, key:'specific', title:'Cas spécifique',
+      detail:member.specificCaseReason || 'Suivi individuel', issues:[], notes:issues};
+  }
   function classify(line, facts, signals = [], today) {
+    const follow = classifyPayment(line, facts, signals, today);
+    return line.specificCase ? separateCase(follow,line) : follow;
+  }
+  function classifyPayment(line, facts, signals, today) {
     const {invoice, payment, control, external, cpf, exists, cancelled, p} = facts;
     const registration = !!line.registrationCancelled;
     const open = !registration && !cancelled && !external && exists && !line.cpfPaymentUnknown &&
@@ -41,7 +85,6 @@
       if (line.fundingConflict || line.fundingReview) issue('funding','Vérifier la répartition des financements.');
       if (line.creditNoteStatus === 'requested' && !line.qontoCreditNoteId) issue('credit','Émission de l’avoir à confirmer.');
       if (control || (exists && !external && invoice==='not_invoiced')) issue('sync',line.syncWarning || 'Contrôler la pièce dans Qonto.');
-      if (line.cpfPaymentUnknown) issue('cpf','Le paiement WEDOF reste à confirmer.');
       if (open && (!Number.isSafeInteger(due) || !Number.isSafeInteger(p.paid_amount_cents) ||
           p.paid_amount_cents < 0 || p.paid_amount_cents > p.total_amount_cents ||
           (amount(line)>0 && p.total_amount_cents!==amount(line)) ||
@@ -61,8 +104,11 @@
     if (cancelled || registration) return result('cancelled',registration?'Inscription annulée':'Facture annulée','Hors encaissements attendus');
     if (external) return result('external','Hors logiciel','Paiement suivi à part');
     if (!exists || invoice==='draft') return result('prepare',invoice==='draft'?'À finaliser':'À facturer',invoice==='draft'?'Brouillon créé':'Facture à générer');
+    if (cpf && line.cpfPaymentUnknown) {
+      return result('unconfirmed','CPF à confirmer','Facture référencée, règlement inconnu. Solde exclu des encaissements attendus.');
+    }
     if (payment==='paid' || (open && due===0)) return result('settled','Soldée','Aucun solde restant');
-    if (cpf) return result('waiting','En attente CPF','Paiement via la Caisse des Dépôts');
+    if (cpf && due>0) return result('waiting','CPF à recevoir','Solde dû par la Caisse des Dépôts. Date de versement non confirmée.');
     if (plan && ['covered','pending'].includes(plan.state)) return result('scheduled',statusText[plan.state],'Les échéances couvrent la totalité du solde.');
     issue('sync');
     return {...result('issues',statusText.sync,'Contrôler le statut de la facture.'),primary:'sync'};
@@ -118,6 +164,9 @@
         plan:null, due:null, open:false,
         issues:[...new Set(g.signals.map(s=>s.kind))].map(code=>({code,message:labels[code]}))
       } : classify(g.line,g.facts,g.signals,today);
+      const tagged = g.members.find(l=>l.specificCase);
+      if (tagged && g.follow.key!=='specific') g.follow=separateCase(g.follow,tagged);
+      g.year=documentPeriod(g.members);
       g.registrationCancelled=g.members.every(l=>l.registrationCancelled);
       // A single document may appear against multiple dossiers. Don't
       // attribute the receipt to any of them or sum conflicting totals.
@@ -136,13 +185,13 @@
       if (g.cents==null) continue;
       total+=g.cents;
       const sum=key==='settled'?g.facts.p.paid_amount_cents:
-        ['issues','waiting','scheduled'].includes(key)?g.follow.due:g.cents;
+        ['issues','waiting','scheduled','specific','unconfirmed'].includes(key)?g.follow.due:g.cents;
       if (Number.isSafeInteger(sum)) {bucket.cents+=sum;bucket.known++;}
     }
     return {stats,total,count:groups.length};
   }
 
-  const api={classify,groupInvoices,summarize,categories,labels,statusText,priorities};
+  const api={calendarYear,period,classify,groupInvoices,summarize,categories,labels,statusText,priorities};
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   else root.BillingOverview=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -8,13 +8,13 @@
 
 @media(max-width:700px){.billing-modal-overlay{padding:10px}.billing-modal{padding:14px}.billing-modal-grid,.qonto-form-grid{grid-template-columns:1fr}}
 </style>
-<link rel="stylesheet" href="{{ url_for('static', filename='css/billing-overview.css', v='20261229-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/billing-overview.css', v='20261229-fiscal3') }}">
 <div class="admin-billing-page print-root">
   <div class="admin-billing-shell">
     <header class="bill-top no-print">
       <div>
         <h1 id="pageHeading">Gestion des factures</h1>
-        <p id="pageSubtitle">Facturation des stagiaires depuis le 1er juin 2026</p>
+        <p id="pageSubtitle">Suivi des factures et des règlements par exercice comptable</p>
       </div>
       <div class="bill-actions">
         <a class="bl-btn" href="{{ url_for('admin_sessions') }}" data-bi="back">Sessions</a>
@@ -32,6 +32,11 @@
       {% if can_use_chorus %}<a href="{{ url_for('admin_sessions_billing', view='chorus') }}">CHORUS <span data-bi="link"></span></a>{% endif %}
       {% if quality_visible is defined and quality_visible() %}<a href="{{ url_for('admin_quality') }}">Contrôle qualité <span data-bi="link"></span></a>{% endif %}
     </nav>
+    <section class="bl-periods no-print" aria-label="Exercice comptable">
+      <div class="bl-period-label"><strong>Exercice comptable</strong><span id="periodRange"></span></div>
+      <div id="fiscalPeriods" role="group" aria-label="Choisir un exercice"></div>
+    </section>
+    <p id="periodNote" class="bl-guidance no-print" hidden></p>
     <div class="bill-scope no-print">
       <div class="bl-totals" id="scopeTotals" aria-live="polite">Chargement des factures…</div>
       <select aria-label="Périmètre des inscriptions" id="scopeFilter">
@@ -44,7 +49,7 @@
     <div id="issueReasons" class="bl-causes no-print" hidden aria-label="Motif principal de chaque anomalie"></div>
     <details id="billingReview" hidden>
       <summary><span data-bi="flag"></span><span id="reviewCount"></span><span class="bl-review-hint">Hors totaux</span><span data-bi="down"></span></summary>
-      <p>Ces signalements internes restent visibles quels que soient les filtres. Vérifier la pièce avant de facturer ou de relancer.</p>
+      <p>Ces pièces sont rattachées à la période sélectionnée et restent hors des totaux. Vérifiez leur rattachement avant toute relance.</p>
       <ol id="reviewItems"></ol>
     </details>
     <div class="bl-list">
@@ -55,13 +60,13 @@
             <option value="">Tous les paiements</option><option value="open">Reste à payer</option>
             <option value="unpaid">Non payé</option><option value="partially_paid">Paiement partiel</option>
             <option value="paid">Payée</option><option value="paid_or_partially_paid">Payée ou partielle</option>
-            <option value="control">À contrôler</option><option value="not_applicable">Non applicable</option>
+            <option value="control">À contrôler</option><option value="unconfirmed">CPF à confirmer</option><option value="not_applicable">Non applicable</option>
           </select>
           <select id="scheduleFilter" aria-label="Suivi du paiement">
             <option value="">Tous les suivis</option><option value="missing">Sans paiement prévu</option><option value="nodate">Sans prochaine date</option>
             <option value="covered">Échéancier couvert</option><option value="pending">En traitement</option>
             <option value="partial">Solde non couvert</option><option value="excess">Trop programmé</option>
-            <option value="uncertain">Échéancier à vérifier</option><option value="cpf">Paiement CPF inconnu</option>
+            <option value="uncertain">Échéancier à vérifier</option><option value="cpf">CPF à confirmer</option>
             <option value="other">Autres anomalies</option>
           </select>
           <button type="button" class="bl-btn" id="toggleFilters" aria-controls="advancedFilters" aria-expanded="false" data-bi="filter">Filtres <span id="filterCount"></span></button>
@@ -105,8 +110,8 @@
     </div>
   </div>
 </div>
-<script src="{{ url_for('static', filename='js/billing-schedule-status.js', v='20261229-1') }}"></script>
-<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261229-1') }}"></script>
+<script src="{{ url_for('static', filename='js/billing-schedule-status.js', v='20261229-fiscal3') }}"></script>
+<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261229-fiscal3') }}"></script>
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
@@ -144,22 +149,29 @@ function invoicePaymentData(l){
     payment_percentage:settled?100:Math.min(Math.max(percentage,0),99.99),payment_status:status,settled};
 }
 function isCancelledInvoice(l){return ['cancelled','canceled'].includes(normalizedInvoiceStatus(l))||['cancelled','canceled'].includes(invoicePaymentData(l).payment_status);}
-function normalizedPaymentStatus(l){if(isExternalInvoice(l)||!hasInvoice(l))return 'not_applicable';if(l.cpfPaymentUnknown)return 'control';if(isControlLine(l))return 'control';if(isCancelledInvoice(l))return 'not_applicable';const p=invoicePaymentData(l);if(p.settled)return 'paid';if(p.paid_amount_cents>0)return 'partially_paid';return 'unpaid';}
+function normalizedPaymentStatus(l){if(isExternalInvoice(l)||!hasInvoice(l))return 'not_applicable';if(isCancelledInvoice(l))return 'not_applicable';if(isControlLine(l))return 'control';if(l.cpfPaymentUnknown)return 'unconfirmed';const p=invoicePaymentData(l);if(p.settled)return 'paid';if(p.paid_amount_cents>0)return 'partially_paid';return 'unpaid';}
 function isOutstandingFinalInvoice(l){return hasInvoice(l)&&['finalized','sent','paid'].includes(normalizedInvoiceStatus(l))&&['unpaid','partially_paid'].includes(normalizedPaymentStatus(l))&&invoicePaymentData(l).remaining_amount_cents>0;}
 function hasNoNextDirectDebit(l){return !isCpfQontoLine(l)&&!l.cpfWedofInvoice&&!l.cpfWedofReferenceOnly&&isOutstandingFinalInvoice(l)&&!l.qontoDirectDebitSyncWarning&&!nextDirectDebitDate(l);}
-function invoiceBadge(l){if(isExternalInvoice(l))return `<span class="invoice-number">Externe</span>${l.externalInvoiceMarkedAt?`<span class="cell-sub">${fmtDate(l.externalInvoiceMarkedAt)}</span>`:''}`;if(!hasInvoice(l))return '<span class="invoice-number">Sans numéro</span>';const number=escapeHtml(l.qontoInvoiceNumber||l.qontoInvoiceId||l.qontoDraftId||'Référence à synchroniser');const date=l.invoiceGeneratedAt?`<span class="cell-sub">${fmtDate(l.invoiceGeneratedAt)}</span>`:'';return `<span class="invoice-number">${number}</span>${date}`;}
+function invoiceBadge(l){
+  const period=BillingOverview.period(l);
+  const number=isExternalInvoice(l)?'Externe':!hasInvoice(l)?'Sans numéro':l.qontoInvoiceNumber||l.qontoInvoiceId||l.qontoDraftId||'Référence à synchroniser';
+  const date=period.date?formatBillingDateFr(period.date):period.source==='number'?'Exercice '+period.year:
+    period.source==='unknown'?'Date à confirmer':'';
+  const source=period.source==='creation'?'Date de création enregistrée':period.source==='number'?'Année du numéro de facture':'Date d’émission';
+  return `<span class="invoice-number">${escapeHtml(number)}</span>${date?`<span class="cell-sub" title="${source}">${date}</span>`:''}`;
+}
 function statusBadge(l){const s=normalizedInvoiceStatus(l),finalized=isCpfSource(l)?'<span class="badge blue">Facture générée</span>':'<span class="badge blue">Finalisée</span>';return ({generated:finalized,paid:'<span class="badge green">Payée</span>',sent:'<span class="badge blue">Envoyée</span>',finalized,draft:'<span class="badge orange">Brouillon créé</span>',cancelled:'<span class="badge gray">Annulée</span>',control:'<span class="badge red">À contrôler</span>',external_generated:'<span class="badge green">Générée ailleurs</span>',not_invoiced:'<span class="badge gray">Non générée</span>'}[s]||'<span class="badge red">À contrôler</span>');}
-function paymentProgressCell(l,withNext=true){if(isCancelledInvoice(l))return '<div class="payment-progress payment-progress--cancelled">Facture annulée</div>';if(isExternalInvoice(l)||!hasInvoice(l))return '<span class="badge gray">Non applicable</span>';if(l.cpfPaymentUnknown)return '<span class="badge gray">À synchroniser</span>';if(isControlLine(l))return '<span class="badge red">À contrôler</span>';const p=invoicePaymentData(l), status=normalizedPaymentStatus(l), rounded=p.settled?100:Math.min(99,Math.round(p.payment_percentage)), width=Math.min(Math.max(p.payment_percentage,0),100).toFixed(2);const isPaid=p.settled;const cls=isPaid?'paid':(p.paid_amount_cents>0?'partial':'unpaid');const bottom=isPaid?'Soldé':`${p.paid_amount_cents>0?'Partiel':'Non payé'} · Reste ${fmtMoneyCents(p.remaining_amount_cents)}`;const nextDebit=!isPaid?nextDirectDebitDate(l):'',nextDebitLabel=!withNext?'':(!isPaid&&l.qontoDirectDebitSyncWarning)?'<span class="badge gray payment-progress-missing" title="Actualisez Qonto pour vérifier la programmation.">Programmation à vérifier</span>':nextDebit?`<div class="payment-progress-next">Prochain prélèvement prévu le ${escapeHtml(formatBillingDateFr(nextDebit))}</div>`:(hasNoNextDirectDebit(l)?'<span class="badge orange payment-progress-missing" title="Actualisez Qonto pour vérifier la programmation.">Aucun prélèvement confirmé</span>':'');return `<div class="payment-progress payment-progress--${cls}" data-payment-status="${escapeHtml(status)}"><div class="payment-progress-top"><span class="payment-progress-paid">${fmtMoneyCents(p.paid_amount_cents)} encaissé${p.paid_amount_cents>100?'s':''}</span><span class="payment-progress-percent">${rounded} %</span></div><div class="payment-progress-track" aria-label="Paiement ${rounded} %"><div class="payment-progress-fill" style="width:${width}%"></div></div><div class="payment-progress-bottom">${bottom}</div>${p.cashAppliedCents?`<div class="cell-sub">dont ${fmtMoneyCents(p.cashAppliedCents)} en espèces</div>`:''}${nextDebitLabel}</div>`;}
+function paymentProgressCell(l,withNext=true){if(isCancelledInvoice(l))return '<div class="payment-progress payment-progress--cancelled">Facture annulée</div>';if(isExternalInvoice(l)||!hasInvoice(l))return '<span class="badge gray">Non applicable</span>';if(l.cpfPaymentUnknown)return '<span class="badge gray">Non renseigné</span>';if(isControlLine(l))return '<span class="badge red">À contrôler</span>';const p=invoicePaymentData(l), status=normalizedPaymentStatus(l), rounded=p.settled?100:Math.min(99,Math.round(p.payment_percentage)), width=Math.min(Math.max(p.payment_percentage,0),100).toFixed(2);const isPaid=p.settled;const cls=isPaid?'paid':(p.paid_amount_cents>0?'partial':'unpaid');const bottom=isPaid?'Soldé':`${p.paid_amount_cents>0?'Partiel':'Non payé'} · Reste ${fmtMoneyCents(p.remaining_amount_cents)}`;const nextDebit=!isPaid?nextDirectDebitDate(l):'',nextDebitLabel=!withNext?'':(!isPaid&&l.qontoDirectDebitSyncWarning)?'<span class="badge gray payment-progress-missing" title="Actualisez Qonto pour vérifier la programmation.">Programmation à vérifier</span>':nextDebit?`<div class="payment-progress-next">Prochain prélèvement prévu le ${escapeHtml(formatBillingDateFr(nextDebit))}</div>`:(hasNoNextDirectDebit(l)?'<span class="badge orange payment-progress-missing" title="Actualisez Qonto pour vérifier la programmation.">Aucun prélèvement confirmé</span>':'');return `<div class="payment-progress payment-progress--${cls}" data-payment-status="${escapeHtml(status)}"><div class="payment-progress-top"><span class="payment-progress-paid">${fmtMoneyCents(p.paid_amount_cents)} encaissé${p.paid_amount_cents>100?'s':''}</span><span class="payment-progress-percent">${rounded} %</span></div><div class="payment-progress-track" aria-label="Paiement ${rounded} %"><div class="payment-progress-fill" style="width:${width}%"></div></div><div class="payment-progress-bottom">${bottom}</div>${p.cashAppliedCents?`<div class="cell-sub">dont ${fmtMoneyCents(p.cashAppliedCents)} en espèces</div>`:''}${nextDebitLabel}</div>`;}
 function payBadge(l){return paymentProgressCell(l,false);}
 function finBadge(t){return `<span class="badge ${t==='CPF'?'violet':'blue'}">${escapeHtml(t==='PERSONNEL'?'Personnel':t==='AUTRE'?'Autre':(t||'—'))}</span>`}
 function invoiceStatusLabel(s){return ({paid:'Payée',sent:'Envoyée',generated:'Facture générée',finalized:'Finalisée',draft:'Brouillon créé',cancelled:'Annulée',control:'À contrôler',external_generated:'Générée ailleurs',not_invoiced:'Non générée',not_generated:'Non générée'}[s]||'Non générée')}
-function paymentStatusLabel(s, line=null){const v=line?normalizedPaymentStatus(line):s;return ({paid:'Payée',partially_paid:'Paiement partiel',unpaid:'Non payé',not_applicable:'Non applicable',control:'À contrôler',unknown:'Non applicable'}[v]||'Non applicable')}
+function paymentStatusLabel(s, line=null){const v=line?normalizedPaymentStatus(line):s;return ({paid:'Payée',partially_paid:'Paiement partiel',unpaid:'Non payé',not_applicable:'Non applicable',control:'À contrôler',unconfirmed:'Paiement non renseigné',unknown:'Non applicable'}[v]||'Non applicable')}
 function matchesPaymentFilter(pay, filter){if(!filter)return true;if(filter==='paid_or_partially_paid')return pay==='paid'||pay==='partially_paid';return pay===filter;}
 function traineeUrl(l){return `/admin/sessions/${encodeURIComponent(l.sessionId||'')}/stagiaires/${encodeURIComponent(l.traineeId||l.studentId||'')}`;}
 function traineeCell(l){const name=`${(l.traineeLastName||'').toUpperCase()} ${l.traineeFirstName||''}`.trim(),cancelled=l.registrationCancelled?'<span class="badge red" style="display:flex;width:max-content;margin-top:5px">Inscription annulée</span>':'';if(!l.sessionId||!(l.traineeId||l.studentId))return `<strong>${escapeHtml(name)}</strong>${cancelled}`;return `<a class="trainee-link" href="${traineeUrl(l)}"><strong>${escapeHtml(name)}</strong></a>${cancelled}`;}
 function wedofCell(l){const externalId=l.cpfWedofExternalId||'',billingState=normalizeStatusValue(l.cpfWedofBillingState),billingLabel=['billed','invoiced','invoice_generated','facture','facturee'].includes(billingState)?'Facturée dans WEDOF':'Source WEDOF',state=l.cpfWedofState?`<span class="cell-sub">État : ${escapeHtml(l.cpfWedofState)}</span>`:'',link=l.cpfWedofUrl?`<a class="wedof-link" href="${escapeHtml(l.cpfWedofUrl)}" target="_blank" rel="noopener">Ouvrir le dossier ↗</a>`:'';return `<span class="wedof-reference">${escapeHtml(externalId||'Ancienne facture CPF')}</span><br><span class="wedof-source-badge">${billingLabel}</span>${state}${link}`;}
 function cpfActionButtons(l){const buttons=[],invoiceId=l.qontoInvoiceId||l.qontoDraftId||'';if(invoiceId)buttons.push(`<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(invoiceId)}/pdf" target="_blank" rel="noopener">Voir facture</a>`);if(invoiceId&&!l.cpfWedofReferenceOnly)buttons.push(`<button type="button" class="btn btn-outline" data-sync="${escapeHtml(l.id)}">Synchroniser</button>`);if(l.cpfWedofUrl)buttons.push(`<a class="btn btn-primary" href="${escapeHtml(l.cpfWedofUrl)}" target="_blank" rel="noopener">Ouvrir WEDOF</a>`);return buttons.join('')||'<span class="badge gray">Référence en attente</span>';}
-function actionButtons(l){const id=escapeHtml(l.id), inv=normalizedInvoiceStatus(l), has=hasInvoice(l);if(l.registrationCancelled&&!has)return `<span class="badge red">Facturation bloquée</span><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(isCpfSource(l))return cpfActionButtons(l);if(l.specificCase&&has&&!isExternalInvoice(l))return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir facture</a><button type="button" class="btn btn-outline" data-reset-external="${id}">Générée ailleurs</button><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(isExternalInvoice(l))return `<button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button><button type="button" class="btn btn-danger" data-reset="${id}">Remettre à générer</button>`;if(isControlLine(l))return `<button type="button" class="btn btn-danger" data-reset="${id}">Réinitialiser la facture</button><button type="button" class="btn btn-outline" data-reset-external="${id}">Réinitialiser puis générée ailleurs</button><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(!has&&l.fundingConflict)return `<span class="badge red">Vérifier le financement</span>`;if(!has)return `<button type="button" class="btn btn-primary generate-invoice-button" data-gen="${id}">${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer'}</button><button type="button" class="btn btn-outline" data-external="${id}">Générée ailleurs</button><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(inv==='draft')return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir brouillon</a><button type="button" class="btn btn-primary" data-finalize-draft="${id}">Finaliser</button><button type="button" class="btn btn-danger" data-reset="${id}">Dissocier le brouillon</button><button type="button" class="btn btn-outline" data-sync="${id}">Synchroniser</button>`;if(inv==='paid'&&normalizedPaymentStatus(l)==='paid')return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir facture</a><span class="badge green">Payée</span>`;return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir facture</a><button type="button" class="btn btn-outline" data-sync="${id}">Synchroniser paiement</button>`;}
+function actionButtons(l){if(l.historicalReadOnly)return invoiceLink(l,true)+'<span class="badge gray">Archive en lecture seule</span>';const id=escapeHtml(l.id), inv=normalizedInvoiceStatus(l), has=hasInvoice(l);if(l.registrationCancelled&&!has)return `<span class="badge red">Facturation bloquée</span><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(isCpfSource(l))return cpfActionButtons(l);if(l.specificCase&&has&&!isExternalInvoice(l))return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir facture</a><button type="button" class="btn btn-outline" data-reset-external="${id}">Générée ailleurs</button><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(isExternalInvoice(l))return `<button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button><button type="button" class="btn btn-danger" data-reset="${id}">Remettre à générer</button>`;if(isControlLine(l))return `<button type="button" class="btn btn-danger" data-reset="${id}">Réinitialiser la facture</button><button type="button" class="btn btn-outline" data-reset-external="${id}">Réinitialiser puis générée ailleurs</button><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(!has&&l.fundingConflict)return `<span class="badge red">Vérifier le financement</span>`;if(!has)return `<button type="button" class="btn btn-primary generate-invoice-button" data-gen="${id}">${l.invoicePartIndex>1&&!l.invoicePartCents?'Facturer le solde':'Générer'}</button><button type="button" class="btn btn-outline" data-external="${id}">Générée ailleurs</button><button type="button" class="btn btn-outline" data-history="${id}">Voir détails</button>`;if(inv==='draft')return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir brouillon</a><button type="button" class="btn btn-primary" data-finalize-draft="${id}">Finaliser</button><button type="button" class="btn btn-danger" data-reset="${id}">Dissocier le brouillon</button><button type="button" class="btn btn-outline" data-sync="${id}">Synchroniser</button>`;if(inv==='paid'&&normalizedPaymentStatus(l)==='paid')return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir facture</a><span class="badge green">Payée</span>`;return `<a class="btn btn-outline" href="/admin/qonto/invoices/${encodeURIComponent(l.qontoInvoiceId||l.qontoDraftId||"")}/pdf" target="_blank" rel="noopener">Voir facture</a><button type="button" class="btn btn-outline" data-sync="${id}">Synchroniser paiement</button>`;}
 const billIcons={
   files:'M14 2H5v20h14V7z M14 2v6h5 M8 12h8 M8 16h6',
   book:'m2 9 10-5 10 5-10 5z M6 11v6q6 5 12 0v-6 M22 9v7',
@@ -182,13 +194,55 @@ const billIcon = name=>`<svg aria-hidden="true" focusable="false" class="bl-icon
 const billKinds={
   issues:['Anomalies','alert','de solde connu'],scheduled:['Échéances prévues','calendar','à encaisser'],
   prepare:['À facturer','edit','à émettre'],settled:['Soldées','check','encaissés'],
-  waiting:['En attente CPF','clock','à recevoir'],external:['Hors logiciel','external','facturés'],cancelled:['Annulées','cancel','']
+  specific:['Cas spécifiques','flag','de solde connu'],unconfirmed:['CPF à confirmer','book',''],
+  waiting:['CPF à recevoir','clock','à recevoir'],external:['Hors logiciel','external','facturés'],cancelled:['Annulées','cancel','']
 };
 let groups=[],visibleGroups=[],reviewRows=[],scopeGroups=[],searchRows=[],expandedBills=new Set(),receiptFacts=new WeakMap(),cpfSources=new Set();
 let fetchRevision=0;
 const collator=new Intl.Collator('fr',{numeric:true,sensitivity:'base'});
 const fold=value=>String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[\u202f\u00a0]/g,' ').trim();
-const invoiceDate=l=>String(l.invoiceGeneratedAt||l.externalInvoiceMarkedAt||l.qonto_invoice?.issue_date||'').slice(0,10);
+const invoiceDate=l=>BillingOverview.period(l).date;
+const initialPeriod=new URLSearchParams(location.search).get('year');
+const periodLabels={pending:'À émettre',unknown:'Date à confirmer',all:'Tout afficher'};
+let fiscalPeriod=/^(?:20\d\d|all|pending|unknown)$/.test(initialPeriod||'')?initialPeriod:BillingOverview.calendarYear();
+let regularGroups=[],cpfGroups=[],unmatchedRows=[];
+const inPeriod=g=>fiscalPeriod==='all'||g.year===fiscalPeriod;
+const inScope=g=>$('scopeFilter').value==='all'||g.registrationCancelled===($('scopeFilter').value==='cancelled');
+function periodRange(){
+  if(fiscalPeriod==='pending')return 'Hors exercice · non émises';
+  if(fiscalPeriod==='unknown')return 'Hors exercice · date inconnue';
+  if(fiscalPeriod==='all')return 'Toutes périodes confondues';
+  return 'Du 01/01/'+fiscalPeriod+' au 31/12/'+fiscalPeriod;
+}
+function renderPeriods(){
+  const counts=new Map();
+  for(const g of groups.filter(inScope))counts.set(g.year,(counts.get(g.year)||0)+1);
+  const years=new Set(['2026','2027',BillingOverview.calendarYear(),fiscalPeriod,
+    ...regularGroups.map(g=>g.year),...cpfGroups.map(g=>g.year),...unmatchedRows.map(r=>r.year)]);
+  const dates=[...years].filter(y=>/^20\d\d$/.test(y)).sort();
+  const options=[...dates,...['pending','unknown'].filter(key=>years.has(key)),'all'];
+  const markup=options.map(y=>{
+    const count=y==='all'?groups.filter(inScope).length:(counts.get(y)||0);
+    const label=periodLabels[y]||y;
+    return `<button type="button" class="bl-year" data-year="${y}" aria-pressed="${y===fiscalPeriod}">${label}<span>${count}</span></button>`;
+  }).join('');
+  if($('fiscalPeriods').innerHTML!==markup)$('fiscalPeriods').innerHTML=markup;
+  $('periodRange').textContent=periodRange();
+  $('allInvoicesCount').textContent=regularGroups.filter(g=>!g.registrationCancelled&&inPeriod(g)).length;
+  $('cpfInvoicesCount').textContent=cpfGroups.filter(g=>!g.registrationCancelled&&inPeriod(g)).length;
+  const note={
+    pending:'Les brouillons et les dossiers à facturer rejoindront leur exercice à l’émission de la facture.',
+    unknown:'Aucune date d’émission ni année fiable. Le marquage « générée ailleurs » ne donne pas la date de la facture.',
+    all:'Cette vue regroupe toutes les années, les pièces non datées et les dossiers à facturer.'
+  }[fiscalPeriod]||'';
+  const help={
+    waiting:'La Caisse des Dépôts doit encore régler ce solde selon les données disponibles. Aucune date de versement n’est confirmée.',
+    unconfirmed:'La facture est référencée, mais son règlement est inconnu. Son montant est exclu du reste à encaisser.',
+    specific:'Suivi individuel, hors anomalies. Le paiement et les éventuelles échéances restent visibles sur chaque ligne.'
+  }[activeBillingStatFilter]||'';
+  $('periodNote').textContent=[note,help].filter(Boolean).join(' ');
+  $('periodNote').hidden=!$('periodNote').textContent;
+}
 const shortMoney=c=>Number.isSafeInteger(c)?fmtMoneyCents(c):'—';
 const fullName=l=>[l.traineeLastName,l.traineeFirstName].filter(Boolean).join(' ');
 const isCpfSource=l=>cpfSources.has(l);
@@ -225,6 +279,8 @@ function searchText(l,g){
     g.follow.issues.map(i=>i.message).join(' ')].join(' '));
 }
 function selectSchedule(g,code){
+  if(code==='cpf')return g.follow.key==='unconfirmed';
+  if(code&&g.follow.key==='specific')return false;
   if(code==='nodate')return g.follow.due>0&&!g.facts.cpf&&!g.follow.plan?.nextDate&&g.follow.plan?.state!=='pending';
   const f=g.follow;
   if(!code)return true;
@@ -242,7 +298,7 @@ function lineMatchesCurrentFilters(l,g,filters){
     && (!filters.financingFilter||l.financingType===filters.financingFilter)
     && (!filters.invoiceFilter||invoice===filters.invoiceFilter)
     && (filters.paymentFilter==='open'?g.follow.due>0:matchesPaymentFilter(payment, filters.paymentFilter))
-    && (!filters.specificFilter||!!l.specificCase===(filters.specificFilter==='yes'))
+    && (!filters.specificFilter||(g.follow.key==='specific')===(filters.specificFilter==='yes'))
     && (!filters.startDateFilter||(day&&day>=filters.startDateFilter))
     && (!filters.endDateFilter||(until&&until<=filters.endDateFilter))
     && (!filters.minAmount||Number(l.amount)>=Number(filters.minAmount))
@@ -271,7 +327,7 @@ function sortGroups(a,b){
     default:return top(a)-top(b)||byNext()||byDate(a,b)||a.order-b.order;
   }
 }
-function canSelect(g){return activeBillingView==='all'&&!g.registrationCancelled&&!g.conflict&&!g.facts.cancelled}
+function canSelect(g){return !g.line.historicalReadOnly&&activeBillingView==='all'&&!g.registrationCancelled&&!g.conflict&&!g.facts.cancelled}
 function applyFilters(){
   const url=new URL(window.location.href);
   if((url.searchParams.get('status')||'')!==activeBillingStatFilter){
@@ -281,7 +337,7 @@ function applyFilters(){
   const controls=[...document.querySelectorAll('.billing-filters input,.billing-filters select')];
   const filters=Object.fromEntries(controls.map(el=>[el.id,el.value]));
   filters.words=fold(filters.q).split(/\s+/).filter(Boolean);
-  scopeGroups=groups.filter(g=>$('scopeFilter').value==='all'||g.registrationCancelled===($('scopeFilter').value==='cancelled'));
+  scopeGroups=groups.filter(g=>inPeriod(g)&&inScope(g));
   searchRows=scopeGroups.filter(g=>selectSchedule(g,filters.scheduleFilter)&&g.members.some(l=>lineMatchesCurrentFilters(l,g,filters)));
   visibleGroups=searchRows.filter(g=>!activeBillingStatFilter||bucketKey(g)===activeBillingStatFilter).sort(sortGroups);
   filtered=visibleGroups.map(g=>g.line);
@@ -292,6 +348,7 @@ function applyFilters(){
   render();
 }
 function renderStats(){
+  renderPeriods();
   const {stats,total,count}=BillingOverview.summarize(searchRows);
   const isIssues=activeBillingView==='issues';
   const measure=labelCount(count,'ligne de facturation','lignes de facturation')+(searchRows.length!==scopeGroups.length?' sur '+scopeGroups.length:'');
@@ -299,7 +356,7 @@ function renderStats(){
   $('scopeTotals').textContent=measure+scope;
   $('scopeTotals').title='Chaque facture est classée une seule fois. Les annulations et les montants litigieux sont exclus du total.';
   const keys=BillingOverview.categories.filter(key=>stats[key].count||activeBillingStatFilter===key||
-    (activeBillingView==='all'&&['issues','scheduled','prepare','settled'].includes(key)));
+    (activeBillingView==='all'&&['issues','scheduled','specific','settled'].includes(key)));
   $('stats').hidden=isIssues;
   $('issueReasons').hidden=!isIssues;
   if(isIssues){
@@ -311,7 +368,8 @@ function renderStats(){
   $('stats').style.setProperty('--bl-count',keys.length||1);
   $('stats').innerHTML=isIssues?'':keys.map(key=>{
     const [label,icon,hint]=billKinds[key],s=stats[key],pressed=key===activeBillingStatFilter;
-    const caption=s.known?shortMoney(s.cents)+' '+hint: key==='cancelled'?'Hors totaux':s.count?'Montant à vérifier':'Aucune ligne';
+    const caption=key==='unconfirmed'?'Règlement inconnu':key==='specific'&&!s.known?'Suivi individuel':
+      s.known?shortMoney(s.cents)+' '+hint: key==='cancelled'?'Hors totaux':s.count?'Montant à vérifier':'Aucune ligne';
     return `<button type="button" class="bl-stat bl-${key}" data-stat-filter="${key}" aria-pressed="${pressed}">
       <span class="bl-kpi-title">${billIcon(icon)}${label}</span><b>${s.count}</b><small>${caption}</small></button>`;
   }).join('');
@@ -329,7 +387,7 @@ function updateBar(){
   $('bulkGenerate').disabled=!chosen.some(g=>canIssue(g.line));
 }
 function canIssue(l){
-  return !l.registrationCancelled && !l.fundingConflict && !hasInvoice(l) && normalizedInvoiceStatus(l)==='not_invoiced';
+  return !l.historicalReadOnly && !l.registrationCancelled && !l.fundingConflict && !hasInvoice(l) && normalizedInvoiceStatus(l)==='not_invoiced';
 }
 function resetBillingFilters(){
   document.querySelectorAll('.billing-filters input,.billing-filters select').forEach(el=>{
@@ -347,8 +405,9 @@ function setBillingView(view,{updateUrl=true,resetFilters=true}={}){
   receiptFacts=new WeakMap();cpfSources=new Set(cpfInvoiceLines);
   const normal=BillingOverview.groupInvoices(billingLines,factsFor,reviewRows);
   const special=BillingOverview.groupInvoices(cpfInvoiceLines,factsFor);
-  $('allInvoicesCount').textContent=normal.groups.filter(g=>!g.registrationCancelled).length;
-  $('cpfInvoicesCount').textContent=special.groups.filter(g=>!g.registrationCancelled).length;
+  regularGroups=normal.groups;
+  cpfGroups=special.groups;
+  unmatchedRows=normal.unmatched.map(r=>({...r,year:BillingOverview.period(r).year}));
   if(issues){
     // WEDOF may also expose the very same invoice, with the same ID or number.
     const all=new Map(normal.groups.map(g=>[g.key,g]));
@@ -359,7 +418,7 @@ function setBillingView(view,{updateUrl=true,resetFilters=true}={}){
     }
     groups=[...all.values()].filter(g=>g.follow.key==='issues');
   }else groups=cpf?special.groups:normal.groups;
-  lines=groups.flatMap(g=>g.members);
+  lines=groups.filter(inPeriod).flatMap(g=>g.members);
   groups.forEach(g=>{g.search=new Map(g.members.map(l=>[l,searchText(l,g)]));});
   document.querySelectorAll('[data-billing-view]').forEach(btn=>{
     const active=btn.dataset.billingView===activeBillingView;
@@ -369,7 +428,8 @@ function setBillingView(view,{updateUrl=true,resetFilters=true}={}){
   page.classList.toggle('cpf-view',cpf);page.classList.toggle('bl-readonly',cpf||issues);
   $('pageHeading').textContent=cpf?'Factures CPF':issues?'Toutes les anomalies':'Gestion des factures';
   $('pageSubtitle').textContent=cpf?'Toutes les factures CPF Qonto générées via WEDOF, regroupées dans une vue dédiée.':
-    issues?'Factures et dossiers CPF à vérifier, inscriptions annulées incluses par défaut.':'Facturation des stagiaires depuis le 1er juin 2026';
+    issues?'Inscriptions annulées incluses. Cas spécifiques et règlements CPF inconnus suivis à part.':
+    'Classement par date d’émission, quelle que soit la date du règlement.';
   $('printTitle').textContent=$('pageHeading').textContent;
   $('funderHeader').textContent=cpf?'Dossier WEDOF':'Financeur';
   if(updateUrl){
@@ -378,7 +438,7 @@ function setBillingView(view,{updateUrl=true,resetFilters=true}={}){
     history.replaceState({},'',url);
   }
   rebuildFilterOptions();
-  renderBillingReview(cpf?[]:normal.unmatched,issues&&resetFilters);
+  renderBillingReview(cpf?[]:unmatchedRows.filter(r=>inPeriod(r)&&(!issues||!r.specificCase)),issues&&resetFilters);
   applyFilters();
 }
 function renderBillingReview(rows,open=false){
@@ -391,6 +451,7 @@ function renderBillingReview(rows,open=false){
   for(const row of rows){
     const li=document.createElement('li');
     const bits=[BillingOverview.labels[row.kind]||'À vérifier'];
+    if(row.specificCase)bits.push('Cas spécifique');
     if(row.number)bits.push('Pièce '+row.number);
     if(row.invoiceCents!=null)bits.push('Qonto '+fmtMoneyCents(row.invoiceCents));
     if(row.localCents!=null)bits.push('Fiche '+fmtMoneyCents(row.localCents));
@@ -411,13 +472,15 @@ async function load(){
   if(!r.ok||!Array.isArray(j.lines))throw new Error(j.message||j.error||'Chargement impossible');
   if(j.reset_count)toast(labelCount(j.reset_count,'facture Qonto introuvable','factures Qonto introuvables'),'info');
   if(j.sync_warning)toast(j.sync_warning,'error');
-  billingLines=j.lines;cpfInvoiceLines=j.cpf_invoice_lines||[];reviewRows=j.billing_review||[];
+  billingLines=j.lines.concat(j.historical_invoice_lines||[]);cpfInvoiceLines=j.cpf_invoice_lines||[];reviewRows=j.billing_review||[];
   setBillingView(activeBillingView,{updateUrl:false,resetFilters:false});
 }
 function acceptLocalChange(id,updated){
   if(!updated){load().catch(showTableError);return;}
   fetchRevision++;
   billingLines=billingLines.map(l=>l.id===id?updated:l);
+  cpfInvoiceLines=cpfInvoiceLines.map(l=>l.id===id?{...l,specificCase:updated.specificCase,
+    specificCaseReason:updated.specificCaseReason,specificCaseAutomatic:updated.specificCaseAutomatic}:l);
   selected.delete(id);
   setBillingView(activeBillingView,{updateUrl:false,resetFilters:false});
 }
@@ -430,14 +493,13 @@ function followCell(g){
     else if(f.primary==='excess'&&p?.coveredCents!=null)sub=shortMoney(p.coveredCents)+' programmés';
     else if(f.primary==='missing')sub='Aucune échéance confirmée';
     else if(f.primary==='duplicate')sub='Vérifier le rattachement';
-    else if(f.primary==='cpf')sub='À synchroniser';
     else if(f.primary==='uncertain')sub=p?.reason||'Vérifier dans Qonto';
     else if(f.key==='scheduled')sub=p.count>1?labelCount(p.count,'échéance restante','échéances restantes'):'Solde couvert';
   } else sub=f.detail;
   const date=p?.nextDate;
   const next=date?`<span class="bl-due">${p.nextCents!=null?shortMoney(p.nextCents)+' · ':''}${formatBillingDateFr(date)}</span>`:'';
   const extra=f.issues.length>1?` <span class="bl-extra">+${f.issues.length-1}</span>`:'';
-  const caption=(f.key==='scheduled'&&date)?'':sub;
+  const caption=f.key==='specific'&&f.notes?.length?f.notes[0].message:(f.key==='scheduled'&&date)?'':sub;
   return `<span class="bl-follow bl-${f.key}" title="${escapeHtml(f.detail)}">${billIcon(billKinds[f.key][1])}${escapeHtml(f.title)}${extra}</span>
     ${caption?`<span class="cell-sub">${escapeHtml(caption)}</span>`:''}${next}`;
 }
@@ -448,14 +510,14 @@ function invoiceLink(l,primary=false){
   return `<a class="bl-quick" href="/admin/qonto/invoices/${encodeURIComponent(id)}/pdf" target="_blank" rel="noopener" title="${label} PDF" aria-label="${label} PDF ${escapeHtml(l.qontoInvoiceNumber||fullName(l))}">${billIcon('files')}${primary?'PDF':''}</a>`;
 }
 function specificControl(l){
-  if(isCpfSource(l))return '';
+  if(isCpfSource(l)||l.historicalReadOnly)return '';
   return `<div class="bl-specific"><label class="specific-case-label"><input type="checkbox" data-specific-case="${escapeHtml(l.id)}" ${l.specificCase?'checked':''} ${l.registrationCancelled?'disabled':''}> Cas spécifique</label>
     ${l.specificCaseAutomatic?'<span class="cell-sub">Activé automatiquement pour un paiement en espèces. Vous pouvez le décocher.</span>':''}
     ${l.specificCaseReason?`<span class="specific-case-reason">${escapeHtml(l.specificCaseReason)}</span>`:''}</div>`;
 }
 function scheduleDetails(g){
   const f=g.follow,p=f.plan;
-  const msgs=f.issues.map(i=>i.message);
+  const msgs=(f.notes||f.issues).map(i=>i.message);
   if(!g.conflict){
     if(g.line.qontoDirectDebitSyncWarning)msgs.push(g.line.qontoDirectDebitSyncWarning);
     if(g.line.qontoBankTransferSyncWarning)msgs.push(g.line.qontoBankTransferSyncWarning);
@@ -478,13 +540,16 @@ function detailView(g){
   const pieces=g.members.map(r=>{
     const f=factsFor(r);
     const actions=actionButtons(r);
-    const history=(!isCpfSource(r)&&!actions.includes('data-history='))?`<button type="button" class="btn btn-outline" data-history="${escapeHtml(r.id)}">Historique</button>`:'';
+    const history=(!r.historicalReadOnly&&!isCpfSource(r)&&!actions.includes('data-history='))?`<button type="button" class="btn btn-outline" data-history="${escapeHtml(r.id)}">Historique</button>`:'';
     const funds=[r.financeurName||r.financingLabel||r.financingType,r.invoicePartIndex?'Part '+Number(r.invoicePartIndex):''].filter(Boolean).join(' · ');
     return `<div class="bl-details">
       <section><h3>${traineeCell(r)}</h3>
         <p>${escapeHtml(r.sessionName||r.formationName||'Session non renseignée')}</p>
         <p>${escapeHtml(r.dateLabel||[r.dateStart,r.dateEnd].filter(Boolean).map(formatBillingDateFr).join(' – '))}</p>
         <p>${escapeHtml(funds)} · ${fmtMoney(r.amount)}</p>
+        ${r.externalInvoiceMarkedAt?`<p>Marquée hors logiciel le ${fmtDate(r.externalInvoiceMarkedAt)}</p>`:''}
+        ${BillingOverview.period(r).source==='creation'?'<p>Date de création utilisée, date d’émission non transmise.</p>':''}
+        ${BillingOverview.period(r).source==='number'?'<p>Exercice déduit du numéro de facture.</p>':''}
         ${r.fundingTotalCents>0?`<p>Financement total de ${fmtMoneyCents(r.fundingTotalCents)}</p>`:''}
         ${f.cpf&&r.cpfWedofExternalId?wedofCell(r):''}
         ${r.externalInvoiceNote?`<p>${escapeHtml(r.externalInvoiceNote)}</p>`:''}
@@ -510,11 +575,11 @@ function renderGroup(g,idx){
   const partial=l.invoicePartIndex?`<span class="cell-sub invoice-part-label">${hasInvoice(l)?'Part '+Number(l.invoicePartIndex):'À facturer'}${l.fundingTotalCents>0?' sur '+fmtMoneyCents(l.fundingTotalCents):''}</span>`:'';
   const quick=invoiceLink(l)||(!g.conflict&&canIssue(l)&&!isCpfSource(l)?
     `<button type="button" class="bl-quick" data-gen="${id}" aria-label="Générer la facture de ${escapeHtml(fullName(l))}" title="Générer la facture">${billIcon('edit')}</button>`:'');
-  return `<tr class="bl-row ${l.specificCase?'specific-case-row ':''}${g.registrationCancelled?'billing-registration-cancelled ':''}${open?'expanded':''}" data-invoice-key="${escapeHtml(g.key)}" data-kind="${g.follow.key}">
+  return `<tr class="bl-row ${g.follow.key==='specific'?'specific-case-row ':''}${g.registrationCancelled?'billing-registration-cancelled ':''}${open?'expanded':''}" data-invoice-key="${escapeHtml(g.key)}" data-kind="${g.follow.key}">
     <td class="bl-pick no-print"><input aria-label="Sélectionner ${escapeHtml(l.qontoInvoiceNumber||fullName(l))}" type="checkbox" data-check="${id}" ${selected.has(l.id)?'checked':''} ${canSelect(g)?'':'disabled'}></td>
     <td class="bl-piece"><button type="button" class="bl-doc-toggle" data-open-bill="${idx}" aria-expanded="${open}">${invoiceBadge(l)}</button>
       ${g.conflict?'':statusBadge(l)}</td>
-    <td class="bl-person">${student}${g.members.some(r=>r.specificCase)?'<span class="bl-tag">Cas spécifique</span>':''}</td>
+    <td class="bl-person">${student}${l.historicalReadOnly?'<span class="bl-tag">Archive</span>':''}</td>
     <td class="bl-funder">${fund}</td>
     <td class="bl-amount"><strong>${g.conflict?'—':fmtMoney(l.amount)}</strong>${partial}</td>
     <td class="bl-payment">${g.conflict?'À rapprocher':emptyPaid||payBadge(l)}</td>
@@ -543,7 +608,7 @@ function render(){
   const knownDue=visibleGroups.filter(g=>g.follow.due>0);
   const remaining=knownDue.reduce((v,g)=>v+g.follow.due,0);
   $('resultCount').textContent=labelCount(count,'résultat')+
-    (remaining?' · '+fmtMoneyCents(remaining)+' restant à encaisser':total?' · '+fmtMoneyCents(total):'');
+    (remaining?' · '+fmtMoneyCents(remaining)+' restant à encaisser':total?' · '+fmtMoneyCents(total)+' de montant total':'');
   const html=visibleGroups.map(renderGroup).join('')||
     '<tr><td class="empty" colspan="8">Aucune facture pour cette sélection. <button type="button" data-clear-search class="bl-btn">Réinitialiser les filtres</button></td></tr>';
   const tbody=$('tbody');
@@ -557,6 +622,16 @@ function initControls(){
   $('scopeFilter').value=activeBillingView==='issues'?'all':'active';
   if(activeBillingView==='issues')$('billingReview').open=true;
   const initialBucket=new URLSearchParams(location.search).get('status');
+  $('fiscalPeriods').addEventListener('click',e=>{
+    const button=e.target.closest('button[data-year]');
+    if(!button||button.dataset.year===fiscalPeriod)return;
+    fiscalPeriod=button.dataset.year;
+    const url=new URL(location.href);
+    url.searchParams.set('year',fiscalPeriod);
+    history.replaceState({},'',url);
+    setBillingView(activeBillingView);
+    $('fiscalPeriods').querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+  });
   if((activeBillingView==='issues'?BillingOverview.priorities:BillingOverview.categories).includes(initialBucket))activeBillingStatFilter=initialBucket;
   $('scopeFilter').addEventListener('change',()=>{activeBillingStatFilter='';applyFilters();});
   $('sortBills').addEventListener('change',applyFilters);
@@ -595,7 +670,7 @@ function printBilling(){
   $('printHeader').style.display='block';
   $('printMeta').textContent=`Imprimé le ${new Date().toLocaleString('fr-FR')} · ${labelCount(stats.count,'ligne')} · ${fmtMoneyCents(stats.total)} hors annulations et doublons`;
   const fields=[...document.querySelectorAll('.billing-filters select,.billing-filters input,#scopeFilter')];
-  $('printFilters').textContent=[bucketName(activeBillingStatFilter),...fields.filter(el=>el.value)
+  $('printFilters').textContent=[periodRange(),bucketName(activeBillingStatFilter),...fields.filter(el=>el.value)
     .map(el=>el.selectedOptions?el.selectedOptions[0]?.text:el.value)].filter(Boolean).join(' · ');
   window.print();$('printHeader').style.display='none';
 }
