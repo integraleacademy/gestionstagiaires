@@ -2,7 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const {period, calendarYear, classify, groupInvoices, summarize, categories} = require('../static/js/billing-overview.js');
+const {period, calendarYear, cpfSessionLinks, classify, groupInvoices, summarize, categories} = require('../static/js/billing-overview.js');
 
 const today = '2026-12-29';
 const next = '2027-01-05';
@@ -281,4 +281,32 @@ test('unissued and undated records do not pollute fiscal years', () => {
   assert.equal(groups.length,1);
   assert.equal(groups[0].year,'unknown');
   assert.equal(groups[0].cents,null);
+});
+
+test('CPF reference on another session retains the real receipt + both links, once per view', () => {
+  for (const paid of [0,150000]) {
+    const active=line('9',{financingType:'CPF',amount:1500,qontoInvoiceNumber:'FL-2026-976',
+      qonto_amount_paid_cents:paid,invoiceStatus:paid?'paid':'sent'});
+    const ref={...active,id:'ref',sessionId:'old',amount:0,cpfPaymentUnknown:true,
+      cpfWedofReferenceOnly:true,qontoInvoiceId:'',qonto_amount_paid_cents:0};
+    const views=cpfSessionLinks([active],[ref,{...active,cpfWedofInvoice:true}],factsFor);
+    assert.equal(active.otherCpfSessions,undefined);
+    for(const rows of Object.values(views)) {
+      const {groups}=group(rows);
+      assert.equal(rows.length,1);
+      assert.deepEqual(rows[0].otherCpfSessions,[ref]);
+      assert.equal(groups[0].follow.primary,'attachment');
+      assert.equal(groups[0].year,'2026');
+      assert.equal(groups[0].follow.due,150000-paid);
+      assert.equal(summarize(groups).total,150000);
+      assert.equal(summarize(groups).stats.issues.count,1);
+      assert.equal(status({...rows[0],specificCase:true}).key,'specific');
+    }
+    for (const mismatch of [{traineeId:'other'}, {qontoInvoiceId:'remote'}, {amount:100},
+      {qonto_amount_paid_cents:1}, {cpfPaymentUnknown:false}, {qontoInvoiceNumber:'FL-2026-977'}]) {
+      const separate=cpfSessionLinks([active],[{...ref,...mismatch},{...active}],factsFor);
+      assert.equal(separate.cpf.length,2);
+      assert.equal(separate.regular[0].otherCpfSessions,undefined);
+    }
+  }
 });

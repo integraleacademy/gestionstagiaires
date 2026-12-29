@@ -6,14 +6,14 @@
   const labels = {
     detached:'Pièce hors de la liste de facturation', amount:'Écart de montant',
     credit:'Avoir à confirmer', receipt:'Règlement sur pièce annulée',
-    duplicate:'Facture liée plusieurs fois', funding:'Financement à vérifier'
+    attachment:'Session CPF à vérifier', duplicate:'Facture liée plusieurs fois', funding:'Financement à vérifier'
   };
   const clean = s => String(s ?? '').trim().toUpperCase();
   const numberOf = l => clean(l.qontoInvoiceNumber);
   const pair = l => JSON.stringify([l.sessionId || '', l.traineeId || l.studentId || '']);
   const amount = l => Math.round(Number(l.amountTTC ?? l.amount ?? 0)*100);
   const categories = ['issues','scheduled','specific','prepare','settled','waiting','unconfirmed','external','cancelled'];
-  const priorities = ['missing','partial','excess','uncertain','duplicate','amount','credit','receipt','funding','sync'];
+  const priorities = ['missing','partial','excess','uncertain','attachment','duplicate','amount','credit','receipt','funding','sync'];
   const statusText = {
     missing:'Sans paiement prévu', partial:'Solde non couvert', excess:'Trop programmé',
     uncertain:'Échéancier à vérifier', covered:'Échéancier couvert', pending:'En traitement',
@@ -51,6 +51,30 @@
     if (created) return {year:created.slice(0,4),date:created,source:'creation'};
     return {year:'unknown',date:'',source:'unknown'};
   }
+  // A transferred trainee can leave a zero-value WEDOF reference in the
+  // previous session. Keep both links, but only one financial document. Do
+  // not decide which registration is correct, or merge competing receipts.
+  function cpfSessionLinks(regular, cpf, factsFor) {
+    const aliases=new Map(), linked=new Set();
+    for (const ref of cpf) {
+      const number=numberOf(ref);
+      if (!ref.cpfWedofReferenceOnly || !ref.cpfPaymentUnknown || ref.specificCase ||
+          ref.qontoInvoiceId || ref.qontoDraftId || !ref.traineeId || !ref.sessionId ||
+          !/^FL-20\d{2}-\d+$/.test(number) || amount(ref)!==0 ||
+          Number(ref.qonto_total_amount_cents||0)!==0 || Number(ref.qonto_amount_paid_cents||0)!==0) continue;
+      const matches=regular.filter(l=>numberOf(l)===number);
+      if (matches.length!==1) continue;
+      const row=matches[0];
+      if (!row.id || !row.qontoInvoiceId || !row.sessionId || !factsFor(row).cpf ||
+          row.traineeId!==ref.traineeId || row.sessionId===ref.sessionId ||
+          !cpf.some(c=>c.id===row.id && c.qontoInvoiceId===row.qontoInvoiceId && numberOf(c)===number)) continue;
+      if (!aliases.has(row.id)) aliases.set(row.id,[]);
+      aliases.get(row.id).push(ref);
+      linked.add(ref);
+    }
+    const enrich=l=>aliases.has(l.id)?{...l,otherCpfSessions:aliases.get(l.id)}:l;
+    return {regular:regular.map(enrich),cpf:cpf.filter(l=>!linked.has(l)).map(enrich)};
+  }
   function documentPeriod(members) {
     const years = new Set(members.map(l=>period(l).year));
     return years.size===1 ? [...years][0] : 'unknown';
@@ -78,6 +102,9 @@
     const result = (key, title, detail) => ({
       key, title, detail, plan, due, open, issues:Array.from(problems,([code,message])=>({code,message}))
     });
+    if (line.otherCpfSessions?.length) {
+      issue('attachment','Même référence CPF sur plusieurs sessions. Le montant de la facture est compté une seule fois.');
+    }
     for (const signal of signals) {
       if (labels[signal.kind]) issue(signal.kind, labels[signal.kind]);
     }
@@ -191,7 +218,7 @@
     return {stats,total,count:groups.length};
   }
 
-  const api={calendarYear,period,classify,groupInvoices,summarize,categories,labels,statusText,priorities};
+  const api={calendarYear,period,cpfSessionLinks,classify,groupInvoices,summarize,categories,labels,statusText,priorities};
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   else root.BillingOverview=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -111,7 +111,7 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/billing-schedule-status.js', v='20261229-fiscal3') }}"></script>
-<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261229-fiscal3') }}"></script>
+<script src="{{ url_for('static', filename='js/billing-overview.js', v='20261229-fiscal4') }}"></script>
 <script src="{{ url_for('static', filename='js/payment-balance.js', v='20261201') }}"></script>
 <script src="{{ url_for('static', filename='js/mandate-amount.js', v='20261207') }}"></script>
 <script src="{{ url_for('static', filename='js/invoice-amount.js', v='20261217-complement') }}"></script>
@@ -275,6 +275,7 @@ function searchText(l,g){
     l.formationName,l.financingType,l.financingLabel,l.financeurName,l.amount,fmtMoney(l.amount),fmtMoneyCents(p.paid_amount_cents),
     fmtMoneyCents(p.remaining_amount_cents),invoiceStatusLabel(invoice),paymentStatusLabel(payment),l.sessionName,l.dateLabel,
     l.cpfWedofExternalId,l.cpfWedofBillingState,l.cpfWedofState,l.specificCaseReason,l.specificCase?'cas spécifique':'',
+    ...(l.otherCpfSessions||[]).flatMap(ref=>[ref.cpfWedofExternalId,ref.sessionName,ref.dateLabel]),
     g.follow.title,g.follow.detail,formatBillingDateFr(g.follow.plan?.nextDate),formatBillingDateFr(invoiceDate(l)),
     g.follow.issues.map(i=>i.message).join(' ')].join(' '));
 }
@@ -403,8 +404,10 @@ function setBillingView(view,{updateUrl=true,resetFilters=true}={}){
   const cpf=activeBillingView==='cpf',issues=activeBillingView==='issues';
   if(resetFilters)resetBillingFilters();
   receiptFacts=new WeakMap();cpfSources=new Set(cpfInvoiceLines);
-  const normal=BillingOverview.groupInvoices(billingLines,factsFor,reviewRows);
-  const special=BillingOverview.groupInvoices(cpfInvoiceLines,factsFor);
+  const sources=BillingOverview.cpfSessionLinks(billingLines,cpfInvoiceLines,factsFor);
+  cpfSources=new Set(sources.cpf);
+  const normal=BillingOverview.groupInvoices(sources.regular,factsFor,reviewRows);
+  const special=BillingOverview.groupInvoices(sources.cpf,factsFor);
   regularGroups=normal.groups;
   cpfGroups=special.groups;
   unmatchedRows=normal.unmatched.map(r=>({...r,year:BillingOverview.period(r).year}));
@@ -492,6 +495,7 @@ function followCell(g){
     if(f.primary==='partial'&&p?.coveredCents!=null)sub=shortMoney(f.due-p.coveredCents)+' non prévus';
     else if(f.primary==='excess'&&p?.coveredCents!=null)sub=shortMoney(p.coveredCents)+' programmés';
     else if(f.primary==='missing')sub='Aucune échéance confirmée';
+    else if(f.primary==='attachment')sub='Voir les sessions associées';
     else if(f.primary==='duplicate')sub='Vérifier le rattachement';
     else if(f.primary==='uncertain')sub=p?.reason||'Vérifier dans Qonto';
     else if(f.key==='scheduled')sub=p.count>1?labelCount(p.count,'échéance restante','échéances restantes'):'Solde couvert';
@@ -553,6 +557,9 @@ function detailView(g){
         ${r.fundingTotalCents>0?`<p>Financement total de ${fmtMoneyCents(r.fundingTotalCents)}</p>`:''}
         ${f.cpf&&r.cpfWedofExternalId?wedofCell(r):''}
         ${r.externalInvoiceNote?`<p>${escapeHtml(r.externalInvoiceNote)}</p>`:''}
+        ${(r.otherCpfSessions||[]).map(ref=>`<p><b>Autre session référencée par WEDOF</b><br>
+          <a class="trainee-link" href="${traineeUrl(ref)}">${escapeHtml(ref.sessionName||ref.formationName||'Voir la session')}</a>
+          <br>${escapeHtml(ref.dateLabel||'')}<br>${wedofCell(ref)}</p>`).join('')}
         ${specificControl(r)}
       </section>
       ${scheduleDetails(g)}
@@ -570,7 +577,7 @@ function renderGroup(g,idx){
   const l=g.line,open=expandedBills.has(g.key),cpf=activeBillingView==='cpf',id=escapeHtml(l.id);
   const f=g.facts,student=g.conflict?`<strong>${labelCount(g.members.length,'rattachement')}</strong><span class="cell-sub">Ouvrir pour vérifier</span>`:
     `${traineeCell(l)}<span class="cell-sub">${escapeHtml(l.formationName)}${l.dateStart?' · '+formatBillingDateFr(l.dateStart):''}</span>`;
-  const fund=cpf?wedofCell(l):g.conflict?'À vérifier':`${finBadge(l.financingType)}${l.financingType==='AUTRE'?`<span class="cell-sub">${escapeHtml(l.financeurName||l.financingLabel||'')}</span>`:''}`;
+  const fund=cpf?wedofCell(l.otherCpfSessions?.[0]||l):g.conflict?'À vérifier':`${finBadge(l.financingType)}${l.financingType==='AUTRE'?`<span class="cell-sub">${escapeHtml(l.financeurName||l.financingLabel||'')}</span>`:''}`;
   const emptyPaid=f.invoice==='draft'?'<span class="cell-sub">Non émise</span>':'';
   const partial=l.invoicePartIndex?`<span class="cell-sub invoice-part-label">${hasInvoice(l)?'Part '+Number(l.invoicePartIndex):'À facturer'}${l.fundingTotalCents>0?' sur '+fmtMoneyCents(l.fundingTotalCents):''}</span>`:'';
   const quick=invoiceLink(l)||(!g.conflict&&canIssue(l)&&!isCpfSource(l)?
