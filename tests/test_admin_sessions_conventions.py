@@ -323,6 +323,66 @@ class AdminSessionsConventionsTests(unittest.TestCase):
         self.assertIn('id="sidebarConventionsSignedBadge"', html)
         self.assertIn('id="sidebarToolsConventionsSignedBadge"', html)
 
+    def test_signing_lists_current_employer_invitation_without_a_learner_link(self):
+        path = "/example/company.pdf"
+        row = {"pdf": path, "request_id": "employer-123", "status": "ongoing", "company": "Entreprise Exemple"}
+        state = {"company": True, "status": "generated", "unsigned_pdf_path": path}
+        trainee = {
+            "id": "T-EMP", "last_name": "SALARIE", "convention_status": "signing",
+            "company_convention": {"name": row["company"]}, "company_signature_target": "primary",
+            "convention_aps_pdf_path": path, "convention_signature": state,
+            "company_signature_requests": {gestion_app.company_signature.version(path): row},
+        }
+        session = {"id": "S-EMP", "training_type": "SSIAP 1", "trainees": [trainee]}
+        with patch.object(gestion_app, "load_data", return_value={"sessions": [session]}), \
+             patch.object(gestion_app, "_refresh_yousign_convention_status_if_pending") as refresh, \
+             patch.object(gestion_app, "save_data") as save:
+            for course in ("SSIAP 1", "SSIAP 3", "APS"):
+                session["training_type"] = course
+                for query in ("status=signing", "status=waiting_signature&q=employer-123", "q=Entreprise+Exemple"):
+                    with self.subTest(course=course, query=query):
+                        response = self.client.get("/admin/sessions/conventions?" + query)
+                        self.assertEqual(response.status_code, 200)
+                        html = response.get_data(as_text=True)
+                        self.assertIn("<span>À signer</span><strong>1</strong>", html)
+                        self.assertIn("SALARIE", html)
+                        self.assertIn("Signature attendue", html)
+                        self.assertIn("Entreprise Exemple", html)
+                        self.assertIn("employer-123", html)
+                        self.assertIn("/T-EMP/convention/entreprise#signature", html)
+                        self.assertNotIn(">Relancer</button>", html)
+                        self.assertNotIn("Aucune demande", html)
+            self.assertNotIn("SALARIE", self.client.get(
+                "/admin/sessions/conventions?status=action_required").get_data(as_text=True))
+            self.assertNotIn("signature_request_id", state)
+            self.assertEqual(state["status"], "generated")
+            refresh.assert_not_called()
+            save.assert_not_called()
+
+    def test_employer_tracking_respects_version_status_and_signed_original(self):
+        path, old = "/example/latest.pdf", "/example/old.pdf"
+        version = gestion_app.company_signature.version
+        requests = {version(old): {"pdf": old, "request_id": "old", "status": "ongoing"}}
+        trainee = {"company_convention": {"name": "Entreprise Exemple"}, "convention_aps_pdf_path": path,
+                   "company_signature_requests": requests, "convention_signature": {"status": "generated"}}
+        status = gestion_app._convention_automation_status_key
+        self.assertEqual(status(trainee), "generated")
+        row = requests[version(path)] = {"pdf": path, "status": "ongoing"}
+        self.assertEqual(status(trainee), "generated")
+        row["request_id"] = "current"
+        for remote, expected in (("draft", "generated"), ("ongoing", "waiting_signature"),
+                                 ("activated", "waiting_signature"), ("expired", "expired"),
+                                 ("declined", "refused"), ("canceled", "canceled"),
+                                 ("paused", "sent"), ("approval", "sent")):
+            with self.subTest(remote=remote):
+                row["status"] = remote
+                self.assertEqual(status(trainee), expected)
+        row["status"] = "ongoing"
+        trainee.update(company_signature_target="copy", company_convention_copy_path=path,
+                       convention_signature={"status": "done"}, convention_aps_pdf_path=old)
+        self.assertEqual(status(trainee), "signed")
+        self.assertFalse(gestion_app._convention_tracking_state(trainee).get("employer_request"))
+
     def test_non_signed_conventions_from_past_sessions_are_displayed(self):
         fake_data = {
             "sessions": [

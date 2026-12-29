@@ -57,9 +57,12 @@
           <tr>
             <td><div class="conv-person"><a href="{{ row.trainee_url }}">{{ row.last_name }} {{ row.first_name }}</a>{% if row.registration_cancelled %}<span class="conv-status conv-status--pending">Inscription annulée</span>{% if row.registration_cancelled_at %}<span class="conv-meta">Le {{ row.registration_cancelled_at }}</span>{% endif %}{% endif %}<span class="conv-meta">{{ row.email or 'Email manquant' }}</span><span class="conv-meta">{{ row.phone or 'Téléphone non renseigné' }}</span></div></td>
             <td><strong>{{ row.formation }}</strong><div class="conv-meta">{% if row.retake_id %}Examen le {{ row.date_start_label }}{% else %}Du {{ row.date_start_label or '—' }} au {{ row.date_end_label or '—' }}{% endif %}</div></td>
-            <td><span class="conv-status conv-status--{{ row.status_tone }}">{{ row.status_label }}</span>{% if row.error %}<div class="conv-error">{{ row.error }}</div>{% endif %}</td>
+            <td><span class="conv-status conv-status--{{ row.status_tone }}">{{ row.status_label }}</span>
+              {% if row.employer_name %}<div class="conv-meta">Entreprise · {{ row.employer_name }}</div>{% endif %}
+              {% if row.error %}<div class="conv-error">{{ row.error }}</div>{% endif %}</td>
             <td><div class="conv-id" title="{{ row.signature_request_id }}">{{ row.signature_request_id or 'Aucune demande' }}</div>{% if row.signature_link and not row.registration_cancelled %}<button class="btn btn-outline no-print" type="button" data-copy-signature-link="{{ row.signature_link }}">Copier le lien</button>{% endif %}</td>
-            <td><div class="conv-meta"><strong>Créée :</strong> {{ row.created_at or '—' }}</div><div class="conv-meta"><strong>Envoyée :</strong> {{ row.sent_at or '—' }}</div><div class="conv-meta"><strong>Signée :</strong> {{ row.signed_at or '—' }}</div><div class="conv-meta"><strong>Relances :</strong> {{ row.reminder_count }}{% if row.next_reminder_at %} · prochaine {{ row.next_reminder_at }}{% endif %}</div></td>
+            <td><div class="conv-meta"><strong>Créée :</strong> {{ row.created_at or '—' }}</div><div class="conv-meta"><strong>Envoyée :</strong> {{ row.sent_at or '—' }}</div><div class="conv-meta"><strong>Signée :</strong> {{ row.signed_at or '—' }}</div>
+              <div class="conv-meta"><strong>Relances :</strong> {% if row.employer_name %}Gérées par Yousign{% else %}{{ row.reminder_count }}{% if row.next_reminder_at %} · prochaine {{ row.next_reminder_at }}{% endif %}{% endif %}</div></td>
             <td><div class="conv-actions">
               {% if row.signed_pdf_url %}<a class="btn btn-primary" href="{{ row.signed_pdf_url }}" target="_blank" rel="noopener">PDF signé</a>
               {% elif row.status_key == 'signed' %}<span class="conv-meta">PDF signé non rattaché</span>{% if row.download_url %}<a class="btn btn-outline" href="{{ row.download_url }}">Retrouver le PDF signé</a>{% endif %}{% endif %}
@@ -73,7 +76,8 @@
                 {% if not row.retake_id %}<form class="conv-legacy-form" method="post" action="{{ row.legacy_toggle_url }}" title="À cocher si la convention a été faite dans l’ancien logiciel"><input type="checkbox" name="legacy_signed" value="1" {% if row.legacy_signed %}checked{% endif %} onchange="this.form.submit()"><span>Convention signée</span></form>{% endif %}
               {% elif row.printed %}<span class="conv-meta">Imprimé</span>{% endif %}
               <a class="btn btn-outline" href="{{ row.summary_url }}">Fiche</a>
-              {% if row.can_send %}<a class="btn btn-primary" href="{{ row.trainee_url }}?preparer_convention=1#automationHub">{% if row.status_key in ['waiting_signature','sent','signed'] %}Préparer un nouveau document{% else %}Créer / renvoyer{% endif %}</a>{% endif %}
+              {% if row.employer_url %}<a class="btn btn-primary" href="{{ row.employer_url }}">Signature entreprise</a>
+              {% elif row.can_send %}<a class="btn btn-primary" href="{{ row.trainee_url }}?preparer_convention=1#automationHub">{% if row.status_key in ['waiting_signature','sent','signed'] %}Préparer un nouveau document{% else %}Créer / renvoyer{% endif %}</a>{% endif %}
               {% if row.can_remind %}<form method="post" action="{{ row.reminder_url }}"><button class="btn btn-outline" type="submit">Relancer</button></form>{% endif %}
             </div></td>
           </tr>

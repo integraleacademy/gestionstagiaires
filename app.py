@@ -19442,17 +19442,19 @@ def admin_sessions_conventions():
                 continue
             if not registration_cancelled and not _convention_vae_is_trackable(sess, trainee):
                 continue
-            state = _yousign_state(trainee)
+            state = _convention_tracking_state(trainee)
             full_name = f"{trainee.get('first_name','')} {trainee.get('last_name','')}".strip()
             searchable = " ".join([
                 full_name, trainee_id, str(trainee.get("email") or ""), formation_display_label,
                 str(state.get("signature_request_id") or ""), str(state.get("external_id") or ""),
+                str(state.get("employer_name") or ""),
             ]).lower()
             if selected_q and selected_q not in searchable:
                 continue
-            if not registration_cancelled and _refresh_yousign_convention_status_if_pending(data, sess, trainees, trainee):
+            if (not registration_cancelled and not state.get("employer_request")
+                    and _refresh_yousign_convention_status_if_pending(data, sess, trainees, trainee)):
                 data_changed = True
-                state = _yousign_state(trainee)
+                state = _convention_tracking_state(trainee)
             legacy_convention_status = (trainee.get("convention_status") or "").strip().lower()
             # Afficher aussi les conventions non générées afin de pouvoir marquer
             # les signatures réalisées dans l'ancien logiciel.
@@ -19520,6 +19522,8 @@ def admin_sessions_conventions():
                 "status_key": status_key,
                 "status_label": convention.get("label") or _convention_signature_admin_label(state),
                 "status_tone": convention.get("tone") or ("error" if is_problem else "waiting" if status_key == "waiting_signature" else "complete" if status_key == "signed" else "pending"),
+                "employer_name": state.get("employer_name") or "",
+                "employer_url": url_for("admin_company_convention", session_id=session_id, trainee_id=trainee_id, _anchor="signature") if state.get("employer_request") and not registration_cancelled else "",
                 "signature_request_id": state.get("signature_request_id") or "",
                 "signature_link": state.get("signature_link") or "",
                 "created_at": _format_automation_datetime(state.get("created_at") or trainee.get("convention_aps_generated_at") or ""),
@@ -41676,9 +41680,33 @@ def _has_generated_yousign_convention(trainee: Dict[str, Any]) -> bool:
     )
 
 
-def _convention_automation_status_key(trainee: Dict[str, Any]) -> str:
-    """Resolve document status without constructing the full automation UI."""
+def _convention_tracking_state(trainee: Dict[str, Any]) -> Dict[str, Any]:
+    """Read the current primary PDF's request without attaching it to the learner's signing flow."""
     state = _yousign_state(trainee)
+    if not trainee.get("company_convention") or state.get("signature_request_id"):
+        return state
+    path, is_copy = company_signature.document(trainee)
+    if not path or is_copy:
+        return state
+    row = (trainee.get("company_signature_requests") or {}).get(company_signature.version(path))
+    if not row or row.get("pdf") != path or not row.get("request_id"):
+        return state
+    status = _normalize_yousign_status(row.get("status"))
+    if not status or status == "draft":
+        return state
+    # Company invitations and reminders are handled by Yousign. Never expose a
+    # learner link or write this read model back to convention_signature.
+    if _trainee_convention_is_signed(trainee):
+        status = "done"
+    return dict(state, employer_request=True, employer_name=row.get("company") or "Entreprise",
+                status=status, signature_request_id=row["request_id"], external_id=row.get("external_id"),
+                signature_link="", signature_link_expires_at="", next_reminder_at="", reminder_count=0)
+
+
+def _convention_automation_status_key(trainee: Dict[str, Any], state: Optional[Dict[str, Any]] = None) -> str:
+    """Resolve document status without constructing the full automation UI."""
+    if state is None:
+        state = _convention_tracking_state(trainee)
     raw_status = _normalize_yousign_status(state.get("status"))
     if raw_status in {"error", "download_error"}:
         return "error"
@@ -41697,7 +41725,7 @@ def _convention_automation_status_key(trainee: Dict[str, Any]) -> str:
 
 def _build_trainee_automation_status(session_obj: Dict[str, Any], trainee: Dict[str, Any], session_id: str, trainee_id: str) -> Dict[str, Any]:
     """Centralise l'état des documents automatisés affiché sur la fiche stagiaire."""
-    state = _yousign_state(trainee)
+    state = _convention_tracking_state(trainee)
     generated_at_raw = state.get("created_at") or trainee.get("convention_aps_generated_at") or ""
     sent_at_raw = state.get("signature_email_sent_at") or state.get("activated_at") or ""
     signed_at_raw = state.get("signed_at") or trainee.get("convention_aps_signed_at") or trainee.get("convention_legacy_signed_at") or ""
@@ -41709,7 +41737,7 @@ def _build_trainee_automation_status(session_obj: Dict[str, Any], trainee: Dict[
     convention_error = state.get("signed_pdf_recovery_error") or state.get("last_error") or state.get("signature_email_last_error") or state.get("last_email_error") or state.get("last_status_sync_error") or ""
     if "son PDF n’est pas présent dans Yousign" in convention_error:
         convention_error = _signed_convention_recovery_message(trainee)
-    convention_status = _convention_automation_status_key(trainee)
+    convention_status = _convention_automation_status_key(trainee, state)
     preparation_failed = _convention_preparation_failed(state)
     previous_signed_at = ""
     if preparation_failed:
@@ -41722,6 +41750,8 @@ def _build_trainee_automation_status(session_obj: Dict[str, Any], trainee: Dict[
 
     convention_signed = convention_status == "signed"
     convention_sent = convention_status in {"sent", "waiting_signature", "signed"}
+    if state.get("employer_request") and convention_status in {"waiting_signature", "signed"} and not sent_at:
+        sent_at = "Invitation envoyée"
     signed_pdf_path = _existing_yousign_signed_convention_pdf(state, trainee_id) if convention_signed else ""
     convention_view_url = ""
     if convention_signed:
@@ -41850,6 +41880,8 @@ def _build_trainee_automation_status(session_obj: Dict[str, Any], trainee: Dict[
         "error": ("Erreur", "alert", "error", "blocked", "Réessayer"),
     }
     c_label, c_icon, c_tone, c_card_tone, c_primary_action = convention_labels.get(convention_status, convention_labels["error"])
+    if state.get("employer_request") and convention_status == "sent":
+        c_label = {"paused": "Signature suspendue", "approval": "En attente d’approbation"}.get(state["status"], c_label)
     convocation_labels = {
         "blocked_waiting_convention": (convocation_block_reason or "Bloquée", "hourglass" if has_signature_request else "lock", "blocked", "blocked"),
         "not_generated": ("Prêt", "file", "pending", "ready"),
