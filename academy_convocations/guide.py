@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
-from .agenda import STYLES, iso
+from .agenda import DESP_OPENING, STYLES, iso
 from .aps import MUTED, RULE
 from .dates import display_hours
 from .drawing import BW, WHITE, Book, L, R, simple
@@ -243,7 +243,7 @@ def milestones(p):
         return [
             (
                 "clock",
-                "Lancement sur Zoom" if info["kind"] == "desp_paris" else "Accueil au centre de formation",
+                DESP_OPENING if info["kind"] in {"desp_paris", "desp_puget"} else "Accueil au centre de formation",
                 cover[17],
                 "course",
             ),
@@ -490,8 +490,9 @@ def training_letter(p, items, pictures):
     fit(p, L, 70, BW, 30, heading_line(p), "Bar", 13.2, p.ink)
     fit(p, L, 103, BW, 48, p.items[5], "Cond", 22, p.ink)
     note = "Retrouvez les dates de votre parcours dans le calendrier mensuel."
-    if p.details["kind"] == "desp_paris":
-        note = "Votre premier rendez-vous a lieu sur Zoom. Vous rejoindrez ensuite le centre de formation à Paris pour la période en présentiel."
+    if p.details["kind"] in {"desp_paris", "desp_puget"}:
+        city = "Paris" if p.details["kind"] == "desp_paris" else "Puget-sur-Argens"
+        note = f"La réunion de démarrage se déroule sur Zoom. Vous rejoindrez ensuite le centre de formation à {city} pour la période en présentiel."
     elif p.group == "vae":
         note = "Vos rendez-vous d’accompagnement sont organisés avec votre référent VAE."
     elif p.details["kind"] == "afc":

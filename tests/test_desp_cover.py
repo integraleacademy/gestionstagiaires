@@ -1,4 +1,4 @@
-"""A date printed somewhere on the cover is insufficient: it belongs in its APS row."""
+"""Each DESP date belongs in its own row, including the opening Zoom meeting."""
 
 import pymupdf
 import pytest
@@ -33,7 +33,7 @@ def assert_row(page, value, x, y, size):
     ("Puget-sur-Argens", 2027, "54 chemin du Carreou"),
     ("Paris", 2026, "53 rue des Vinaigriers"),
 ])
-def test_initial_courses_show_actual_phases_at_aps_coordinates_in_pdf_and_word(
+def test_initial_courses_show_zoom_and_actual_phases_in_pdf_and_word(
     tmp_path, monkeypatch, city, year, venue
 ):
     training = dict(id="course", training_type="DIRIGEANT initial", name=f"DESP {city}",
@@ -45,22 +45,31 @@ def test_initial_courses_show_actual_phases_at_aps_coordinates_in_pdf_and_word(
     dates = (f"Du 5 avril au 7 mai {year}", f"Du 10 au 20 mai {year}", f"Le 21 mai {year} à 08h45")
     with pymupdf.open(pdf) as book:
         cover = book[0]
-        assert_row(cover, "Vos dates de formation", 455, 55, 31)
+        assert_row(cover, "Vos dates clés", 452, 13, 32)
+        assert_row(cover, "Réunion de démarrage sur Zoom", 495, 76.5, 13)
+        assert_row(cover, f"05/04/{year} à 09h15", 495, 93.5, 23)
         for n, (label, value) in enumerate(zip(
             ["Formation à distance", f"Au centre de formation à {city}", "Examen DESP"], dates
         )):
-            assert_row(cover, label, 499, 113 + n * 81, 12)
-            assert_row(cover, value, 499, 133 + n * 81, 25)
+            assert_row(cover, label, 495, 145.5 + n * 69, 13)
+            assert_row(cover, value, 495, 162.5 + n * 69, 23)
         assert cover.search_for(venue)[0].y0 > 400
-        assert cover.search_for(f"05/04/{year} à 09h15")[0].x0 < 100
-        assert cover.search_for("Zoom" if city == "Paris" else "Accueil au centre")
+        assert all(book[i].search_for("Zoom") and book[i].search_for("09h15") for i in range(4))
+        assert not cover.search_for("Accueil au centre")
+        assert not book[1].search_for("Présentez-vous au centre de formation")
+        assert book[3].search_for(f"05/04/{year} · 09h15")
+        if city == "Puget-sur-Argens":
+            assert book[1].search_for("Lieu du présentiel")
+            assert book[2].search_for("Visioconférence sur Zoom")
+            assert book[2].search_for("Présentiel au centre de formation")
+            assert book[5].search_for("le premier jour de la période présentielle")
         assert any(link.get("uri") == PORTAL for link in cover.get_links())
         assert book[1].search_for(f"05/04/{year} à 09h15")
         assert book[3].search_for(f"21/05/{year} · 08h45")
         assert book[4].search_for(f"21/05/{year} à 08h45")
         pages = len(book)
     word = Document(docx)
-    for text in dates:
+    for text in ("Réunion de démarrage sur Zoom", *dates):
         assert text in word.element.xpath(".//w:t/text()")
     for target in (4, pages):
         assert word.element.xpath(f'.//w:hyperlink[@w:anchor="Page{target}"]')
@@ -73,11 +82,13 @@ def test_vae_cover_shows_its_own_milestones(tmp_path, monkeypatch, jury):
     _, pdf = render(tmp_path, monkeypatch, session)
     with pymupdf.open(pdf) as book:
         cover = book[0]
-        assert_row(cover, "Période d’accompagnement VAE", 499, 113, 12)
-        assert_row(cover, "Du 5 avril au 20 mai 2027", 499, 133, 25)
+        y = 88 if jury else 111
+        assert_row(cover, "Accompagnement VAE", 495, y, 13)
+        assert_row(cover, "Du 05/04/2027 au 20/05/2027", 495, y + 17, 23)
+        assert not cover.search_for("Zoom")
         assert bool(cover.search_for("Jury VAE")) is bool(jury)
         if jury:
-            assert_row(cover, "Le 21 mai 2027", 499, 214, 25)
+            assert_row(cover, "21/05/2027", 495, 197, 23)
         assert not cover.search_for("Examen DESP")
 
 

@@ -10,6 +10,7 @@ from . import aps_calendar as grid
 from .dates import display_hours, selected_days_label
 from .drawing import BW, L, R
 
+DESP_OPENING = "Réunion de démarrage sur Zoom"
 PERIOD = ("#E3E6F2", "#344560")
 SST = ("#C9EBDD", "#19513F")
 STYLES = {
@@ -99,7 +100,7 @@ def entries(training, trainee, context, slug):
         paris = slug == "desp_paris"
         days(
             "opening",
-            "Lancement sur Zoom" if paris else "Accueil au centre de formation",
+            DESP_OPENING,
             [context.get("date_ouverture")],
             context.get("heure_convocation") or ("09h00" if paris else "08h30"),
         )

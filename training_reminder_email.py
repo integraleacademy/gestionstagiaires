@@ -2,7 +2,7 @@
 import json
 from datetime import date
 
-from academy_convocations.agenda import Event, iso
+from academy_convocations.agenda import DESP_OPENING, Event, iso
 from academy_convocations.dates import display_hours, period_label, selected_days_label
 from email_design import _templates
 
@@ -23,7 +23,7 @@ _TEMPLATE = _templates.from_string("""
   <tr><td bgcolor="#eef4ff" style="padding:18px 20px;background:#eef4ff;border-left:4px solid #285ac8;border-radius:0 12px 12px 0">
     <p style="margin:0 0 6px;font-size:12px;line-height:1.45;letter-spacing:1.3px;font-weight:bold;text-transform:uppercase;color:#2754b6">{{ appointment.label }}</p>
     <p style="margin:0;font-size:21px;line-height:1.35;color:#102c5c"><strong>{{ appointment.when }}</strong></p>
-    {% if aps_opening %}<p style="margin:9px 0 0;font-size:15px;line-height:1.55">Même si la formation à distance débute ce jour-là, votre présence au centre est obligatoire pour cette réunion.</p>{% endif %}
+    {% if aps_opening %}<p style="margin:9px 0 0;font-size:15px;line-height:1.55">Votre présence au centre de formation est obligatoire pour cette réunion, même si les cours à distance commencent le même jour.</p>{% endif %}
     {% if appointment.detail %}<p style="margin:9px 0 0;font-size:15px;line-height:1.55">{{ appointment.detail }}</p>{% endif %}
   </td></tr>
 </table>
@@ -53,7 +53,7 @@ _TEMPLATE = _templates.from_string("""
 {% if theory_passed %}<p style="margin:0 0 16px">Si la Chambre de métiers et de l’artisanat vous demande le nom de l’établissement qui fournit le véhicule, indiquez <strong>Intégrale Sécurité Formations</strong>.</p>{% endif %}
 <p style="margin:0"><a style="color:#285ac8" href="{{ portal }}">Accéder à mon espace stagiaire</a></p>
 {% else %}
-<p style="margin:0 0 18px">Avant votre premier rendez-vous, pensez à lire votre convocation pour vérifier les horaires, les documents à apporter et les consignes à suivre.</p>
+<p style="margin:0 0 18px">Avant votre formation, pensez à lire votre convocation pour vérifier les horaires, les documents à apporter et les consignes à suivre.</p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
   <td align="center" bgcolor="#285ac8" style="background:#285ac8;border-radius:10px;text-align:center"><a href="{{ portal }}" class="cta" style="display:block;background:#285ac8;border-radius:10px;padding:15px 18px;line-height:1.45;text-align:center;color:#fff;font-weight:bold;text-decoration:none">Accéder à mon espace stagiaire</a></td>
 </tr></table>
@@ -73,18 +73,21 @@ def _day(value):
     return _WEEKDAYS[day.weekday()].capitalize() + " " + period_label(day, day).removeprefix("Le ")
 
 
-def _dates(context, guide):
+def _dates(context, guide, appointment):
     events = [Event.load(row) for row in json.loads(context["calendrier_session"])]
+    # Share the exact date and time with the header. APS has no independent
+    # opening event in the PDF agenda. AFC keeps its individual welcome.
+    rows = []
+    if appointment.get("opening"):
+        rows.append(("Réunion de démarrage", appointment["when"], appointment["opening"]))
     # The APS calendar is rendered by its own PDF template. Its general agenda
     # only has the overall period, which would hide the move to on-site classes.
     if context.get("aps_distance_longue") and context.get("aps_centre_longue"):
-        rows = [("Formation à distance", context["aps_distance_longue"].capitalize(), ""),
-                ("Formation au centre", context["aps_centre_longue"].capitalize(), "")]
+        rows.append(("Formation à distance", context["aps_distance_longue"].capitalize(), ""))
+        rows.append(("Au centre de formation", context["aps_centre_longue"].capitalize(), ""))
         events = [event for event in events if event.kind == "exam"]
-    else:
-        rows = []
-    for event in sorted(events, key=lambda e: e.dates[0]):
-        if event.kind == "opening":
+    for event in sorted(events, key=lambda e: (e.dates[0], e.kind != "opening")):
+        if event.kind == "opening" and appointment.get("opening"):
             continue
         if guide.get("single") and event.kind == "period" and guide.get("hour"):
             continue
@@ -99,26 +102,29 @@ def _dates(context, guide):
     return rows
 
 
-def _first_meeting(context, guide):
+def _first_meeting(context, guide, *, individual_aps=False):
     kind = guide["kind"]
-    paris = kind == "desp_paris"
+    zoom = kind in {"desp_paris", "desp_puget"}
     when = _day(guide["first"])
     if guide["hour"] and kind != "vae" and not (context.get("horaires_ssiap") or context.get("horaires_sst")):
         when += " à " + guide["hour"]
     label = "Premier jour de formation"
+    opening = ""
     if kind == "vae":
         label = "Début de votre accompagnement"
-    elif paris:
-        label = "Réunion d’ouverture sur Zoom"
-    elif kind == "desp_puget" or (kind == "aps" and not guide["generic"]):
-        label = "Réunion d’ouverture au centre"
+    elif zoom:
+        label = DESP_OPENING
+        opening = "En visioconférence sur Zoom"
+    elif kind == "aps" and not guide["generic"] and not individual_aps:
+        label = "Réunion de démarrage au centre de formation"
+        opening = "En présentiel au centre de formation"
     site = guide.get("place", "")
-    if paris and not context.get("lieu_presentiel_paris"):
+    if kind == "desp_paris" and not context.get("lieu_presentiel_paris"):
         # Historical Paris records may have a generic Puget fallback.
         site = ""
-    if kind == "vae":
+    if kind == "vae" or individual_aps:
         site = ""
-    return {"label": label, "when": when, "detail": "" if paris else site}, site if paris else ""
+    return {"label": label, "when": when, "detail": "" if zoom else site, "opening": opening}, site if zoom else ""
 
 
 def build_email(host, session, trainee):
@@ -151,15 +157,16 @@ def build_email(host, session, trainee):
         guide = context["convocation_organisation"]["guide"]
         short = context.get("parcours_label") or context.get("convocation_intitule") or short
         extra["vae"] = guide["kind"] == "vae"
-        extra["aps_opening"] = guide["kind"] == "aps" and not guide["generic"]
+        individual_aps = bool(session.get("individual_aps_access"))
         if guide["kind"].startswith("desp_"):
             short = "DESP"
         elif guide["kind"] == "afc":
             short = "AFC"
         if guide["generic"] or context.get("parcours_label"):
             course = short
-        appointment, site = _first_meeting(context, guide)
-        rows = _dates(context, guide)
+        appointment, site = _first_meeting(context, guide, individual_aps=individual_aps)
+        extra["aps_opening"] = guide["kind"] == "aps" and bool(appointment["opening"])
+        rows = _dates(context, guide, appointment)
     subject = " ".join(f"Rappel · Votre convocation {short} · {appointment['when']} – Intégrale Academy".split())
     body = _TEMPLATE.render(
         email_heading=_TITLE, email_eyebrow="VOTRE CONVOCATION", email_subtitle=short,
