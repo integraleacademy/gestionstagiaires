@@ -72,6 +72,7 @@ import sqlite3
 import convocation_preview
 import convention_preparation
 import training_convocations
+import training_convocation_reminders
 import academy_convocations
 from training_days import is_aps_working_day as _is_aps_working_day
 import convocation_jobs
@@ -28792,6 +28793,8 @@ def api_update_vtc_individual_offer(session_id: str, trainee_id: str):
                         "convocation_aps_source_hash", "convocation_aps_source_pdf_path",
                         "convocation_aps_generated_at", "convocation_aps_sent_at",
                         "convocation_aps_pdf_token", "vtc_practice_convocation_sent_at",
+                        "convocation_aps_reminder_sent_at", "convocation_aps_reminder_last_error",
+                        "convocation_aps_reminder_delivery",
                         vtc_presence.INVITATION, vtc_presence.RESPONSE):
                 trainee.pop(key, None)
             if vtc_individual_offers.reduced(trainee):
@@ -37910,6 +37913,7 @@ AUTOMATION_TRAINEE_FIELDS = (
     "convocation_auto_last_error",
     "convocation_aps_reminder_sent_at",
     "convocation_aps_reminder_last_error",
+    "convocation_aps_reminder_delivery",
     "attestation_entree_aps_status",
     "attestation_entree_aps_generated_at",
     "attestation_entree_aps_sent_at",
@@ -39639,7 +39643,6 @@ def _refresh_yousign_desp_kickoff_status_if_pending(session_obj: Dict[str, Any])
 
 
 APS_CONVOCATION_AUTO_SEND_DELAY_SECONDS = 5 * 60
-APS_CONVOCATION_REMINDER_DAYS_BEFORE_START = 7
 _aps_convocation_auto_send_timers: Set[str] = set()
 _aps_convocation_auto_send_timers_lock = threading.Lock()
 
@@ -39762,72 +39765,8 @@ def _process_due_convocation_after_convention_signed(data: Dict[str, Any]) -> bo
     return changed
 
 
-def _resend_convocation_before_training(
-    session_obj: Dict[str, Any], trainee: Dict[str, Any], session_id: str, trainee_id: str
-) -> bool:
-    """Regenerate and resend a previously issued convocation before training."""
-    docx_path, pdf_path = _generate_aps_convocation_files(session_obj, trainee, session_id, trainee_id)
-    with open(pdf_path, "rb") as fh:
-        encoded_pdf = base64.b64encode(fh.read()).decode("ascii")
-    subject, html_content, invitation = _prepare_convocation_mail(session_obj, trainee)
-    if not brevo_send_email(
-        str(trainee.get("email") or "").strip(),
-        subject,
-        html_content,
-        trainee=trainee,
-        attachments=[{"name": os.path.basename(pdf_path), "content": encoded_pdf}],
-    ):
-        raise RuntimeError("Impossible de renvoyer la convocation : échec d’envoi email")
-    now = _now_iso()
-    trainee["convocation_aps_pdf_path"] = pdf_path
-    trainee["convocation_aps_docx_path"] = docx_path
-    trainee["convocation_aps_pdf_token"] = _store_public_file_token(pdf_path)
-    vtc_presence.sent(trainee, invitation, now)
-    trainee["convocation_aps_reminder_sent_at"] = now
-    trainee["convocation_aps_reminder_last_error"] = ""
-    trainee["updated_at"] = now
-    return True
-
-
-def run_training_convocation_reminders(data: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
-    """Resend each already-issued convocation exactly seven days before training."""
-    owns_data = data is None
-    data = data if data is not None else load_data()
-    today = datetime.datetime.utcnow().date()
-    due_date = today + datetime.timedelta(days=APS_CONVOCATION_REMINDER_DAYS_BEFORE_START)
-    checked = sent = failed = 0
-    changed = False
-    for sess in data.get("sessions", []):
-        if not _is_aps_session(sess):
-            continue
-        trainees = _session_trainees_list(sess)
-        session_changed = False
-        for trainee in trainees:
-            if _trainee_start_date(sess, trainee) != due_date:
-                continue
-            if _trainee_registration_is_cancelled(trainee):
-                continue
-            if not trainee.get("convocation_aps_sent_at") or trainee.get("convocation_aps_reminder_sent_at"):
-                continue
-            checked += 1
-            try:
-                _resend_convocation_before_training(
-                    sess, trainee, str(sess.get("id") or ""), str(trainee.get("id") or "")
-                )
-                sent += 1
-            except Exception as exc:
-                failed += 1
-                trainee["convocation_aps_reminder_last_error"] = str(exc)
-                trainee["updated_at"] = _now_iso()
-                app.logger.exception("[CONVOCATION] seven-day reminder failed trainee_id=%s", trainee.get("id"))
-            changed = True
-            session_changed = True
-        if session_changed:
-            sess["trainees"] = trainees
-            sess.pop("stagiaires", None)
-    if owns_data and changed:
-        save_data(data)
-    return {"checked": checked, "sent": sent, "failed": failed}
+def run_training_convocation_reminders(*, dry_run=False, now=None):
+    return training_convocation_reminders.run(sys.modules[__name__], dry_run=dry_run, now=now)
 
 
 def _mark_yousign_convention_signed(data: Dict[str, Any], sess: Dict[str, Any], trainees: List[Dict[str, Any]], trainee: Dict[str, Any], request_id: str, event_id: str = "") -> None:
@@ -41958,6 +41897,7 @@ def _build_trainee_automation_status(session_obj: Dict[str, Any], trainee: Dict[
             "download_url": url_for("admin_view_aps_convocation", session_id=session_id, trainee_id=trainee_id) if has_convocation_file else "",
             "preview_url": url_for("admin_preview_aps_convocation", session_id=session_id, trainee_id=trainee_id),
             "error": convocation_error,
+            "reminder": training_convocation_reminders.display(sys.modules[__name__], session_obj, trainee),
             "timeline_steps": [
                 {"label": ("Formule spécifique VTC" if is_vtc_reduced else "Examen théorique") if is_vtc_automation else "Convention validée", "value": ("Sans théorie incluse" if is_vtc_reduced else "Réussi" if theory_succeeded else "Résultat en attente") if is_vtc_automation else ("Signée" if convention_signed else ("Non requise pour l’envoi" if can_send_convocation_without_signed_convention else (convocation_block_reason or "Pas encore effectué"))), "state": "done" if (theory_succeeded if is_vtc_automation else (convention_signed or can_send_convocation_without_signed_convention)) else "blocked"},
                 {"label": "Génération", "value": convocation_generated_at or "Pas encore effectué", "state": "done" if convocation_generated_at_raw else "pending"},
@@ -55144,7 +55084,7 @@ def admin_send_convention_signature_reminder_for_session(session_id: str, traine
 def internal_cron_convocation_signature_reminders():
     expected = os.environ.get("CRON_SECRET", "").strip()
     provided = (request.headers.get("X-Cron-Secret") or request.args.get("token") or "").strip()
-    if expected and not hmac.compare_digest(expected, provided):
+    if not expected or not provided or not hmac.compare_digest(expected, provided):
         return jsonify({"ok": False, "error": "forbidden"}), 403
     result = run_convocation_signature_reminders()
     convocation_reminders = run_training_convocation_reminders()
@@ -55322,10 +55262,13 @@ def internal_cron_document_reminders():
     jury_reminders = run_ssiap_exam_reminders(sys.modules[__name__], dry_run=dry_run)
     document_reminders = run_automatic_document_reminders(sys.modules[__name__], dry_run=dry_run)
     training_attestations = run_automatic_training_attestations(sys.modules[__name__], dry_run=dry_run)
+    # This route is already polled by the live document scheduler every five minutes.
+    training_convocations_report = run_training_convocation_reminders(dry_run=dry_run)
+    ok = all(job.get("ok") for job in (jury_reminders, document_reminders, training_attestations, training_convocations_report))
     result = {
-        "ok": all(job.get('ok') for job in (jury_reminders, document_reminders, training_attestations)),
+        "ok": ok,
         "status": "dry_run" if dry_run else (
-            "completed" if all(job.get('ok') for job in (jury_reminders, document_reminders, training_attestations)) else "completed_with_issues"
+            "completed" if ok else "completed_with_issues"
         ),
         "checked": int(document_reminders.get("checked") or 0) + int(training_attestations.get("checked") or 0),
         "due": int(document_reminders.get("due") or 0) + int(training_attestations.get("due") or 0),
@@ -55339,10 +55282,11 @@ def internal_cron_document_reminders():
         "activated_on": document_reminders.get("activated_on") or training_attestations.get("activated_on") or "",
         "document_reminders": document_reminders,
         "training_attestations": training_attestations,
+        "training_convocations": training_convocations_report,
         "jury_reminders": jury_reminders,
     }
     for key in ('checked', 'due', 'processed', 'emails_accepted', 'failed'):
-        result[key] += int(jury_reminders.get(key) or 0)
+        result[key] += int(jury_reminders.get(key) or 0) + int(training_convocations_report.get(key) or 0)
     return jsonify(result), 200 if result["ok"] else 502
 
 

@@ -1024,3 +1024,13 @@
   .vtc-offer-price { grid-column: 2; }
   .vtc-offer-notice { align-items: flex-start; }
 }
+
+.automation-doc__title .convocation-reminder {
+  margin-top: 8px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  white-space: normal;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.convocation-reminder .automation-icon { flex-shrink: 0; }

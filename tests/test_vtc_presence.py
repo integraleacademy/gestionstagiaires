@@ -32,7 +32,10 @@ def case(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "load_data", lambda **kw: data)
     monkeypatch.setattr(app, "save_data", Mock())
     monkeypatch.setattr(app, "_atomic_update_data", mutate)
-    monkeypatch.setattr(app, "_generate_aps_convocation_files", lambda *args: ("unused.docx", str(pdf)))
+    def generate(group, person, *args):
+        person["convocation_aps_source_hash"] = app.training_convocations.current_source_hash(app, group, person)
+        return "unused.docx", str(pdf)
+    monkeypatch.setattr(app, "_generate_aps_convocation_files", generate)
     monkeypatch.setattr(app, "_aps_convocation_allowed_pdf_roots", lambda: [str(tmp_path)])
     monkeypatch.setattr(app, "_store_public_file_token", lambda path: "not-an-attendance-token")
     monkeypatch.setattr(app, "_automation_is_enabled", lambda *args: True)
@@ -46,7 +49,7 @@ def case(monkeypatch, tmp_path):
 
 def link(case):
     message = case.mailer.call_args.args[2]
-    assert "confirmer votre présence" in message and case.mailer.call_args.kwargs["attachments"]
+    assert ("confirmer votre présence" in message or "avez confirmé votre présence" in message) and case.mailer.call_args.kwargs["attachments"]
     url, = html.fromstring(message).xpath('//a[contains(@href,"/presence-vtc?")]/@href')
     assert url.startswith("https://school.example/presence-vtc?cle=")
     key, = parse_qs(urlsplit(url).query)["cle"]
@@ -104,7 +107,8 @@ def test_automatic_invitation_and_resends_keep_answer_for_same_slot_only(case):
     assert "17/02/2099" in case.mailer.call_args.args[2]
     assert "Groupe 2" in case.public.get(url).text and "13h30" in case.public.get(url).text
     assert reply(case, key).status_code == 200
-    app._resend_convocation_before_training(training, one, "S1", "T1")
+    now = app.datetime.datetime(2099, 2, 10, 9, tzinfo=app.datetime.timezone.utc)
+    assert app.run_training_convocation_reminders(now=now)["emails_accepted"] == 1
     url2, key2 = link(case)
     assert key != key2
     for target in (url, url2):

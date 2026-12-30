@@ -159,10 +159,11 @@ def test_reminder_and_attestation_dates_follow_each_trainee(case, monkeypatch):
     combined = {**solo, "id": "T2", "ssiap_pathway": "ssiap_sst"}
     solo["convocation_aps_sent_at"] = combined["convocation_aps_sent_at"] = "2026-01-01"
     training["trainees"].append(combined)
-    resend = Mock()
-    monkeypatch.setattr(gestion, '_resend_convocation_before_training', resend)
-    assert gestion.run_training_convocation_reminders({"sessions": [training]})["sent"] == 1
-    assert resend.call_args.args[1]["id"] == "T2"
+    resend = Mock(return_value="sent")
+    monkeypatch.setattr(gestion.training_convocation_reminders, '_deliver', resend)
+    now = dt.datetime.combine(today, dt.time(9), dt.timezone.utc)
+    assert gestion.run_training_convocation_reminders(now=now)["emails_accepted"] == 1
+    assert resend.call_args.args[2]["id"] == "T2"
     assert _scheduled_date(gestion, training, "entry", solo) == today + dt.timedelta(days=9)
     assert _scheduled_date(gestion, training, "entry", combined) == today + dt.timedelta(days=7)
     assert _scheduled_date(gestion, training, "end", combined) == today + dt.timedelta(days=22)

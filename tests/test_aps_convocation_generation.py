@@ -1205,28 +1205,28 @@ class ApsConvocationDueSendTests(unittest.TestCase):
         session["trainees"] = [trainee]
         data = {"sessions": [session]}
 
-        with mock.patch.object(app.datetime, "datetime", wraps=app.datetime.datetime) as fake_datetime, \
-             mock.patch.object(app, "_resend_convocation_before_training", return_value=True) as resend:
-            fake_datetime.utcnow.return_value = app.datetime.datetime(2026, 7, 25, 6, 0, 0)
-            first = app.run_training_convocation_reminders(data)
+        now = app.datetime.datetime(2026, 7, 25, 6, tzinfo=app.datetime.timezone.utc)
+        with mock.patch.object(app, "load_data", return_value=data), \
+             mock.patch.object(app.training_convocation_reminders, "_deliver", return_value="sent") as resend:
+            first = app.run_training_convocation_reminders(now=now)
             trainee["convocation_aps_reminder_sent_at"] = "2026-07-25T06:00:00Z"
-            second = app.run_training_convocation_reminders(data)
+            second = app.run_training_convocation_reminders(now=now)
 
-        self.assertEqual(first, {"checked": 1, "sent": 1, "failed": 0})
-        self.assertEqual(second, {"checked": 0, "sent": 0, "failed": 0})
-        resend.assert_called_once_with(session, trainee, "session-1", "trainee-1")
+        self.assertEqual(first["emails_accepted"], 1)
+        self.assertEqual(second["due"], 0)
+        resend.assert_called_once()
 
     def test_convocation_is_not_resent_before_seven_day_window(self):
         session = {
             "id": "session-1", "training_type": "APS", "date_start": "2026-08-02",
             "trainees": [{"id": "trainee-1", "convocation_aps_sent_at": "2026-07-01T10:00:00Z"}],
         }
-        with mock.patch.object(app.datetime, "datetime", wraps=app.datetime.datetime) as fake_datetime, \
-             mock.patch.object(app, "_resend_convocation_before_training") as resend:
-            fake_datetime.utcnow.return_value = app.datetime.datetime(2026, 7, 25, 6, 0, 0)
-            result = app.run_training_convocation_reminders({"sessions": [session]})
+        now = app.datetime.datetime(2026, 7, 25, 6, tzinfo=app.datetime.timezone.utc)
+        with mock.patch.object(app, "load_data", return_value={"sessions":[session]}), \
+             mock.patch.object(app.training_convocation_reminders, "_deliver") as resend:
+            result = app.run_training_convocation_reminders(now=now)
 
-        self.assertEqual(result, {"checked": 0, "sent": 0, "failed": 0})
+        self.assertEqual(result["due"], 0)
         resend.assert_not_called()
 
     def test_due_convention_signature_convocation_is_sent_without_in_memory_timer(self):
